@@ -33,7 +33,10 @@
 ``revealed`` 授予的顶牌情报，以及任何未登记「候选合法性 / 候选来源依赖牌堆顶」的技能——
 这些依赖不在 :func:`continuation_keep_prefix` 里。教师评估进入这类点时，须在**看胜负前**把
 整个询问暂停并登记原因（进入已冻结的小样按数据无效处理），不单独排除被拒动作、不换 r、
-不改门。
+不改门。读点数的是 :func:`top_dependency_declarations`（只读解析当前状态里的
+``deck_arrange`` / ``RejudgeSource.DECK_TOP`` / ``rejudge_original_to_deck_top`` 声明）；
+``reference_game(..., state_observer=...)`` 把它在**分叉点**的 ``state`` 一并交给旁路
+（ai-v18-pilot2 票 02 的选点器要在看任何续播胜负前按状态 + 询问整询问排除）。
 
 **信息边界**：参照策略只读 `query.view`；导演只多读 `engine.state.deck`（要重采样它）与
 `engine.pending_outcome`（终局标签）。注入面就是引擎 `Action` 的 JSON，不是第二套语言。
@@ -73,6 +76,7 @@ __all__ = [
     "point_query",
     "reference_game",
     "resample_deck",
+    "top_dependency_declarations",
 ]
 
 CONTINUATION_DECK_STREAM = "qeval_gold_deck"
@@ -174,6 +178,51 @@ def continuation_keep_prefix(state: Any, query: Any = None) -> int:
     if keep == 0 and (_deck_top_is_public(state) or _query_reads_deck_top(query)):
         keep = 1
     return min(keep, len(state.deck))
+
+
+def top_dependency_declarations(state: Any) -> dict[str, tuple[str, ...]]:
+    """当前状态里**活跃技能实例**上的顶牌依赖声明（只读；不看询问、不改状态）。
+
+    给教师选点器（`ai-v18-pilot2` 票 02 / spec §4.3.5）在校验冻结小样时用：它按**当前状态**
+    解析 ``resolve_instances``，把三类声明的技能 id 归到三格（每格按 id 升序的元组）：
+
+    - ``deck_arrange``：``SkillDef.deck_arrange is not None``（观星 / 巡询 / 星魂 / 七星 /
+      醉论等已知置顶技能）；
+    - ``rejudge_deck_top``：``RejudgeSource.DECK_TOP in SkillDef.rejudge_sources``（缓释）；
+    - ``rejudge_original_deck_top``：``SkillDef.rejudge_original_to_deck_top`` 不是缺省
+      ``DISCARD``，或该技能声明了 ``DECK_TOP`` 来源（缓释同时吃这一格——缺省值与"没声明"
+      同值，只能按来源声明认领）。
+
+    这里只交出**事实**（有哪些声明、属于哪个技能）；"哪些已登记 / 新声明该排除"的判据在
+    ``sgs_train.ddz_fit.pilot2_top_dependency_reason``（冻结在选点规则里）。``SkillDef.deck_top``
+    （【鹰视】）与【舌剑】公开顶牌**不在**这三类里：它们由 :func:`continuation_keep_prefix`
+    保住，不属于"未覆盖"依赖。
+    """
+    from sgs.skills import resolve_instances
+    from sgs.skills.catalog import RejudgeOriginal
+    from sgs.state.protocol import RejudgeSource
+
+    found: dict[str, set[str]] = {
+        "deck_arrange": set(),
+        "rejudge_deck_top": set(),
+        "rejudge_original_deck_top": set(),
+    }
+    for instance in resolve_instances(state):
+        definition = instance.definition
+        skill_id = str(definition.skill_id)
+        if getattr(definition, "deck_arrange", None) is not None:
+            found["deck_arrange"].add(skill_id)
+        if RejudgeSource.DECK_TOP in tuple(
+            getattr(definition, "rejudge_sources", ()) or ()
+        ):
+            found["rejudge_deck_top"].add(skill_id)
+            found["rejudge_original_deck_top"].add(skill_id)
+        if (
+            getattr(definition, "rejudge_original_to_deck_top", RejudgeOriginal.DISCARD)
+            is not RejudgeOriginal.DISCARD
+        ):
+            found["rejudge_original_deck_top"].add(skill_id)
+    return {key: tuple(sorted(value)) for key, value in found.items()}
 
 
 def resample_deck(
@@ -278,6 +327,8 @@ class _Reference:
         deal,
         sink: list[Point],
         observer: Callable[[Query, Any, Point], None] | None = None,
+        state_observer: Callable[[Query, Any, Point, Any], None] | None = None,
+        state: Any = None,
     ) -> None:
         self._seat = seat
         self._landlord = deal.landlord_seat
@@ -285,6 +336,8 @@ class _Reference:
         self._inner = HeuristicPlayer(ai_stream(seed, seat))
         self._sink = sink
         self._observer = observer
+        self._state_observer = state_observer
+        self._state = state
         self._seed = seed
 
     def respond(self, query: Query) -> Any:
@@ -308,6 +361,9 @@ class _Reference:
         self._sink.append(point)
         if self._observer is not None:
             self._observer(query, action, point)
+        if self._state_observer is not None:
+            # 分叉点的 `state`：**只读**（选点器据此维护 prior_arranged / 读声明，不改局面）。
+            self._state_observer(query, action, point, self._state)
         return action
 
 
@@ -315,17 +371,33 @@ def reference_game(
     seed: int,
     *,
     observer: Callable[[Query, Any, Point], None] | None = None,
+    state_observer: Callable[[Query, Any, Point, Any], None] | None = None,
 ) -> ReferenceGame:
     """`seed` 的参照对局（产品发牌 + 参照策略打完）。
 
     返回的 ``points`` 按 ``seq`` 升序 = 这一局所有的询问（含只有一条合法候选的强制应答）。
     ``observer(query, action, point)`` 可选：每个决定点**原样观测**这一次询问（只读；考卷的
     作答 / Q 读数走这条旁路，不改参照局的决策与记录流）。
+
+    ``state_observer(query, action, point, state)`` 可选（`ai-v18-pilot2` 票 02）：同一次
+    观测，另把**分叉点的引擎状态**交出去。它只给"看着状态 + 询问决定要不要整询问排除"的
+    离线校验用（:func:`top_dependency_declarations`），同样**只读**、不改参照局。
     """
     deal = doudizhu_deal(seed)
     engine = _new_engine(seed)
     points: list[Point] = []
-    players = [_Reference(seed, seat, deal, points, observer) for seat in range(PLAYERS)]
+    players = [
+        _Reference(
+            seed,
+            seat,
+            deal,
+            points,
+            observer,
+            state_observer=state_observer,
+            state=engine.state,
+        )
+        for seat in range(PLAYERS)
+    ]
     engine.run(players)
     outcome = engine.pending_outcome
     if not engine.finished or outcome is None:

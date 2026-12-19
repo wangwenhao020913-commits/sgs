@@ -62,8 +62,10 @@ from ai_eval import (  # noqa: E402
     AiEvalSpecError,
     QEVAL_BATCHES,
     REGISTERED_SEED_BANDS,
+    TEACHER_BATCHES,
     VEVAL_BATCHES,
     derive_qeval_batch,
+    derive_teacher_batch,
     derive_veval_batch,
     is_registered_band_seed,
 )
@@ -96,6 +98,14 @@ VVAL_SHA256 = {
     "vval-1": "f8f6a6d0a9a89e02e8c379a1bb01388e5924236104a82983e447b4b26ff22d6a",
 }
 """V 验证批的种子批 sha256 金值（与 Q 批同一摘要口径；改派生即红）。"""
+
+TEACHER_SIZES = {"ddz-teacher-pilot-2": 600}
+"""教师训练专用命名批（ai-v18-pilot2 票 02 / spec §4.1；600 副、名字派生、单独闭集）。"""
+
+TEACHER_SHA256 = {
+    "ddz-teacher-pilot-2": "db4e3298e247a831c1824ac6cb0c3fbcf49d4caf1b0f595d8525fb3a72181eac",
+}
+"""训练批的种子批 sha256 金值（spec §4.1 的当前派生核对值；改派生 / 改种子带即红）。"""
 
 
 def _true_name_groups() -> dict[str, list[str]]:
@@ -437,6 +447,89 @@ def test_unknown_vval_batch_names_fail_closed() -> None:
         derive_qeval_batch("vval-1")  # vval-1 不属于 Q 尺子命名批
     with pytest.raises(AiEvalSpecError, match="未知的 V 验证批"):
         derive_veval_batch("qeval-dev-1")
+
+
+def test_teacher_training_batch_is_fixed_reproducible_and_pinned() -> None:
+    """训练专用命名批：名字派生、600 副写死、可复现、与命名批同一套派生口径（ai-v18-pilot2 票 02）。"""
+    assert TEACHER_BATCHES == TEACHER_SIZES
+    assert "ddz-teacher-pilot-2" not in QEVAL_BATCHES, "训练批不并入 Q 五批"
+    assert "ddz-teacher-pilot-2" not in VEVAL_BATCHES, "训练批不并入 V 验证批"
+    for name, deals in TEACHER_SIZES.items():
+        first = derive_teacher_batch(name)
+        second = derive_teacher_batch(name)
+        assert first == second, f"{name} 同名字两次派生不一致"
+        assert (first.name, first.deals) == (name, deals)
+        assert first.seeds == tuple(sorted(first.seeds))
+        assert len(first.seeds) == len(set(first.seeds)) == deals
+        assert all(0 <= seed < 1 << 64 for seed in first.seeds)
+        assert min(first.seeds) >= 97, "下界 97 与命名批同一口径"
+        gaps = [b - a for a, b in zip(first.seeds, first.seeds[1:])]
+        assert min(gaps) >= 97, "批内间距 ≥ 97 与命名批同一口径"
+        digest = hashlib.sha256(
+            "".join(f"{seed}\n" for seed in first.seeds).encode("utf-8")
+        ).hexdigest()
+        assert first.sha256 == digest == TEACHER_SHA256[name]
+        assert first.to_dict() == {
+            "kind": "named",
+            "name": name,
+            "deals": deals,
+            "sha256": TEACHER_SHA256[name],
+        }
+
+
+def test_teacher_batch_misses_registered_bands_and_every_other_batch() -> None:
+    """训练批与全部已登记种子带、Q 五批、`vval-1` 两两不交（spec §4.1）。"""
+    bands = dict(REGISTERED_SEED_BANDS)
+    teacher = {name: set(derive_teacher_batch(name).seeds) for name in TEACHER_SIZES}
+    for name, seeds in teacher.items():
+        for label, band in bands.items():
+            assert seeds.isdisjoint(band), f"{name} 与 {label} 重叠"
+        for q_name in QEVAL_SIZES:
+            assert seeds.isdisjoint(
+                set(derive_qeval_batch(q_name).seeds)
+            ), f"{name} 与 {q_name} 重叠"
+        for v_name in VVAL_SIZES:
+            assert seeds.isdisjoint(
+                set(derive_veval_batch(v_name).seeds)
+            ), f"{name} 与 {v_name} 重叠"
+        assert is_registered_band_seed(next(iter(seeds))) is False
+    for q_name in QEVAL_SIZES:
+        assert teacher["ddz-teacher-pilot-2"].isdisjoint(
+            set(derive_qeval_batch(q_name).seeds)
+        )
+
+
+def test_unknown_teacher_batch_names_fail_closed() -> None:
+    """训练批名字必须在 `TEACHER_BATCHES` 登记；与 Q / V 注册表互不串名。"""
+    with pytest.raises(AiEvalSpecError, match="未知的教师训练批"):
+        derive_teacher_batch("ddz-teacher-pilot-3")
+    with pytest.raises(AiEvalSpecError, match="未知的教师训练批"):
+        derive_teacher_batch("")
+    with pytest.raises(AiEvalSpecError, match="未知的教师训练批"):
+        derive_teacher_batch("qeval-train-1")
+    with pytest.raises(AiEvalSpecError, match="未知的 Q 尺子命名批"):
+        derive_qeval_batch("ddz-teacher-pilot-2")
+    with pytest.raises(AiEvalSpecError, match="未知的 V 验证批"):
+        derive_veval_batch("ddz-teacher-pilot-2")
+
+
+def test_the_teacher_batch_is_recorded_in_the_ledger_and_seed_band_table() -> None:
+    """训练批的名字 / 副数 / 摘要记入 `ai-qeval.md` 与 `ai-versions.md` §3（文档补行）。"""
+    ledger = (ROOT / "docs" / "agents" / "ai-qeval.md").read_text(encoding="utf-8")
+    versions = (ROOT / "docs" / "agents" / "ai-versions.md").read_text(encoding="utf-8")
+    row = next(
+        (
+            line
+            for line in ledger.splitlines()
+            if line.startswith("| `ddz-teacher-pilot-2`")
+        ),
+        None,
+    )
+    assert row is not None, "台账缺 ddz-teacher-pilot-2 的批次行"
+    assert "600" in row, "台账行缺副数 600"
+    assert TEACHER_SHA256["ddz-teacher-pilot-2"] in row, "台账行缺种子批 sha256"
+    assert "ddz-teacher-pilot-2" in versions, "ai-versions.md §3 缺训练批登记"
+    assert "derive_teacher_batch" in versions
 
 
 def test_the_qeval_ledger_and_seed_band_registry_record_every_batch() -> None:

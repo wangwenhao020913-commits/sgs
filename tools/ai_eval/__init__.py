@@ -12,7 +12,8 @@
 
 - **判决批**：:func:`derive_batch` / :func:`derive_sealed_batch` /
   :func:`identity_quota` / :func:`seat_zero_identity` / :func:`is_reserved_seed`
-  （spec §2.7）；
+  （spec §2.7）；命名批 :func:`derive_qeval_batch` / :func:`derive_veval_batch` /
+  :func:`derive_teacher_batch`（`ddz-teacher-pilot-2`，ai-v18-pilot2 票 02）；
 - **统计纯函数**：:func:`paired_diff_ci` / :func:`noise_floor` / :func:`by_identity`
   （spec §2.3 / §2.5）；
 - **漏动作口径**：:class:`DecisionFact` / :func:`count_misses` / :func:`fact_from_query`
@@ -55,6 +56,7 @@ from .director import (
     directed_game,
     point_query,
     reference_game,
+    top_dependency_declarations,
 )
 from .doudizhu import DoudizhuDeal, doudizhu_deal, doudizhu_spec, seat_side, seat_won
 from .gold import (
@@ -91,10 +93,12 @@ from .seeds import (
     QEVAL_BATCHES,
     REGISTERED_SEED_BANDS,
     SeedBatch,
+    TEACHER_BATCHES,
     VEVAL_BATCHES,
     derive_batch,
     derive_qeval_batch,
     derive_sealed_batch,
+    derive_teacher_batch,
     derive_veval_batch,
     identity_quota,
     is_registered_band_seed,
@@ -147,6 +151,7 @@ __all__ = (
     "SEALED_REPORT_SCHEMA",
     "SEALED_SCHEMA",
     "SeedBatch",
+    "TEACHER_BATCHES",
     "VEVAL_BATCHES",
     "build_report",
     "by_identity",
@@ -164,6 +169,7 @@ __all__ = (
     "derive_batch",
     "derive_qeval_batch",
     "derive_sealed_batch",
+    "derive_teacher_batch",
     "derive_veval_batch",
     "fact_from_query",
     "gold_pool",
@@ -204,6 +210,7 @@ __all__ = (
     "seat_side",
     "seat_won",
     "seat_zero_identity",
+    "top_dependency_declarations",
     "V_EVAL_V1",
     "VModel",
     "VReading",

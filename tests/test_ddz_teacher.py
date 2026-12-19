@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import sys
 from collections import Counter
@@ -831,3 +832,576 @@ def test_pilot2_proof_reproduces_the_two_counterexample_explanations():
     assert _pair(before_chain, "both_12")["classification"] == "dominated"
     assert _pair(before_chain, "both_12")["blocked_by"]["class"] == "target_one"
     assert _pair(result, "target_one")["classification"] == "witness"
+
+
+# ---------------------------------------------------------------------------
+# ai-v18-pilot2 票 02（S2）：哈希域 / 配额槽 / 固定匹配 / 对照预分 / 清单与缓存
+# ---------------------------------------------------------------------------
+
+
+def test_pilot2_hash_domains_are_frozen_and_field_order_matters():
+    """六个签收冻结的哈希域：``stable_seed("pilot2-v1", 域, 字段…)``；未知域 fail-closed。"""
+    assert ddz_fit.PILOT2_HASH_DOMAINS == (
+        "match",
+        "query",
+        "signature",
+        "representative",
+        "control",
+        "gain_tie",
+    )
+    for domain in ddz_fit.PILOT2_HASH_DOMAINS:
+        assert ddz_fit.pilot2_hash(domain, 7, "x", 3) == ddz_fit.stable_seed(
+            "pilot2-v1", domain, 7, "x", 3
+        )
+    # 字段按 str() 逐项进 hash：整数与十进制字符串同值；字段顺序变了就不同。
+    assert ddz_fit.pilot2_hash("query", 1, 2, 3) == ddz_fit.pilot2_hash(
+        "query", "1", "2", "3"
+    )
+    assert ddz_fit.pilot2_hash("query", 1, 2, 3) != ddz_fit.pilot2_hash(
+        "query", 3, 2, 1
+    )
+    assert ddz_fit.pilot2_hash("match", 0, 11) != ddz_fit.pilot2_hash("query", 0, 11)
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_hash("unknown", 1)
+
+
+def test_pilot2_slot_plan_pins_384_ordered_slots_and_quotas():
+    """配额槽枚举：role → category → subcategory → 子类内编号；240 / 96 / 48、27/27/26、16/16、8/8。"""
+    assert ddz_fit.PILOT2_POINT_TOTAL == 384
+    assert ddz_fit.PILOT2_PER_ROLE == 128
+    assert ddz_fit.PILOT2_POTENTIAL_PER_ROLE == {
+        "play": 75,
+        "respond_rescue": 30,
+        "skill_resource": 15,
+    }
+    assert ddz_fit.PILOT2_CONTROL_PER_ROLE == {
+        "play": 5,
+        "respond_rescue": 2,
+        "skill_resource": 1,
+    }
+    assert ddz_fit.PILOT2_SUBCATEGORY_QUOTAS == {
+        "play": {"opening": 27, "middle": 27, "endgame": 26},
+        "respond_rescue": {"nullify": 16, "dodge_rescue": 16},
+        "skill_resource": {"mode_choice": 8, "visible_select": 8},
+    }
+    assert ddz_fit.PILOT2_SCREENING_R == tuple(range(300, 308))
+    assert ddz_fit.PILOT2_REVIEW_R == tuple(range(400, 424))
+
+    slots = ddz_fit.pilot2_slot_plan()
+    assert [slot["slot_no"] for slot in slots] == list(range(384))
+    assert len({(s["role"], s["category"], s["subcategory"], s["index"]) for s in slots}) == 384
+    assert slots[0] == {
+        "slot_no": 0,
+        "role": "landlord",
+        "category": "play",
+        "subcategory": "opening",
+        "index": 0,
+    }
+    assert slots[26]["subcategory"] == "opening" and slots[26]["index"] == 26
+    assert slots[27]["subcategory"] == "middle" and slots[27]["index"] == 0
+    assert slots[53]["subcategory"] == "middle" and slots[53]["index"] == 26
+    assert slots[54]["subcategory"] == "endgame" and slots[54]["index"] == 0
+    assert slots[79]["subcategory"] == "endgame" and slots[79]["index"] == 25
+    assert slots[80]["category"] == "respond_rescue"
+    assert slots[80]["subcategory"] == "nullify" and slots[95]["index"] == 15
+    assert slots[96]["subcategory"] == "dodge_rescue" and slots[111]["index"] == 15
+    assert slots[112]["category"] == "skill_resource"
+    assert slots[112]["subcategory"] == "mode_choice" and slots[119]["index"] == 7
+    assert slots[120]["subcategory"] == "visible_select" and slots[127]["index"] == 7
+    assert slots[128]["role"] == "farmer_first" and slots[128]["index"] == 0
+    assert slots[383]["role"] == "farmer_second"
+
+    counts = Counter((s["role"], s["category"]) for s in slots)
+    assert counts == {
+        (role, category): sum(ddz_fit.PILOT2_SUBCATEGORY_QUOTAS[category].values())
+        for role in ddz_fit.ROLES
+        for category in ddz_fit.QUERY_TYPES
+    }
+    assert {role: sum(1 for s in slots if s["role"] == role) for role in ddz_fit.ROLES} == {
+        "landlord": 128,
+        "farmer_first": 128,
+        "farmer_second": 128,
+    }
+    by_category = Counter(s["category"] for s in slots)
+    assert by_category == {"play": 240, "respond_rescue": 96, "skill_resource": 48}
+
+
+def test_pilot2_query_subcategory_splits_the_frozen_cells():
+    """子类判据：出牌按进度、响应分无懈 / 出闪或救援、技能资源只收模式选择与可见有别选牌 / 弃牌。"""
+    from sgs.state import WindowCause
+
+    # 出牌：阶段必填合法值（按该副询问进度三等分，由 phase_of 给）。
+    assert ddz_fit.pilot2_query_subcategory("PLAY_PHASE", phase="opening") == "opening"
+    assert ddz_fit.pilot2_query_subcategory("PLAY_PHASE", phase="middle") == "middle"
+    assert ddz_fit.pilot2_query_subcategory("PLAY_PHASE", phase="endgame") == "endgame"
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_query_subcategory("PLAY_PHASE", phase=None)
+    # 响应（P1-1 修正后的冻结口径）：明确无懈 → nullify；DODGE / PEACH / required == "dodge"
+    # 的 RESPOND → dodge_rescue；**要【杀】的响应窗口不进配额**（借刀 / 决斗 / 南蛮）。
+    assert (
+        ddz_fit.pilot2_query_subcategory(
+            "RESPOND", cause=WindowCause.NULLIFY, required="nullify"
+        )
+        == "nullify"
+    )
+    assert ddz_fit.pilot2_query_subcategory("RESPOND", cause="NULLIFY") == "nullify"
+    assert ddz_fit.pilot2_query_subcategory("DODGE") == "dodge_rescue"
+    assert ddz_fit.pilot2_query_subcategory("DODGE", required="dodge") == "dodge_rescue"
+    assert ddz_fit.pilot2_query_subcategory("PEACH") == "dodge_rescue"
+    # 万箭齐发（required == "dodge"）正确纳入出闪窗口。
+    assert (
+        ddz_fit.pilot2_query_subcategory(
+            "RESPOND", cause="ARROW_BARRAGE", required="dodge"
+        )
+        == "dodge_rescue"
+    )
+    # 借刀杀人 / 决斗 / 南蛮入侵都要【杀】⇒ 不进响应配额（旧口径把它们误归 dodge_rescue）。
+    for cause in ("BORROWED_SWORD", "DUEL", "BARBARIAN_INVASION"):
+        assert (
+            ddz_fit.pilot2_query_subcategory("RESPOND", cause=cause, required="slash")
+            is None
+        ), cause
+    # 缺 required / 其他 required 值都不放宽：只有明确的 required == "dodge" 才算。
+    assert ddz_fit.pilot2_query_subcategory("RESPOND", cause="ARROW_BARRAGE") is None
+    assert (
+        ddz_fit.pilot2_query_subcategory(
+            "RESPOND", cause="DUEL", required="dodge"
+        )
+        == "dodge_rescue"
+    )
+    assert (
+        ddz_fit.pilot2_query_subcategory(
+            "RESPOND", cause="BARBARIAN_INVASION", required="peach"
+        )
+        is None
+    )
+    assert ddz_fit.pilot2_query_subcategory("DISCARD", visible_class_count=2) == "visible_select"
+    assert ddz_fit.pilot2_query_subcategory("DISCARD", visible_class_count=1) is None
+    assert (
+        ddz_fit.pilot2_query_subcategory("SELECT_CARDS", visible_class_count=2)
+        == "visible_select"
+    )
+    assert (
+        ddz_fit.pilot2_query_subcategory("SELECT_CARDS", visible_class_count=1)
+        is None
+    )
+    # 模式选择只有两条斗地主模式技能；别的技能询问 / 多选项不进 384 槽。
+    assert ddz_fit.PILOT2_MODE_CHOICE_SKILLS == (
+        "mode.doudizhu.feiyang",
+        "doudizhu:reward",
+    )
+    assert (
+        ddz_fit.pilot2_query_subcategory(
+            "SKILL_ACTIVATION", skill_ids=["mode.doudizhu.feiyang"]
+        )
+        == "mode_choice"
+    )
+    assert (
+        ddz_fit.pilot2_query_subcategory("SELECT_OPTION", skill_ids=["doudizhu:reward"])
+        == "mode_choice"
+    )
+    assert (
+        ddz_fit.pilot2_query_subcategory(
+            "SKILL_ACTIVATION", skill_ids=["hero.other.skill"]
+        )
+        is None
+    )
+    assert ddz_fit.pilot2_query_subcategory("SELECT_OPTIONS") is None
+    assert ddz_fit.pilot2_query_subcategory("DISTRIBUTE") is None
+    assert ddz_fit.pilot2_query_subcategory("ARRANGE") is None
+
+
+def test_pilot2_top_dependency_predicate_excludes_uncovered_deck_top_queries():
+    """未覆盖顶牌依赖：整询问排除 + 原因；已登记声明与已覆盖的牌堆顶不误排。"""
+    from sgs.state import WindowCause
+
+    assert ddz_fit.pilot2_top_dependency_reason(kind="PLAY_PHASE") is None
+    assert (
+        ddz_fit.pilot2_top_dependency_reason(kind="ARRANGE") == "deck_arrange_known_top"
+    )
+    assert (
+        ddz_fit.pilot2_top_dependency_reason(kind="PLAY_PHASE", prior_arranged=True)
+        == "deck_arrange_known_top"
+    )
+    assert (
+        ddz_fit.pilot2_top_dependency_reason(
+            kind="PLAY_PHASE", revealed=("some-card",)
+        )
+        == "revealed_top_or_unclassified"
+    )
+    assert (
+        ddz_fit.pilot2_top_dependency_reason(
+            kind="RESPOND", cause=WindowCause.REJUDGE
+        )
+        == "rejudge_deck_top_or_unclassified"
+    )
+    assert (
+        ddz_fit.pilot2_top_dependency_reason(kind="RESPOND", cause="REJUDGE")
+        == "rejudge_deck_top_or_unclassified"
+    )
+    # 新出现、未登记的声明 ⇒ unclassified_top_dependency（按 (kind, skill_id) 报出）。
+    unknown = {"deck_arrange": ["hero.new.arrange"]}
+    assert ddz_fit.pilot2_unknown_top_declarations(unknown) == [
+        ("deck_arrange", "hero.new.arrange")
+    ]
+    assert (
+        ddz_fit.pilot2_top_dependency_reason(kind="PLAY_PHASE", declarations=unknown)
+        == "unclassified_top_dependency"
+    )
+    assert ddz_fit.pilot2_unknown_top_declarations({"new_kind": ["x"]}) == [
+        ("new_kind", "*")
+    ]
+    assert (
+        ddz_fit.pilot2_top_dependency_reason(
+            kind="PLAY_PHASE", declarations={"new_kind": ["x"]}
+        )
+        == "unclassified_top_dependency"
+    )
+    # 已登记的声明不排除（2026-12-19 冻结镜像）。
+    known = {
+        "deck_arrange": ["hero.jiangwei.guanxing"],
+        "rejudge_deck_top": ["hero.mou_zhugejin.huanshi"],
+        "rejudge_original_deck_top": ["hero.mou_zhugejin.huanshi"],
+    }
+    assert ddz_fit.pilot2_unknown_top_declarations(known) == []
+    assert (
+        ddz_fit.pilot2_top_dependency_reason(kind="PLAY_PHASE", declarations=known)
+        is None
+    )
+    # 冻结后复验：同一谓词对 manifest 再跑一遍，任一冻结点命中 ⇒ 逐条报出（数据无效）。
+    clean = {
+        "slot_no": 0,
+        "seed": 1,
+        "seq": 2,
+        "seat": 0,
+        "kind": "PLAY_PHASE",
+        "top_dependency": {
+            "kind": "PLAY_PHASE",
+            "cause": None,
+            "revealed": False,
+            "prior_arranged": False,
+            "declarations": known,
+        },
+    }
+    assert ddz_fit.pilot2_manifest_top_dependency_hits([clean]) == []
+    for field, value, reason in (
+        ("kind", "ARRANGE", "deck_arrange_known_top"),
+        ("revealed", True, "revealed_top_or_unclassified"),
+        ("cause", "REJUDGE", "rejudge_deck_top_or_unclassified"),
+    ):
+        dirty = copy.deepcopy(clean)
+        dirty["top_dependency"][field] = value
+        if field == "kind":
+            dirty["kind"] = value
+        hits = ddz_fit.pilot2_manifest_top_dependency_hits([dirty])
+        assert len(hits) == 1 and hits[0]["reason"] == reason
+        assert hits[0]["seed"] == 1 and hits[0]["seq"] == 2 and hits[0]["seat"] == 0
+    dirty = copy.deepcopy(clean)
+    dirty["top_dependency"]["prior_arranged"] = True
+    assert ddz_fit.pilot2_manifest_top_dependency_hits([dirty])[0]["reason"] == (
+        "deck_arrange_known_top"
+    )
+    dirty = copy.deepcopy(clean)
+    dirty["top_dependency"]["declarations"] = {"deck_arrange": ["hero.new.arrange"]}
+    assert ddz_fit.pilot2_manifest_top_dependency_hits([dirty])[0]["reason"] == (
+        "unclassified_top_dependency"
+    )
+    # P1-2 fail-closed：快照缺失 / 缺键 / 类型错 / 内外 kind 不一致 ⇒ 一律
+    # unclassified_top_dependency（不得把缺失信息默认成安全状态）。
+    for label, mutate in (
+        ("missing_snapshot", lambda point: point.pop("top_dependency")),
+        (
+            "missing_prior_arranged",
+            lambda point: point["top_dependency"].pop("prior_arranged"),
+        ),
+        ("missing_revealed", lambda point: point["top_dependency"].pop("revealed")),
+        (
+            "missing_declarations",
+            lambda point: point["top_dependency"].pop("declarations"),
+        ),
+        ("missing_cause", lambda point: point["top_dependency"].pop("cause")),
+    ):
+        dirty = copy.deepcopy(clean)
+        mutate(dirty)
+        hits = ddz_fit.pilot2_manifest_top_dependency_hits([dirty])
+        assert len(hits) == 1, label
+        assert hits[0]["reason"] == "unclassified_top_dependency", label
+    # 内层 kind 改成 ARRANGE、外层保持 PLAY_PHASE ⇒ 内外不一致 ⇒ 不能读成"安全"。
+    dirty = copy.deepcopy(clean)
+    dirty["top_dependency"]["kind"] = "ARRANGE"
+    hits = ddz_fit.pilot2_manifest_top_dependency_hits([dirty])
+    assert len(hits) == 1 and hits[0]["reason"] == "unclassified_top_dependency"
+    # 字段类型错误：revealed / prior_arranged 必须是严格 bool；cause 只能是 str / None；
+    # kind 必须是非空 str；declarations 必须是 str → str 序列的映射。
+    for field, value in (
+        ("revealed", 0),
+        ("revealed", "false"),
+        ("prior_arranged", 1),
+        ("cause", 7),
+        ("kind", None),
+        ("kind", ""),
+        ("declarations", ["x"]),
+        ("declarations", None),
+    ):
+        dirty = copy.deepcopy(clean)
+        dirty["top_dependency"][field] = value
+        hits = ddz_fit.pilot2_manifest_top_dependency_hits([dirty])
+        assert len(hits) == 1, (field, value)
+        assert hits[0]["reason"] == "unclassified_top_dependency", (field, value)
+    for bad in (
+        {"deck_arrange": "hero.jiangwei.guanxing"},
+        {"deck_arrange": [1]},
+        {"deck_arrange": None},
+        {"deck_arrange": {"hero.jiangwei.guanxing"}},
+    ):
+        dirty = copy.deepcopy(clean)
+        dirty["top_dependency"]["declarations"] = bad
+        hits = ddz_fit.pilot2_manifest_top_dependency_hits([dirty])
+        assert len(hits) == 1, bad
+        assert hits[0]["reason"] == "unclassified_top_dependency", bad
+    # 外层 kind 缺失 / 非字符串也 fail-closed（不默认成与内层相同）。
+    for mutate in (
+        lambda point: point.pop("kind"),
+        lambda point: point.__setitem__("kind", None),
+        lambda point: point.__setitem__("kind", "RESPOND"),
+    ):
+        dirty = copy.deepcopy(clean)
+        mutate(dirty)
+        hits = ddz_fit.pilot2_manifest_top_dependency_hits([dirty])
+        assert len(hits) == 1, dirty.get("kind")
+        assert hits[0]["reason"] == "unclassified_top_dependency", dirty.get("kind")
+    # 快照自己不是映射（None / 列表 / 字符串 / 数字）也 fail-closed。
+    for bad_snapshot in (None, [], "x", 3):
+        dirty = copy.deepcopy(clean)
+        dirty["top_dependency"] = bad_snapshot
+        hits = ddz_fit.pilot2_manifest_top_dependency_hits([dirty])
+        assert len(hits) == 1, bad_snapshot
+        assert hits[0]["reason"] == "unclassified_top_dependency", bad_snapshot
+    # 快照自己坏了不改变正常点的判定：混合清单只报坏点一条。
+    healthy = copy.deepcopy(clean)
+    healthy["slot_no"] = 1
+    dirty = copy.deepcopy(clean)
+    dirty["top_dependency"].pop("revealed")
+    hits = ddz_fit.pilot2_manifest_top_dependency_hits([healthy, dirty])
+    assert len(hits) == 1 and hits[0]["slot_no"] == 0
+
+
+def test_pilot2_maximum_matching_is_fixed_order_kuhn_and_reports_gaps():
+    """固定顺序 Kuhn：槽 0→383、邻接边按 ``(hash(match; slot_no, seed), seed)``；第一条增广路径。"""
+    slots = ddz_fit.pilot2_slot_plan()
+    cell = ("landlord", "play", "opening")
+    # 两副争同一格：slot0 的邻接首边是 3（hash 序），slot1 先拿 3 被占 ⇒ 递归 slot0 让到 1。
+    two = ddz_fit.pilot2_maximum_matching(slots, {1: {cell}, 3: {cell}})
+    assert two["adjacency"][0] == [3, 1]
+    assert two["adjacency"][1] == [3, 1]
+    assert two["matches"] == {0: 1, 1: 3}
+    assert two["gaps"][:2] == [2, 3] and len(two["gaps"]) == 382
+    # 四副钉死的结果（每条邻接边顺序由哈希决定；dict 插入顺序无关）。
+    four = ddz_fit.pilot2_maximum_matching(
+        slots, {seed: {cell} for seed in (1, 2, 3, 4)}
+    )
+    assert four["matches"] == {0: 3, 1: 2, 2: 4, 3: 1}
+    shuffled = ddz_fit.pilot2_maximum_matching(
+        slots, {seed: {cell} for seed in (4, 2, 1, 3)}
+    )
+    assert shuffled["matches"] == four["matches"]
+    assert shuffled["adjacency"] == four["adjacency"]
+    # 一条边都没有 ⇒ 该槽记缺口（不随机重排、不重试）。
+    none = ddz_fit.pilot2_maximum_matching(
+        slots, {1: {("farmer_second", "skill_resource", "visible_select")}}
+    )
+    assert none["gaps"][0] == 0 and len(none["gaps"]) == 383
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_maximum_matching(slots[:10], {})
+
+
+def test_pilot2_slot_selection_uses_hash_domains_and_collision_orders():
+    """槽内：询问（query 域）→ 签名（signature 域）→ witness 可见代表（representative 域）。"""
+    seqs = [3, 7, 11, 7]
+    picked = ddz_fit.pilot2_pick_query(5, 100, seqs)
+    assert picked == min(
+        {3, 7, 11}, key=lambda seq: (ddz_fit.pilot2_hash("query", 5, 100, seq), seq)
+    )
+    assert ddz_fit.pilot2_pick_query(5, 100, list(reversed(seqs))) == picked
+
+    signatures = ["sig-b", "sig-a", "sig-b"]
+    chosen = ddz_fit.pilot2_pick_signature(5, 100, 7, signatures)
+    assert chosen == min(
+        ["sig-a", "sig-b"],
+        key=lambda signature: (
+            ddz_fit.pilot2_hash("signature", 5, 100, 7, signature),
+            signature,
+        ),
+    )
+
+    witnesses = [
+        {"class": "cls-b", "action": "act-2"},
+        {"class": "cls-a", "action": "act-3"},
+        {"class": "cls-a", "action": "act-1"},
+    ]
+    representative = ddz_fit.pilot2_pick_representative(5, 100, 7, "sig-a", witnesses)
+    assert representative == min(
+        witnesses,
+        key=lambda witness: (
+            ddz_fit.pilot2_hash(
+                "representative", 5, 100, 7, "sig-a", witness["class"]
+            ),
+            witness["class"],
+            witness["action"],
+        ),
+    )
+    # 空输入一律 fail-closed（不回落到旧分前三）。
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_pick_query(0, 1, [])
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_pick_signature(0, 1, 2, [])
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_pick_representative(0, 1, 2, "sig", [])
+
+
+def test_pilot2_assign_controls_takes_5_2_1_per_role_and_category_by_hash():
+    """对照预分：同一 384 点内按 control 域取 5 / 2 / 1，其余潜力池；与输入顺序无关。"""
+    slots = ddz_fit.pilot2_slot_plan()
+    points = [
+        {
+            "slot_no": slot["slot_no"],
+            "role": slot["role"],
+            "category": slot["category"],
+            "subcategory": slot["subcategory"],
+            "seed": 1000 + int(slot["slot_no"]),
+            "seq": int(slot["slot_no"]) * 3 + 1,
+        }
+        for slot in slots
+    ]
+    labelled = ddz_fit.pilot2_assign_controls(points)
+    assert len(labelled) == 384
+    assert [point["slot_no"] for point in labelled] == list(range(384))
+    pools = Counter(point["pool"] for point in labelled)
+    assert pools == {"potential": 360, "control": 24}
+    controls = Counter(
+        (point["role"], point["category"])
+        for point in labelled
+        if point["pool"] == "control"
+    )
+    assert controls == {
+        (role, category): ddz_fit.PILOT2_CONTROL_PER_ROLE[category]
+        for role in ddz_fit.ROLES
+        for category in ddz_fit.QUERY_TYPES
+    }
+    # 格内前 quota 个必须正是按 (hash(control; role, category, seed, seq), seed, seq) 排序的前几名。
+    for role in ddz_fit.ROLES:
+        for category in ddz_fit.QUERY_TYPES:
+            members = [
+                point
+                for point in points
+                if point["role"] == role and point["category"] == category
+            ]
+            ranked = sorted(
+                members,
+                key=lambda point: (
+                    ddz_fit.pilot2_hash(
+                        "control", role, category, point["seed"], point["seq"]
+                    ),
+                    point["seed"],
+                    point["seq"],
+                ),
+            )
+            quota = ddz_fit.PILOT2_CONTROL_PER_ROLE[category]
+            expected = {(point["seed"], point["seq"]) for point in ranked[:quota]}
+            got = {
+                (point["seed"], point["seq"])
+                for point in labelled
+                if point["role"] == role
+                and point["category"] == category
+                and point["pool"] == "control"
+            }
+            assert got == expected
+    assert ddz_fit.pilot2_assign_controls(list(reversed(points))) == labelled
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_assign_controls(points[:3])
+
+
+def test_pilot2_manifest_digest_is_canonical_and_cache_rejects_any_field_change():
+    """清单摘要是点列表顺序无关的 canonical sha256；缓存键逐项匹配、任一变化即拒绝。"""
+    points = [
+        {"slot_no": 1, "seed": 2000, "seq": 5, "actual": {"action": "a"}},
+        {"slot_no": 0, "seed": 1000, "seq": 3, "actual": {"action": "b"}},
+    ]
+    digest = ddz_fit.pilot2_manifest_digest(points)
+    assert len(digest) == 64
+    assert digest == ddz_fit.pilot2_manifest_digest(list(reversed(points)))
+    changed = [dict(points[0]), {**points[1], "seed": 1001}]
+    assert digest != ddz_fit.pilot2_manifest_digest(changed)
+    # 从空清单算得、同空列表同值（纯函数）。
+    assert ddz_fit.pilot2_manifest_digest([]) == ddz_fit.pilot2_manifest_digest([])
+
+    assert ddz_fit.PILOT2_CACHE_KEYS == (
+        "protocol",
+        "director_sha256",
+        "engine_sha256",
+        "reference_sha256",
+        "features_sha256",
+        "batch_sha256",
+        "domain",
+        "seed",
+        "seq",
+        "seat",
+        "candidates_sha256",
+        "actual_action",
+        "challenge_action",
+        "r",
+    )
+    cached = {
+        "protocol": "pilot2-v1",
+        "director_sha256": "d" * 64,
+        "engine_sha256": "e" * 64,
+        "reference_sha256": "r" * 64,
+        "features_sha256": "f" * 64,
+        "batch_sha256": "b" * 64,
+        "domain": "screening",
+        "seed": 12345,
+        "seq": 7,
+        "seat": 1,
+        "candidates_sha256": "c" * 64,
+        "actual_action": '{"a":1}',
+        "challenge_action": '{"b":2}',
+        "r": 300,
+    }
+    expected = dict(cached)
+    assert ddz_fit.pilot2_cache_matches(cached, expected) is True
+    # seed 的整数与十进制字符串同值；缓存行的额外字段 / pass 字段不参与、也不被信。
+    assert ddz_fit.pilot2_cache_matches(
+        {**cached, "seed": "12345", "pass": True}, expected
+    )
+    # 任一字段变化 ⇒ 拒绝复用。
+    for key in ddz_fit.PILOT2_CACHE_KEYS:
+        mutated = dict(cached)
+        if key == "seed":
+            mutated[key] = "12346"
+        elif key == "seq":
+            mutated[key] = 8
+        elif key == "seat":
+            mutated[key] = 2
+        elif key == "r":
+            mutated[key] = 301
+        elif key == "protocol":
+            mutated[key] = "pilot2-v2"
+        elif key == "domain":
+            mutated[key] = "review"
+        elif key == "candidates_sha256":
+            mutated[key] = "C" * 64
+        elif key == "actual_action":
+            mutated[key] = '{"a":2}'
+        elif key == "challenge_action":
+            mutated[key] = '{"b":3}'
+        else:
+            mutated[key] = "x" * 64
+        assert ddz_fit.pilot2_cache_matches(mutated, expected) is False, key
+        assert ddz_fit.pilot2_cache_matches(cached, mutated) is False, key
+    # 缺键 / seed 非完整整数或十进制字符串（float）都拒绝。
+    assert ddz_fit.pilot2_cache_matches(
+        {key: value for key, value in cached.items() if key != "challenge_action"},
+        expected,
+    ) is False
+    assert ddz_fit.pilot2_cache_matches({**cached, "seed": 12345.0}, expected) is False
+    assert ddz_fit.pilot2_cache_matches({**cached, "seed": True}, expected) is False

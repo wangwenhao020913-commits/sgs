@@ -1963,6 +1963,143 @@ def test_the_reference_game_observer_sees_every_point_without_changing_the_game(
     ]
 
 
+def test_the_reference_game_state_observer_gets_the_branch_point_state() -> None:
+    """`state_observer` 多给一份**分叉点**的引擎 state；同样只读、不改参照局（ai-v18-pilot2 票 02）。"""
+    seen: list[tuple[int, int, str, int]] = []
+    states: list[int] = []
+
+    plain = reference_game(SEED)
+    observed = reference_game(
+        SEED,
+        state_observer=lambda query, action, point, state: (
+            seen.append((point.seq, point.seat, point.kind, int(query.seq))),
+            states.append(id(state)),
+        ),
+    )
+    assert plain.points == observed.points
+    assert plain.winners == observed.winners
+    assert plain.landlord_seat == observed.landlord_seat
+    assert seen == [
+        (point.seq, point.seat, point.kind, point.seq) for point in plain.points
+    ]
+    # 每次交出去的都是同一份活 state（不是快照 / 副本）。
+    assert len(states) == len(plain.points) and len(set(states)) == 1
+    captured: list[object] = []
+    reference_game(
+        SEED,
+        state_observer=lambda query, action, point, state: captured.append(state),
+    )
+    state = captured[0]
+    assert len(state.deck) > 0
+    assert len(state.players) == 3
+    # observer 与 state_observer 可同时给（同一串点、同一份应答）。
+    both: list[int] = []
+    reference_game(
+        SEED,
+        observer=lambda query, action, point: both.append(point.seq),
+        state_observer=lambda query, action, point, state: both.append(-point.seq),
+    )
+    assert len(both) == 2 * len(plain.points)
+
+
+def test_top_dependency_declarations_catalog_deck_arrange_and_rejudge_deck_top() -> None:
+    """`top_dependency_declarations(state)`：三类未覆盖声明；【鹰视】/【舌剑】不在其中。"""
+    from support import SeatSpec, build_state, deck_excluding
+    from sgs.data import RuleConfig
+    from sgs.state import Phase
+    from sgs_train import ddz_fit
+
+    pack = load_content_pack(deck_profile="standard_108")
+
+    def state_with(*grants):
+        state = build_state(
+            pack=pack,
+            seats=[SeatSpec() for _ in range(2)],
+            deck=deck_excluding(pack),
+            turn_seat=0,
+            phase=Phase.PLAY,
+            rule_config=RuleConfig(player_count=2),
+        )
+        for seat, skill in grants:
+            state.player(seat).granted_skills.append(skill)
+        return state
+
+    empty = {"deck_arrange": (), "rejudge_deck_top": (), "rejudge_original_deck_top": ()}
+    assert director_profile.top_dependency_declarations(state_with()) == empty
+    assert director_profile.top_dependency_declarations(
+        state_with((0, "hero.zhugeliang.guanxing"))
+    ) == {**empty, "deck_arrange": ("hero.zhugeliang.guanxing",)}
+    huanshi = director_profile.top_dependency_declarations(
+        state_with((0, "hero.mou_zhugejin.huanshi"))
+    )
+    assert huanshi == {
+        "deck_arrange": (),
+        "rejudge_deck_top": ("hero.mou_zhugejin.huanshi",),
+        "rejudge_original_deck_top": ("hero.mou_zhugejin.huanshi",),
+    }
+    # 【鹰视】的 SkillDef.deck_top 与【舌剑】公开顶牌由 continuation_keep_prefix 覆盖 ⇒ 不在三类里。
+    assert (
+        director_profile.top_dependency_declarations(
+            state_with((0, "hero.feng_simayi.yingshi"))
+        )
+        == empty
+    )
+    assert (
+        director_profile.top_dependency_declarations(
+            state_with((0, "hero.qunying_niheng.shejian"))
+        )
+        == empty
+    )
+    # 已登记声明不排除；新未登记声明 ⇒ unclassified_top_dependency（整询问排除）。
+    assert (
+        ddz_fit.pilot2_top_dependency_reason(kind="PLAY_PHASE", declarations=huanshi)
+        is None
+    )
+    assert (
+        ddz_fit.pilot2_top_dependency_reason(
+            kind="PLAY_PHASE",
+            declarations={"rejudge_deck_top": ("hero.new.huanshi",)},
+        )
+        == "unclassified_top_dependency"
+    )
+
+
+def test_pilot2_known_top_declarations_mirror_the_engine_catalog() -> None:
+    """选点器冻结的已登记声明 = 引擎目录里今天的三类声明（多一条 ⇒ 先登记 / 审计）。"""
+    from sgs.skills.catalog import CATALOG, RejudgeOriginal
+    from sgs.state.protocol import RejudgeSource
+    from sgs_train import ddz_fit
+
+    expected = {
+        "deck_arrange": {
+            skill_id
+            for skill_id, definition in CATALOG.items()
+            if getattr(definition, "deck_arrange", None) is not None
+        },
+        "rejudge_deck_top": {
+            skill_id
+            for skill_id, definition in CATALOG.items()
+            if RejudgeSource.DECK_TOP
+            in tuple(getattr(definition, "rejudge_sources", ()) or ())
+        },
+        "rejudge_original_deck_top": {
+            skill_id
+            for skill_id, definition in CATALOG.items()
+            if RejudgeSource.DECK_TOP
+            in tuple(getattr(definition, "rejudge_sources", ()) or ())
+            or getattr(definition, "rejudge_original_to_deck_top", RejudgeOriginal.DISCARD)
+            is not RejudgeOriginal.DISCARD
+        },
+    }
+    assert set(ddz_fit.PILOT2_KNOWN_TOP_DECLARATIONS) == set(expected)
+    for key, skill_ids in expected.items():
+        assert set(ddz_fit.PILOT2_KNOWN_TOP_DECLARATIONS[key]) == skill_ids
+    assert (
+        "hero.feng_simayi.yingshi"
+        not in ddz_fit.PILOT2_KNOWN_TOP_DECLARATIONS["deck_arrange"]
+    )
+
+
 def test_qsealed_q_readouts_are_paired_by_deal_and_role_with_bootstrap() -> None:
     """每副取均值、再对副做配对 bootstrap；按角色分报；坏的一副整副退出分母。"""
     deal_one = _deal_row(

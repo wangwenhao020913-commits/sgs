@@ -35,6 +35,14 @@
   ``pilot2_first_choice_proof`` 做两动作上界 + 五档全表首选证明（1000 倍整数刻度
   ``CorrectionTable``、对全部候选含带外重打分；分类 witness / dominated / locked_tie /
   unresolved），纯函数、先于任何续播胜负。
+- **pilot2 选点**（`ai-v18-pilot2` 票 02 / spec §4）：六个签收冻结的哈希域
+  （``pilot2_hash``）、384 槽枚举（``pilot2_slot_plan``）、询问子类
+  （``pilot2_query_subcategory``）、未覆盖顶牌依赖的整询问排除谓词
+  （``pilot2_top_dependency_reason`` / ``pilot2_manifest_top_dependency_hits``）、固定顺序
+  Kuhn 最大匹配（``pilot2_maximum_matching``）、槽内询问 / 签名 / 代表选择
+  （``pilot2_pick_*``）、对照预分（``pilot2_assign_controls``）、清单摘要
+  （``pilot2_manifest_digest``）与缓存复用校验（``pilot2_cache_matches``）。全部纯函数、
+  固定哈希域、跨 1 / N worker 同值。
 - **软标签拟合**：只拟合新表（共用块 + 身份块，键 ``ddz|<块>|<特征>``，锚 0）；
   目标 ``min Σ ω_i·BCE(p_i, σ((g_i + w·Δ_i)/T)) / Σ ω_i + (λ/2)·‖w‖²``，``g_i`` = v16 分差、
   ``Δ_i`` = 特征差、``T`` = :data:`FIT_TEMPERATURE`；**不读** ``query_sign`` / ``lose_weight``
@@ -71,9 +79,24 @@ __all__ = [
     "MAX_SINGLE_DEAL_SHARE",
     "MIN_POSITIVE_DEALS",
     "PHASES",
+    "PILOT2_CACHE_KEYS",
+    "PILOT2_CONTROL_PER_ROLE",
+    "PILOT2_HASH_DOMAINS",
+    "PILOT2_KNOWN_TOP_DECLARATIONS",
+    "PILOT2_MODE_CHOICE_SKILLS",
+    "PILOT2_PER_ROLE",
+    "PILOT2_POINT_TOTAL",
+    "PILOT2_POTENTIAL_PER_ROLE",
     "PILOT2_PROTOCOL",
     "PILOT2_PROOF_TIERS",
     "PILOT2_PROOF_TOL",
+    "PILOT2_REVIEW_R",
+    "PILOT2_SCREENING_R",
+    "PILOT2_SUBCATEGORY_ORDER",
+    "PILOT2_SUBCATEGORY_QUOTAS",
+    "PILOT2_TOP_DEPENDENCY_REASONS",
+    "PILOT2_TOP_FACT_KEYS",
+    "PILOT2_VISIBLE_SELECT_KINDS",
     "QUERY_TYPES",
     "QUERY_TYPE_OF_KIND",
     "REVIEW_CONTINUATIONS",
@@ -102,8 +125,22 @@ __all__ = [
     "phase_quotas",
     "pick_challenge",
     "pilot2_action_signature",
+    "pilot2_assign_controls",
+    "pilot2_cache_matches",
     "pilot2_class_representatives",
     "pilot2_first_choice_proof",
+    "pilot2_hash",
+    "pilot2_manifest_digest",
+    "pilot2_manifest_top_dependency_hits",
+    "pilot2_maximum_matching",
+    "pilot2_pick_query",
+    "pilot2_pick_representative",
+    "pilot2_pick_signature",
+    "pilot2_query_subcategory",
+    "pilot2_slot_plan",
+    "pilot2_top_dependency_reason",
+    "pilot2_top_snapshot_problem",
+    "pilot2_unknown_top_declarations",
     "pilot2_visible_class",
     "quantize_correction",
     "query_type",
@@ -183,6 +220,128 @@ PILOT2_PROOF_TIERS: tuple[float, ...] = (0.5, 1.0, 2.0, 4.0, 8.0)
 
 PILOT2_PROOF_TOL = 1e-9
 """首选证明里的浮点判等阈值（与零 rollout 门 / 审计同一个 1e-9 口径）。"""
+
+PILOT2_POINT_TOTAL = 384
+"""预注册 384 点（`ai-v18-pilot2` spec §4.2）：三身份 × 每身份 128 = 240 / 96 / 48。"""
+
+PILOT2_PER_ROLE = 128
+"""每身份层的点数：潜力池 120 + 随机对照 8。"""
+
+PILOT2_POTENTIAL_PER_ROLE: Mapping[str, int] = {
+    "play": 75,
+    "respond_rescue": 30,
+    "skill_resource": 15,
+}
+"""每身份层的**潜力池**配额（75 / 30 / 15 = 120；spec §4.2）。"""
+
+PILOT2_CONTROL_PER_ROLE: Mapping[str, int] = {
+    "play": 5,
+    "respond_rescue": 2,
+    "skill_resource": 1,
+}
+"""每身份层的**随机对照**配额（5 / 2 / 1 = 8；spec §4.2 / §4.3.4）。"""
+
+PILOT2_SUBCATEGORY_ORDER: Mapping[str, tuple[str, ...]] = {
+    "play": ("opening", "middle", "endgame"),
+    "respond_rescue": ("nullify", "dodge_rescue"),
+    "skill_resource": ("mode_choice", "visible_select"),
+}
+"""每大类下的**子类枚举次序**（spec §4.3.1：slot 枚举按 角色 → 大类 → 子类 → 子类内编号）。"""
+
+PILOT2_SUBCATEGORY_QUOTAS: Mapping[str, Mapping[str, int]] = {
+    "play": {"opening": 27, "middle": 27, "endgame": 26},
+    "respond_rescue": {"nullify": 16, "dodge_rescue": 16},
+    "skill_resource": {"mode_choice": 8, "visible_select": 8},
+}
+"""每个身份层的**子类配额**（spec §4.2）：出牌 27 / 27 / 26、响应 16 / 16、技能 8 / 8。"""
+
+PILOT2_HASH_DOMAINS: tuple[str, ...] = (
+    "match",
+    "query",
+    "signature",
+    "representative",
+    "control",
+    "gain_tie",
+)
+"""六个哈希域（spec §4.3，签收冻结）：``stable_seed("pilot2-v1", <域>, <字段…>)``。"""
+
+PILOT2_MODE_CHOICE_SKILLS: tuple[str, ...] = (
+    "mode.doudizhu.feiyang",
+    "doudizhu:reward",
+)
+"""模式选择子类只认的两条斗地主模式技能：地主【飞扬】/ 农民阵亡奖励（spec §4.2）。"""
+
+PILOT2_VISIBLE_SELECT_KINDS: tuple[str, ...] = ("SELECT_CARDS", "DISCARD")
+"""「可见有别的选牌或弃牌」子类只收的询问类型（spec §4.2）。"""
+
+PILOT2_TOP_DEPENDENCY_REASONS: tuple[str, ...] = (
+    "deck_arrange_known_top",
+    "revealed_top_or_unclassified",
+    "rejudge_deck_top_or_unclassified",
+    "unclassified_top_dependency",
+)
+"""未覆盖顶牌依赖的四类排除原因（spec §4.3.5；判定按此枚举次序取**第一条**命中）。"""
+
+PILOT2_TOP_FACT_KEYS: tuple[str, ...] = (
+    "kind",
+    "cause",
+    "revealed",
+    "prior_arranged",
+    "declarations",
+)
+"""冻结点 ``top_dependency`` 快照必须齐全的五个字段（P1-2：缺键 / 类型错 / 内外 kind 不一致 ⇒
+``unclassified_top_dependency``；``cause`` 可以显式 ``None`` 但不能缺键）。"""
+
+PILOT2_KNOWN_TOP_DECLARATIONS: Mapping[str, frozenset[str]] = {
+    "deck_arrange": frozenset(
+        {
+            "hero.jiangwei.guanxing",
+            "hero.jie_jiangwei.guanxing",
+            "hero.jie_lidian.xunxun",
+            "hero.jie_zhugeliang.guanxing",
+            "hero.shen_jiangwei.xinghun",
+            "hero.shen_zhugeliang.qixing",
+            "hero.zhugeliang.guanxing",
+            "hero.zhugezhan.zuilun",
+        }
+    ),
+    "rejudge_deck_top": frozenset({"hero.mou_zhugejin.huanshi"}),
+    "rejudge_original_deck_top": frozenset({"hero.mou_zhugejin.huanshi"}),
+}
+"""已登记的顶牌依赖声明（2026-12-19 镜像，按 ``sgs.skills.catalog.CATALOG`` 枚举冻结）。
+
+**新出现、未登记的** ``deck_arrange`` / ``RejudgeSource.DECK_TOP`` /
+``rejudge_original_to_deck_top`` 声明 ⇒ :func:`pilot2_top_dependency_reason` 记
+``unclassified_top_dependency``、整询问排除（spec §4.3.5）。``SkillDef.deck_top``（【鹰视】）
+与【舌剑】公开顶牌**不在这里**：它们由 ``continuation_keep_prefix`` 覆盖，不排除。
+"""
+
+PILOT2_CACHE_KEYS: tuple[str, ...] = (
+    "protocol",
+    "director_sha256",
+    "engine_sha256",
+    "reference_sha256",
+    "features_sha256",
+    "batch_sha256",
+    "domain",
+    "seed",
+    "seq",
+    "seat",
+    "candidates_sha256",
+    "actual_action",
+    "challenge_action",
+    "r",
+)
+"""缓存复用必须逐项匹配的字段（spec §4.4）：任一变化/缺失 ⇒ 拒绝复用（fail-closed）。
+
+含 ``engine_sha256``（P2：引擎修复前后的续播结果不能混用；`manifest.cache` 已记录它）。
+"""
+
+PILOT2_SCREENING_R: tuple[int, ...] = tuple(range(300, 308))
+"""新协议筛选的续播 r（300…307；八条，与旧 0…15 / 100…107 / 200…223 分开；spec §5.2）。"""
+
+PILOT2_REVIEW_R: tuple[int, ...] = tuple(range(400, 424))
+"""新协议复核的续播 r（400…423；二十四条全新；spec §5.3）。"""
 
 SCREENING_CONTINUATIONS = 8
 """筛选用的共同续播条数（R=8）。"""
@@ -862,6 +1021,469 @@ def pilot2_first_choice_proof(
         "counts": counts,
         "classification": point_classification,
     }
+
+
+# ---------------------------------------------------------------------------
+# pilot2 选点（`ai-v18-pilot2` 票 02 / spec §4）：哈希域 / 配额槽 / 固定匹配 / 对照预分
+# ---------------------------------------------------------------------------
+
+
+def _enum_text(value: Any) -> Any:
+    """枚举 / 字面量都归约成它的字符串值（``WindowCause.NULLIFY`` → ``"NULLIFY"``）。
+
+    也认 ``str(WindowCause.NULLIFY)`` 这种带类名的写法（记录 / JSON 里有可能这么落）：
+    只有 ``WindowCause.`` / ``RejudgeSource.`` / ``RejudgeOriginal.`` / ``RespondMode.``
+    前缀才拆最后一段，不改普通字符串。
+    """
+    text = getattr(value, "value", value)
+    if isinstance(text, str):
+        for prefix in ("WindowCause.", "RejudgeSource.", "RejudgeOriginal.", "RespondMode."):
+            if text.startswith(prefix):
+                return text.rsplit(".", 1)[-1]
+    return text
+
+
+def pilot2_hash(domain: str, *fields: object) -> int:
+    """六个**签收冻结**哈希域之一的种子（spec §4.3）。
+
+    = ``stable_seed("pilot2-v1", <域>, <字段…>)``：字段按调用顺序逐个 ``str()``（数字用
+    十进制整数、字符串用原样 id / canonical JSON），不用进程相关的 ``hash()``、不加盐、
+    不重抽。``domain`` 必须在 :data:`PILOT2_HASH_DOMAINS` 里（未知域 fail-closed）。
+    """
+    name = str(domain)
+    if name not in PILOT2_HASH_DOMAINS:
+        raise ValueError(
+            f"未知的 pilot2 哈希域 {domain!r}：签收冻结的闭集是 {PILOT2_HASH_DOMAINS}"
+        )
+    return stable_seed(PILOT2_PROTOCOL, name, *fields)
+
+
+def pilot2_slot_plan() -> list[dict[str, Any]]:
+    """**384 个配额槽**的唯一枚举（spec §4.3.1）：``slot_no`` 0…383。
+
+    次序写死：``role``（landlord → farmer_first → farmer_second）→ ``category``（play →
+    respond_rescue → skill_resource）→ 子类（:data:`PILOT2_SUBCATEGORY_ORDER`）→ 子类内
+    ``0…quota−1``（:data:`PILOT2_SUBCATEGORY_QUOTAS`）。每个槽带 ``slot_no / role /
+    category / subcategory / index``。
+    """
+    slots: list[dict[str, Any]] = []
+    slot_no = 0
+    for role in ROLES:
+        for category in QUERY_TYPES:
+            for subcategory in PILOT2_SUBCATEGORY_ORDER[category]:
+                for index in range(PILOT2_SUBCATEGORY_QUOTAS[category][subcategory]):
+                    slots.append(
+                        {
+                            "slot_no": slot_no,
+                            "role": role,
+                            "category": category,
+                            "subcategory": subcategory,
+                            "index": index,
+                        }
+                    )
+                    slot_no += 1
+    if slot_no != PILOT2_POINT_TOTAL:
+        raise ValueError(f"配额槽总数 {slot_no} 不是预注册的 {PILOT2_POINT_TOTAL}")
+    return slots
+
+
+def pilot2_query_subcategory(
+    kind: str,
+    *,
+    cause: object = None,
+    required: object = None,
+    skill_ids: Iterable[object] = (),
+    phase: str | None = None,
+    visible_class_count: int = 0,
+) -> str | None:
+    """一个询问落在哪个**子类**（spec §4.2）；不属于任何子类 ⇒ ``None``。
+
+    - ``play``：按该副参照对局的询问进度三等分（``phase`` 必填，取自 :func:`phase_of`）；
+    - ``respond_rescue``（P1-1 修正后的冻结口径）：``RESPOND`` + ``WindowCause.NULLIFY`` ⇒
+      ``nullify``（明确无懈窗口）；``DODGE`` / ``PEACH`` / ``RESPOND`` 且
+      ``required == "dodge"`` ⇒ ``dodge_rescue``（出闪或救援）；**其余响应一律 ``None``**
+      （借刀 / 决斗 / 南蛮等要【杀】的窗口不混进出闪或救援配额）；
+    - ``skill_resource``：斗地主模式技能（【飞扬】/ 阵亡奖励）⇒ ``mode_choice``；
+      ``SELECT_CARDS`` / ``DISCARD`` 且可见类 ≥ 2（「可见有别」）⇒ ``visible_select``；
+      其余稀少窗口（别的技能询问 / 多选 / 分配…）⇒ ``None``（**不进 384 槽**，只记阶段分布）。
+
+    ``required`` = 引擎 ``RespondQuery.required`` 的原值（`"dodge"` / `"nullify"` /
+    `"slash"` / `"peach"` / ``None``；DODGE / PEACH 询问不带这个字段）。
+    """
+    name = str(kind)
+    category = query_type(name)
+    if category == "play":
+        if phase not in PHASES:
+            raise ValueError(f"出牌子类需要合法阶段 phase（{PHASES}），得到 {phase!r}")
+        return str(phase)
+    if category == "respond_rescue":
+        if name == "RESPOND" and _enum_text(cause) == "NULLIFY":
+            return "nullify"
+        if name in ("DODGE", "PEACH"):
+            return "dodge_rescue"
+        if name == "RESPOND" and _enum_text(required) == "dodge":
+            return "dodge_rescue"
+        return None
+    ids = {str(item) for item in skill_ids}
+    if name == "SKILL_ACTIVATION" and PILOT2_MODE_CHOICE_SKILLS[0] in ids:
+        return "mode_choice"
+    if name == "SELECT_OPTION" and PILOT2_MODE_CHOICE_SKILLS[1] in ids:
+        return "mode_choice"
+    if name in PILOT2_VISIBLE_SELECT_KINDS and int(visible_class_count) >= 2:
+        return "visible_select"
+    return None
+
+
+def pilot2_unknown_top_declarations(
+    declarations: Mapping[str, Iterable[object]] | None,
+) -> list[tuple[str, str]]:
+    """状态里**未登记**的顶牌依赖声明（按 ``(kind, skill_id)`` 升序；空 = 全已知）。
+
+    ``declarations`` 的形状 = ``ai_eval.director.top_dependency_declarations(state)``。
+    未知**类型**记 ``(kind, "*")``；未知技能 id 记 ``(kind, skill_id)``。缺省 / ``None`` = 没有声明。
+    """
+    unknown: list[tuple[str, str]] = []
+    for kind, skill_ids in sorted((declarations or {}).items()):
+        known = PILOT2_KNOWN_TOP_DECLARATIONS.get(str(kind))
+        values = sorted({str(item) for item in (skill_ids or ())})
+        if known is None:
+            unknown.append((str(kind), "*"))
+            continue
+        for skill_id in values:
+            if skill_id not in known:
+                unknown.append((str(kind), skill_id))
+    return unknown
+
+
+def pilot2_top_dependency_reason(
+    *,
+    kind: str,
+    cause: object = None,
+    revealed: object = False,
+    prior_arranged: bool = False,
+    declarations: Mapping[str, Iterable[object]] | None = None,
+) -> str | None:
+    """未覆盖顶牌依赖的**整询问排除**谓词（spec §4.3.5）；``None`` = 不排除。
+
+    按冻结次序取**第一条**命中：
+
+    1. ``ARRANGE`` 询问或本副已见过 ``ARRANGE``（``prior_arranged``）⇒
+       ``deck_arrange_known_top``；
+    2. ``query.revealed`` 非空 ⇒ ``revealed_top_or_unclassified``；
+    3. ``WindowCause.REJUDGE`` ⇒ ``rejudge_deck_top_or_unclassified``；
+    4. 新出现、未登记的 ``deck_arrange`` / ``RejudgeSource.DECK_TOP`` /
+       ``rejudge_original_to_deck_top`` 声明（或无法可靠判定的顶牌依赖）⇒
+       ``unclassified_top_dependency``。
+
+    **不排除**：``SkillDef.deck_top``（【鹰视】）与【舌剑】公开顶牌 / 舌剑之杀——它们由
+    ``ai_eval.director.continuation_keep_prefix`` 覆盖。判据只在**看任何续播胜负之前**用。
+    """
+    if str(kind) == "ARRANGE" or prior_arranged:
+        return "deck_arrange_known_top"
+    if bool(revealed):
+        return "revealed_top_or_unclassified"
+    if _enum_text(cause) == "REJUDGE":
+        return "rejudge_deck_top_or_unclassified"
+    if pilot2_unknown_top_declarations(declarations):
+        return "unclassified_top_dependency"
+    return None
+
+
+def pilot2_maximum_matching(
+    slots: Sequence[Mapping[str, Any]],
+    deal_cells: Mapping[int, Iterable[tuple[str, str, str]]],
+) -> dict[str, Any]:
+    """固定顺序 Kuhn 最大匹配：把**配额槽**分给**副**（spec §4.3.2；先选副、再选点）。
+
+    - ``slots``：:func:`pilot2_slot_plan` 的输出（按 ``slot_no`` 升序遍历）；
+    - ``deal_cells``：``seed → 该副至少有一个通过首选证明（且未被顶牌排除）询问的
+      (role, category, subcategory) 格``（布尔集合即可——边只问"有没有"）；
+    - 槽的邻接边 = 有该格的所有副，按 ``(hash(match; slot_no, seed), seed)`` 升序；
+    - 每个槽按邻接边顺序跑深度优先 Kuhn（副已被别的槽匹配 ⇒ 递归给那个槽找别的副），
+      每轮外层槽重置访问集合，**第一条成功路径即采用**；无增广路径 ⇒ 记缺口并继续。
+      不随机重排、不重试、不换排序。
+
+    返回 ``{"matches": {slot_no: seed}, "gaps": [slot_no…], "adjacency": {slot_no: [seed…]}}``。
+    """
+    ordered = sorted((dict(slot) for slot in slots), key=lambda slot: int(slot["slot_no"]))
+    if len(ordered) != PILOT2_POINT_TOTAL:
+        raise ValueError(f"匹配只收预注册的 {PILOT2_POINT_TOTAL} 个配额槽，得到 {len(ordered)}")
+    cells_by_slot = [
+        (str(slot["role"]), str(slot["category"]), str(slot["subcategory"])) for slot in ordered
+    ]
+    normalized_cells = {
+        int(seed): {tuple(item) for item in cells} for seed, cells in deal_cells.items()
+    }
+    adjacency: dict[int, list[int]] = {}
+    for slot_index, slot in enumerate(ordered):
+        slot_no = int(slot["slot_no"])
+        cell = cells_by_slot[slot_index]
+        seeds = [
+            seed for seed, cells in normalized_cells.items() if cell in cells
+        ]
+        seeds.sort(key=lambda seed: (pilot2_hash("match", slot_no, seed), seed))
+        adjacency[slot_no] = seeds
+
+    match_deal: dict[int, int] = {}
+    matches: dict[int, int] = {}
+
+    def augment(slot_index: int, visited: set[int]) -> bool:
+        slot_no = int(ordered[slot_index]["slot_no"])
+        for seed in adjacency[slot_no]:
+            if seed in visited:
+                continue
+            visited.add(seed)
+            other = match_deal.get(seed)
+            if other is None or augment(other, visited):
+                match_deal[seed] = slot_index
+                matches[slot_no] = seed
+                return True
+        return False
+
+    gaps: list[int] = []
+    for slot_index in range(len(ordered)):
+        if not augment(slot_index, set()):
+            gaps.append(int(ordered[slot_index]["slot_no"]))
+    return {"matches": matches, "gaps": gaps, "adjacency": adjacency}
+
+
+def pilot2_pick_query(slot_no: int, seed: int, seqs: Iterable[int]) -> int:
+    """槽内**询问**：按 ``(hash(query; slot_no, seed, seq), seq)`` 升序取第一条（spec §4.3.3）。"""
+    values = sorted({int(seq) for seq in seqs})
+    if not values:
+        raise ValueError(f"槽 {slot_no} 的副 {seed} 在该格没有合格询问")
+    return min(
+        values,
+        key=lambda seq: (pilot2_hash("query", slot_no, seed, seq), seq),
+    )
+
+
+def pilot2_pick_signature(
+    slot_no: int, seed: int, seq: int, signatures: Iterable[str]
+) -> str:
+    """槽内**策略签名**：只在通过全表首选证明的签名里按哈希取第一类（spec §4.3.3）。"""
+    values = sorted({str(item) for item in signatures if str(item)})
+    if not values:
+        raise ValueError(f"槽 {slot_no} 的询问 {seed}/{seq} 没有通过首选证明的签名")
+    return min(
+        values,
+        key=lambda signature: (
+            pilot2_hash("signature", slot_no, seed, seq, signature),
+            signature,
+        ),
+    )
+
+
+def pilot2_pick_representative(
+    slot_no: int,
+    seed: int,
+    seq: int,
+    signature: str,
+    witnesses: Sequence[Mapping[str, Any]],
+) -> Mapping[str, Any]:
+    """该签名下**可见代表**：按 ``(hash(representative; …), class_key, action_json)`` 升序取第一
+    个 witness 类作**唯一挑战**（spec §4.3.3）。
+
+    ``witnesses`` 每项至少有 ``class``（或 ``alternative_class``）与 ``action``（或
+    ``alternative_action``）两个字段；返回原项（不复制、不重排）。
+    """
+    if not witnesses:
+        raise ValueError(f"槽 {slot_no} 的签名 {signature!r} 没有 witness 可见类")
+
+    def key(item: Mapping[str, Any]) -> tuple[int, str, str]:
+        class_key = str(item.get("class", item.get("alternative_class", "")))
+        action_json = str(item.get("action", item.get("alternative_action", "")))
+        return (
+            pilot2_hash("representative", slot_no, seed, seq, signature, class_key),
+            class_key,
+            action_json,
+        )
+
+    return min(witnesses, key=key)
+
+
+def pilot2_assign_controls(points: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """对照预分（spec §4.3.4）：每（身份 × 大类）格内按 ``control`` 域取前 5 / 2 / 1 个对照。
+
+    排序键 = ``(hash(control; role, category, seed, seq), seed, seq)`` 升序。其余归潜力池。
+    返回按 ``slot_no`` 升序的新列表，每项新增 ``"pool": "control" | "potential"``。
+    格内点数不足该格对照配额 ⇒ ``ValueError``（配额格取不满 = 停止，不加样）。
+    """
+    result = [dict(point) for point in points]
+    for role in ROLES:
+        for category in QUERY_TYPES:
+            members = [
+                point
+                for point in result
+                if str(point.get("role")) == role and str(point.get("category")) == category
+            ]
+            quota = int(PILOT2_CONTROL_PER_ROLE[category])
+            if len(members) < quota:
+                raise ValueError(
+                    f"对照配额格 {role}|{category} 只有 {len(members)} 个点，少于 {quota}"
+                )
+            ranked = sorted(
+                members,
+                key=lambda point: (
+                    pilot2_hash(
+                        "control", role, category, int(point["seed"]), int(point["seq"])
+                    ),
+                    int(point["seed"]),
+                    int(point["seq"]),
+                ),
+            )
+            control = {
+                (int(point["seed"]), int(point["seq"])) for point in ranked[:quota]
+            }
+            for point in members:
+                key = (int(point["seed"]), int(point["seq"]))
+                point["pool"] = "control" if key in control else "potential"
+    return sorted(result, key=lambda point: int(point["slot_no"]))
+
+
+def pilot2_manifest_digest(points: Sequence[Mapping[str, Any]]) -> str:
+    """清单摘要：点列表（按 ``slot_no`` 升序）canonical JSON 的 sha256（spec §4.3.4）。"""
+    ordered = sorted(
+        (dict(point) for point in points),
+        key=lambda point: (
+            int(point.get("slot_no", -1)),
+            int(point.get("seed", 0)),
+            int(point.get("seq", 0)),
+        ),
+    )
+    text = json.dumps(ordered, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _seed_text(value: Any) -> str | None:
+    """seed 的规范文本：完整整数或十进制字符串同值；浮点 / 布尔 / 其它 ⇒ ``None``。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit():
+            return str(int(text))
+    return None
+
+
+def pilot2_cache_matches(
+    cached: Mapping[str, Any], expected: Mapping[str, Any]
+) -> bool:
+    """缓存复用校验（spec §4.4）：:data:`PILOT2_CACHE_KEYS` **逐项匹配**才为 ``True``。
+
+    - 缺键 / 任一值变化 / seed 不是完整整数或十进制字符串 ⇒ ``False``（fail-closed，不猜）；
+    - ``seed`` 的整数与十进制字符串同值（跨 JavaScript 不做浮点往返）；
+    - 不看 ``cached`` 里的额外字段（缓存行可以带结果 / 诊断），也不信它的 ``pass`` 字段。
+    """
+    for key in PILOT2_CACHE_KEYS:
+        if key not in cached or key not in expected:
+            return False
+        left, right = cached[key], expected[key]
+        if key == "seed":
+            left_text = _seed_text(left)
+            right_text = _seed_text(right)
+            if left_text is None or right_text is None or left_text != right_text:
+                return False
+            continue
+        if isinstance(left, bool) != isinstance(right, bool):
+            return False
+        if left != right:
+            return False
+    return True
+
+
+def pilot2_top_snapshot_problem(point: Mapping[str, Any]) -> str | None:
+    """冻结点顶牌快照的完整性检查（P1-2 / spec §4.3.5 **fail-closed**）；``None`` = 完整。
+
+    返回问题代码（`missing_top_dependency` / `missing_<字段>` / `bad_<字段>` /
+    `kind_mismatch`）。缺失或类型错误**不得默认成安全状态**：调用方一律读成
+    ``unclassified_top_dependency``（整批数据无效）。
+    """
+    facts = point.get("top_dependency")
+    if not isinstance(facts, Mapping):
+        return "missing_top_dependency"
+    for key in PILOT2_TOP_FACT_KEYS:
+        if key not in facts:
+            return f"missing_{key}"
+    kind = facts.get("kind")
+    if not isinstance(kind, str) or not kind:
+        return "bad_kind"
+    outer_kind = point.get("kind")
+    if not isinstance(outer_kind, str) or outer_kind != kind:
+        return "kind_mismatch"
+    cause = facts.get("cause")
+    if cause is not None and not isinstance(cause, str):
+        return "bad_cause"
+    for key in ("revealed", "prior_arranged"):
+        if type(facts.get(key)) is not bool:
+            return f"bad_{key}"
+    declarations = facts.get("declarations")
+    if not isinstance(declarations, Mapping):
+        return "bad_declarations"
+    for key, value in declarations.items():
+        if not isinstance(key, str):
+            return "bad_declaration_kind"
+        if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+            return "bad_declaration_value"
+        if any(not isinstance(item, str) for item in value):
+            return "bad_declaration_value"
+    return None
+
+
+def pilot2_manifest_top_dependency_hits(
+    points: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """**冻结后复验**（spec §4.3.5）：对 manifest 里每个冻结点再跑同一谓词。
+
+    点里记的 ``top_dependency`` 事实（``kind`` / ``cause`` / ``revealed`` / ``prior_arranged``
+    / ``declarations``）就是选点当时的分叉点快照；快照缺失 / 字段不完整 / 类型错误 /
+    内外 ``kind`` 不一致 ⇒ **fail-closed** 记 ``unclassified_top_dependency``（不默认成安全
+    状态）。任一冻结点命中 ⇒ 返回逐条命中，调用方读成**整批数据无效**
+    （``data_valid = False``，不启动续播、不换点、不换 r）。
+    """
+    hits: list[dict[str, Any]] = []
+    for point in points:
+        problem = pilot2_top_snapshot_problem(point)
+        if problem is not None:
+            hits.append(
+                {
+                    "slot_no": point.get("slot_no"),
+                    "seed": point.get("seed"),
+                    "seq": point.get("seq"),
+                    "seat": point.get("seat"),
+                    "reason": "unclassified_top_dependency",
+                    "problem": problem,
+                }
+            )
+            continue
+        facts = point["top_dependency"]
+        reason = pilot2_top_dependency_reason(
+            kind=str(point["kind"]),
+            cause=facts["cause"],
+            revealed=facts["revealed"],
+            prior_arranged=facts["prior_arranged"],
+            declarations=facts["declarations"],
+        )
+        if reason is not None:
+            hits.append(
+                {
+                    "slot_no": point.get("slot_no"),
+                    "seed": point.get("seed"),
+                    "seq": point.get("seq"),
+                    "seat": point.get("seat"),
+                    "reason": reason,
+                }
+            )
+    hits.sort(
+        key=lambda hit: (
+            int(hit["slot_no"]) if hit["slot_no"] is not None else -1,
+            str(hit["seed"]),
+            str(hit["seq"]),
+        )
+    )
+    return hits
 
 
 def band_representatives(

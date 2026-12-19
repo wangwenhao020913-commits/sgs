@@ -31,6 +31,14 @@
 **V 读数独立验证批**（ai-value 票 02 / spec §2.4）：`vval-1`（256）走同一套命名批派生
 （输入仍是 ``"named:<name>"``），单独登记在 :data:`VEVAL_BATCHES`，不与 Q 五批混用；
 未知名字 fail-closed。
+
+**教师训练专用命名批**（ai-v18-pilot2 票 02 / spec §4.1）：`ddz-teacher-pilot-2`（600）仍走
+同一套命名批派生（输入 ``"named:ddz-teacher-pilot-2"``、下界 97、批内间距 ≥ 97、跳过
+:data:`REGISTERED_SEED_BANDS` 全部已登记带、无身份配额、排序后 sha256），单独登记在
+:data:`TEACHER_BATCHES`——**不并入** :data:`QEVAL_BATCHES` / :data:`VEVAL_BATCHES` / 判决批
+清单（Q 尺子的批次清单保持独立）；未知名字 fail-closed。摘要金值
+``db4e3298e247a831c1824ac6cb0c3fbcf49d4caf1b0f595d8525fb3a72181eac`` 钉在
+``tests/test_doudizhu_shared.py``，与 Q 五批 / `vval-1` / 全部已登记种子带互斥。
 """
 
 from __future__ import annotations
@@ -55,10 +63,12 @@ __all__ = [
     "QEVAL_BATCHES",
     "REGISTERED_SEED_BANDS",
     "SeedBatch",
+    "TEACHER_BATCHES",
     "VEVAL_BATCHES",
     "derive_batch",
     "derive_qeval_batch",
     "derive_sealed_batch",
+    "derive_teacher_batch",
     "derive_veval_batch",
     "identity_quota",
     "is_registered_band_seed",
@@ -114,6 +124,15 @@ VEVAL_BATCHES: dict[str, int] = {
     "vval-1": 256,
 }
 """V 读数独立验证批（ai-value 票 02 / spec §2.4）：名字 → 副数（写死，CLI 不暴露）。"""
+
+TEACHER_BATCHES: dict[str, int] = {
+    "ddz-teacher-pilot-2": 600,
+}
+"""教师训练专用命名批（ai-v18-pilot2 票 02 / spec §4.1）：名字 → 副数（写死）。
+
+**单独闭集**：不并入 :data:`QEVAL_BATCHES` / :data:`VEVAL_BATCHES` / 判决批清单；只供
+`ai-v18-pilot2` 一轮的参照扫描与零续播选点（600 → 384 个一副一点名额，216 副余量）。
+"""
 
 _QUOTA_ROSTER = roster_for(DEFAULT_PLAYERS)
 """5 人身份配比的**唯一真源**（``sgs.data.identities.roster_for``）：本模块不重抄 1:1:2:1。"""
@@ -346,6 +365,27 @@ def derive_veval_batch(name: str) -> NamedBatch:
             "新名字要先写进 VEVAL_BATCHES 与 docs/agents/ai-value.md）"
         )
     deals = VEVAL_BATCHES[name]
+    _check_deals(deals)
+    seeds = _draw_named(name, deals)
+    return NamedBatch(name=name, deals=deals, seeds=seeds, sha256=_seed_digest(seeds))
+
+
+def derive_teacher_batch(name: str) -> NamedBatch:
+    """教师训练专用命名批（ai-v18-pilot2 票 02 / spec §4.1）：名字派生、副数写死、可复现。
+
+    ``name`` 必须是 :data:`TEACHER_BATCHES` 里登记的名字（未知名字 fail-closed，不按
+    "随便给个名字"派生）；同一名字恒得同一批。种子 = sha256(``"named:<name>"``) 经 §2.7 的
+    同一套 LCG 抽出（下界 97、批内间距 ≥ 97、跳过 :data:`REGISTERED_SEED_BANDS` 全部已登记
+    带、无身份配额、排序后 sha256）；与 Q 五批 / `vval-1` / 全部已登记带互不交（断言在
+    ``tests/test_doudizhu_shared.py``）。
+    """
+    if not isinstance(name, str) or name not in TEACHER_BATCHES:
+        known = "、".join(TEACHER_BATCHES)
+        raise AiEvalSpecError(
+            f"未知的教师训练批：{name!r}（已登记：{known}；"
+            "新名字要先写进 TEACHER_BATCHES 与 docs/agents/ai-qeval.md）"
+        )
+    deals = TEACHER_BATCHES[name]
     _check_deals(deals)
     seeds = _draw_named(name, deals)
     return NamedBatch(name=name, deals=deals, seeds=seeds, sha256=_seed_digest(seeds))
