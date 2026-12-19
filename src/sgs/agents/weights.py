@@ -520,19 +520,20 @@ CORRECTION_BLOCKS: tuple[str, ...] = ("shared", "lord", "farmer")
 CORRECTION_IDENTITIES: tuple[str, ...] = ("lord", "farmer")
 """身份块的**取值闭集**（与 :data:`CORRECTION_BLOCKS` 的 ``lord`` / ``farmer`` 同字面量）。"""
 
-CORRECTION_GROUPS: tuple[str, ...] = ("g1", "g2", "g3")
-"""三组修正特征的**闭集**（`ai-v18` spec §2.2：① 地主 / ② 农民 / ③ 模式选择）。
+CORRECTION_GROUPS: tuple[str, ...] = ("g1", "g2", "g3", "g4", "g5", "g6")
+"""六组修正特征的**闭集**（`ai-v18` spec §2.2：① 地主 / ② 农民 / ③ 模式选择；
+`ai-v18-pilot2` spec §3.1：④ 出牌动作语义 / ⑤ 无懈（最后一张）/ ⑥ 出闪成本）。
 
 组的语义住在 :mod:`sgs.agents.features`（特征名前缀同字面量）；本表只登记"有哪些组"与开关。
 """
 
 CORRECTION_GROUP_SWITCHES: Mapping[str, bool] = MappingProxyType(
-    {"g1": True, "g2": True, "g3": True}
+    {"g1": True, "g2": True, "g3": True, "g4": True, "g5": True, "g6": True}
 )
-"""每组的**开关**（`ai-v18` spec §2.2："每组一个开关，关掉 = 不加该组"）。
+"""每组的**开关**（`ai-v18` spec §2.2："每组一个开关，关掉 = 不加该组"；pilot2 新三组同规矩）。
 
 关掉 = 该组的特征**一条都不产出**（不是权重置零）：产出方
-:func:`~sgs.agents.features.doudizhu_features` 只读这张表。三组全关或表全零 ⇒ 零修正 ⇒
+:func:`~sgs.agents.features.doudizhu_features` 只读这张表。六组全关或表全零 ⇒ 零修正 ⇒
 逐 float 回到 v16 的原路径。
 """
 
@@ -698,7 +699,7 @@ def has_correction() -> bool:
 
     "空表 / 全零"两条都走 v16 原路径：:func:`~sgs.agents.features.doudizhu_features` 的产出
     根本不进总分，``respond`` 也不多算一次特征。**组开关**另由
-    :data:`CORRECTION_GROUP_SWITCHES` 管：三组全关同样等于零修正。
+    :data:`CORRECTION_GROUP_SWITCHES` 管：六组全关同样等于零修正。
     """
     return any(value != 0 for _key, value in DOUDIZHU_CORRECTION.rows)
 

@@ -471,11 +471,39 @@ _REWARD_RECOVER = "doudizhu:recover"
 同上：本模块不 import ``sgs.engine``，相等性由 ``tests/test_doudizhu.py`` 钉住。
 """
 
+_DRAW_TRICK_TYPES = frozenset({"ex_nihilo"})
+"""**牌面明确摸牌**的普通锦囊（pilot2 spec §3.1 的封闭集；今天只有【无中生有】）。
+
+新增一条之前先过读点审计（牌面 / 目标步是否公开可见）；本模块不 import ``sgs.data`` /
+``sgs.skills`` 的牌目录，故以字面量抄一份，相等性由 S1 测试钉住。
+"""
+
+_ELEMENTAL_SLASH_TYPES = frozenset({"fire_slash", "thunder_slash"})
+"""属性【杀】的牌型（pilot2 spec §3.1：`g4_elemental_slash` 只认这两条）。"""
+
+_ARMOR_DODGE_SKILLS = frozenset(
+    {
+        "equip.eight_diagrams",
+        "hero.wolong_zhugeliang.bazhen",
+        "hero.jie_wolong_zhugeliang_mobile.bazhen",
+    }
+)
+"""**装备 / 防具渠道**替代出闪的提供者（【八卦阵】/【八阵】/界卧龙移动版【八阵】）。
+
+`g6_dodge_equip_substitute` 的判据走这张**封闭集**（skill id 字面量；本模块不 import
+``sgs.skills``，相等性由 S1 测试拿 ``sgs.skills`` 里的 SkillDef id 钉住）。未登记的新
+防具提供者 ⇒ 不猜、不记（「判不明 ⇒ 0」）。
+"""
+
+_NULLIFY_TYPE = "nullify"
+_DODGE_TYPE = "dodge"
+"""两张由牌面直接判定的牌型（【无懈可击】/【闪】）。"""
+
 
 def enabled_correction_groups() -> tuple[str, ...]:
     """当前**开着**的修正特征组（读 :data:`sgs.agents.weights.CORRECTION_GROUP_SWITCHES`）。
 
-    组序恒取 :data:`~sgs.agents.weights.CORRECTION_GROUPS` 的注册序（不用无序容器）。三组
+    组序恒取 :data:`~sgs.agents.weights.CORRECTION_GROUPS` 的注册序（不用无序容器）。六组
     全关 ⇒ 空元组 ⇒ :func:`doudizhu_features` 恒不回任何特征 ⇒ 零修正。
     """
     return tuple(
@@ -533,6 +561,33 @@ def _correction_spent(view: PlayerView, action: Action) -> tuple[object, ...]:
     )
 
 
+def _correction_own_card_ids(view: PlayerView) -> frozenset[int]:
+    """本座位**看得见的自家牌** id（支付来源可解释时的可见面，pilot2 spec §3.1 g6）。
+
+    只读自见面：``self_hand``（手牌）、``hero_zone_cards``（本人当宿主的区）、
+    ``borrowed_hand``（我能如手牌般使用的别的座位的手牌）、``deck_top``（已对我可见、
+    并在【鹰视】二级起被引擎实际铺进合法候选的牌堆顶实体牌）、自己的装备区——这些都是
+    自己摸得到 / 看得见、且可能真的出现在候选里的牌（读点均已在 ``_AI_READ_POINTS``
+    登记为「读」）。别人的手牌牌面 / 牌堆顺序 / 暗牌槽位编号一个都不读。
+
+    注意：``true_last`` 仍只看 ``self_hand``——牌堆顶的闪是**真闪**但不是**手牌**。
+    """
+    count = len(view.players)
+    ids: set[int] = set()
+    for card in view.self_hand:
+        ids.add(int(card.card_id))
+    for card in view.hero_zone_cards:
+        ids.add(int(card.card_id))
+    for card in view.borrowed_hand:
+        ids.add(int(card.card_id))
+    for card in getattr(view, "deck_top", ()) or ():
+        ids.add(int(card.card_id))
+    if 0 <= view.seat < count:
+        for card in view.players[view.seat].equip:
+            ids.add(int(card.card_id))
+    return frozenset(ids)
+
+
 def _correction_slash(card: object | None) -> bool:
     """这张牌的**产物牌型**是不是【杀】族（判决走启发式那**一份**家族判据，不另算）。"""
     if card is None:
@@ -577,12 +632,13 @@ def _correction_kills(view: PlayerView, card: object | None, seat: int) -> bool:
 def doudizhu_features(
     query: Query, action: Action, *, groups: Sequence[str] | None = None
 ) -> Mapping[str, float]:
-    """一个候选的**斗地主修正特征**（`ai-v18` 票 01 / spec §2.2）：三组、只读可见面。
+    """一个候选的**斗地主修正特征**（`ai-v18` 票 01 / spec §2.2；`ai-v18-pilot2` 票 01 /
+    spec §3.1 加 g4 / g5 / g6）：六组、只读可见面。
 
     返回 ``特征名 → 值``；**零值不出现**（"空映射" = 这个候选一条修正特征都没有）。只在
     ``view.variant == "doudizhu"`` 时产出：不是斗地主 / 身份看不见 / 组关掉 ⇒ 空映射。
 
-    三组（每组一个开关，开关住 :mod:`sgs.agents.weights`）：
+    六组（每组一个开关，开关住 :mod:`sgs.agents.weights`；g1–g3 的含义与量纲冻结）：
 
     - ``g1`` **地主**（只对地主产出）：先压谁、先拆防还是先出杀——目标的体力 / 手牌 /
       公开装备与判定区、我之后最先行动的农民是谁、击杀标记（``kill_reward`` / ``kill_ends``：
@@ -597,6 +653,16 @@ def doudizhu_features(
     - ``g3`` **模式选择**（两身份都产出）：飞扬是否值得付两张牌（判定区张数、**付掉 2 张手牌
       之后**的防御下界、当前体力 / 手牌）、同伴阵亡后摸二还是回一（缺多少体力 / 手牌结构）、
       选牌步选几张 + **选完之后**剩的防御。
+    - ``g4`` **出牌动作语义**（**只在** ``PLAY_PHASE``）：结束出牌、明确摸牌锦囊、装备替换、
+      【铁索连环】把自己横置 / 重置（读**动作的原始 `targets`**，含自己）、普通【杀】（**仅
+      农民侧**）、属性【杀】（双方）。不给技能加「发动就赚」的常量。
+    - ``g5`` **无懈（只学习「最后一张」）**：只在 ``RespondQuery.cause == NULLIFY``、
+      ``_nullify_declares(query) is True`` 与**本次花掉手中最后一张【无懈可击】**时产出；
+      ``_saves_self_last`` / ``_protects_ally_last`` / ``_blocks_enemy_gain_last`` 三条关系
+      互斥，每个候选至多一条；Pass / 支付来源不明 / 嵌套无懈 / 未知结算牌 / 原策略不宣 ⇒ 全 0。
+    - ``g6`` **出闪成本**（只在 ``DODGE``）：放弃 / 真闪 / 装备替代 / 可明确解释成本的转化
+      替代；真闪 / 装备 / 转化**三渠道互斥**（至多一条渠道键为 1）；``g6_dodge_true_last``
+      要确认**确实消耗了自己的手牌**（不是只看产物牌名），不虚构本次伤害量。
 
     **可见信息纪律**：只用 ``query.view``（含 ``variant``）与询问自带的面（候选自带的
     ``card`` / ``targets`` / ``picks``、``query.slots`` 的**可见**牌面）。他人的手牌牌面、
@@ -626,6 +692,16 @@ def doudizhu_features(
         for seat in (getattr(action, "targets", ()) or ())
         if isinstance(seat, int) and 0 <= seat < count and seat != me_seat
     )
+    raw_targets = tuple(
+        seat
+        for seat in (getattr(action, "targets", ()) or ())
+        if isinstance(seat, int) and 0 <= seat < count
+    )
+    """**动作的原始 `targets`**（pilot2 spec §3.1 g4）：不过滤自己。g1 / g2 仍读上面那份
+    过滤后的 `targets`（旧含义与量纲冻结）；【铁索连环】把自己横置 / 重置只认这一份，
+    因为 `CardBehavior.preserve_target_order = True` 的同一来源是动作的原始目标集。"""
+    kind = getattr(action, "kind", None)
+    query_kind = getattr(query, "kind", None)
     card = getattr(action, "card", None)
     slash = _correction_slash(card)
     denial = getattr(card, "type", None) in _DENIAL_TYPES
@@ -842,6 +918,120 @@ def doudizhu_features(
                         if getattr(item, "type", None) in _DEFENSE_TYPES
                     ),
                 )
+
+    if "g4" in active and query_kind == "PLAY_PHASE":
+        # ④ 出牌动作语义（pilot2 spec §3.1 g4）：**只对 PLAY_PHASE 产出**。全部是 0/1 指示量；
+        # 不给技能加「发动就赚」的统一常量（技能收益仍由 v16 打分器与旧三组承担）。
+        card_type = getattr(card, "type", None)
+        if kind == "EndPhase":
+            put("g4_end_play", 1.0)
+        if kind in ("UseCard", "PlayCard"):
+            if card_type in _DRAW_TRICK_TYPES:
+                put("g4_draw_trick", 1.0)
+            slot = getattr(card, "slot", None)
+            if slot is not None and any(
+                getattr(equipped, "slot", None) == slot for equipped in me.equip
+            ):
+                put("g4_equip_replace", 1.0)
+            if card_type == "iron_chain" and me_seat in raw_targets:
+                # 互斥：自己当前未横置 ⇒ 将被横置；已横置 ⇒ 将被重置。**读原始 targets**。
+                put(
+                    "g4_self_becomes_unchained"
+                    if me.chained
+                    else "g4_self_becomes_chained",
+                    1.0,
+                )
+            if card_type == "slash" and identity == "farmer":
+                # 普通【杀】**仅农民侧**产出（pilot2 spec §3.1）。
+                put("g4_normal_slash", 1.0)
+            if card_type in _ELEMENTAL_SLASH_TYPES:
+                put("g4_elemental_slash", 1.0)
+
+    if "g5" in active and query_kind == "RESPOND":
+        # ⑤ 无懈（pilot2 spec §3.1 g5）：只学习「原策略认定对己方有利时，是否值得花掉最后
+        # 一张无懈」。入口 / 边界沿用启发式那一份 `_nullify_declares`（嵌套无懈 / 未知结算牌 /
+        # 原策略不宣 ⇒ False；不是无懈窗口 ⇒ None）。
+        from . import heuristic
+
+        if heuristic._nullify_declares(query) is True and kind in ("UseCard", "PlayCard"):
+            card_id = getattr(card, "card_id", None)
+            hand_ids = {int(item.card_id) for item in view.self_hand}
+            hand_nullifies = sum(
+                1
+                for item in view.self_hand
+                if getattr(item, "type", None) == _NULLIFY_TYPE
+            )
+            # 支付来源必须**明确**：交付的是手里那张实体【无懈可击】，且它是手里最后一张。
+            if (
+                getattr(card, "type", None) == _NULLIFY_TYPE
+                and card_id is not None
+                and int(card_id) in hand_ids
+                and hand_nullifies == 1
+            ):
+                target = getattr(query, "target", None)
+                if (
+                    isinstance(target, int)
+                    and not isinstance(target, bool)
+                    and 0 <= target < count
+                ):
+                    if target == me_seat:
+                        put("g5_nullify_saves_self_last", 1.0)
+                    else:
+                        # **相对观察者**的敌我关系，不拿 Identity 枚举当阵营标签：
+                        # 斗地主里 ALLY/ENEMY 是绝对阵营（农民 / 地主），地主看农民既是
+                        # 「enemy」——`_identity_relation` 是仓里唯一的敌我判据（P1-1）。
+                        enemy, ally = heuristic._identity_relation(view, target)
+                        if enemy >= 1.0:
+                            put("g5_nullify_blocks_enemy_gain_last", 1.0)
+                        elif ally >= 1.0 and view.players[target].alive:
+                            put("g5_nullify_protects_ally_last", 1.0)
+
+    if "g6" in active and query_kind == "DODGE":
+        # ⑥ 出闪成本（pilot2 spec §3.1 g6）：放弃 / 真闪 / 装备替代 / 可明确解释成本的转化
+        # 四类；真闪 / 装备 / 转化三渠道互斥（下面每个分支至多一个渠道键）。不读体力差，
+        # 不虚构本次伤害量。
+        if kind == "Pass":
+            put("g6_dodge_pass", 1.0)
+            if me.hp <= 1:
+                put("g6_dodge_pass_low_hp", 1.0)
+        elif kind in ("UseCard", "PlayCard"):
+            card_type = getattr(card, "type", None)
+            card_id = getattr(card, "card_id", None)
+            own_ids = _correction_own_card_ids(view)
+            if card_type == _DODGE_TYPE and card_id is not None and int(card_id) in own_ids:
+                # **真闪** = 看得见的自家实体【闪】（不是虚拟产物）。
+                put("g6_dodge_true_card", 1.0)
+                # 「最后一张真闪」必须确认这次**确实消耗了自己的手牌**：牌就在 `self_hand`
+                # 且手里【闪】只有这一张（不能只看产物牌名）。
+                if int(card_id) in {
+                    int(item.card_id) for item in view.self_hand
+                } and sum(
+                    1
+                    for item in view.self_hand
+                    if getattr(item, "type", None) == _DODGE_TYPE
+                ) == 1:
+                    put("g6_dodge_true_last", 1.0)
+            elif card_type == _DODGE_TYPE:
+                # 虚拟 / 来源不明的【闪】：来源可明确解释（全是自家看得见的牌）才记转化；
+                # 判不明 ⇒ 0。
+                sources = tuple(getattr(card, "virtual_sources", ()) or ())
+                if sources and all(int(source) in own_ids for source in sources):
+                    put("g6_dodge_convert_substitute", 1.0)
+        elif kind == "ActivateSkill":
+            skill_id = getattr(action, "skill_id", None)
+            if skill_id in _ARMOR_DODGE_SKILLS:
+                put("g6_dodge_equip_substitute", 1.0)
+            else:
+                own_ids = _correction_own_card_ids(view)
+                picks = tuple(
+                    int(pick)
+                    for pick in (getattr(action, "picks", ()) or ())
+                    if isinstance(pick, int) and not isinstance(pick, bool)
+                )
+                # 转化 / 提供者代偿：支付来源（picks 指向的牌）全是自家看得见的牌才算
+                # 「可明确解释成本」；空 picks / 认不出的牌 id ⇒ 支付不明 ⇒ 0。
+                if picks and all(pick in own_ids for pick in picks):
+                    put("g6_dodge_convert_substitute", 1.0)
     return values
 
 

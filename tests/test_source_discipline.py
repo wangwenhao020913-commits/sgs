@@ -831,6 +831,8 @@ FEATURES_FUNCTIONS = frozenset(
         "correction_identity",
         "_correction_ring",
         "_correction_spent",
+        # ai-v18-pilot2 票 01（S1）：g6 出闪成本要判「支付来源是不是自家看得见的牌」。
+        "_correction_own_card_ids",
         "_correction_slash",
         "_correction_damage",
         "_correction_kills",

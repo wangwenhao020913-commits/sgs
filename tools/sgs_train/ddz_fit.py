@@ -29,6 +29,12 @@
 - **放大门**：高潜力层 ``mean(value) > 0`` 且**按整副牌 cluster bootstrap** 的 95% 下界 > 0；
   至少 :data:`MIN_POSITIVE_DEALS` 副牌贡献正收益点；留一副外均值仍 > 0；单一牌局贡献 ≤
   正收益总和的 :data:`MAX_SINGLE_DEAL_SHARE`。随机对照层**只报不设门**。
+- **pilot2 新协议**（`ai-v18-pilot2` 票 01 / spec §3.4）：``pilot2_action_signature`` /
+  ``pilot2_visible_class`` 按引擎 ``CardBehavior.preserve_target_order`` 保留 ``targets``
+  原序（旧 ``action_signature`` / ``visible_class`` 不改、旧读数原样可复算）；
+  ``pilot2_first_choice_proof`` 做两动作上界 + 五档全表首选证明（1000 倍整数刻度
+  ``CorrectionTable``、对全部候选含带外重打分；分类 witness / dominated / locked_tie /
+  unresolved），纯函数、先于任何续播胜负。
 - **软标签拟合**：只拟合新表（共用块 + 身份块，键 ``ddz|<块>|<特征>``，锚 0）；
   目标 ``min Σ ω_i·BCE(p_i, σ((g_i + w·Δ_i)/T)) / Σ ω_i + (λ/2)·‖w‖²``，``g_i`` = v16 分差、
   ``Δ_i`` = 特征差、``T`` = :data:`FIT_TEMPERATURE`；**不读** ``query_sign`` / ``lose_weight``
@@ -48,6 +54,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from sgs.agents import weights
+from sgs.effects import CARD_BEHAVIORS
 
 __all__ = [
     "BOUND_TOL",
@@ -64,6 +71,9 @@ __all__ = [
     "MAX_SINGLE_DEAL_SHARE",
     "MIN_POSITIVE_DEALS",
     "PHASES",
+    "PILOT2_PROTOCOL",
+    "PILOT2_PROOF_TIERS",
+    "PILOT2_PROOF_TOL",
     "QUERY_TYPES",
     "QUERY_TYPE_OF_KIND",
     "REVIEW_CONTINUATIONS",
@@ -91,6 +101,10 @@ __all__ = [
     "phase_of",
     "phase_quotas",
     "pick_challenge",
+    "pilot2_action_signature",
+    "pilot2_class_representatives",
+    "pilot2_first_choice_proof",
+    "pilot2_visible_class",
     "quantize_correction",
     "query_type",
     "screening_gain",
@@ -160,6 +174,15 @@ CORRECTION_UNIT = weights.CORRECTION_BOX / weights.WEIGHT_SCALE
 
 SCORE_BAND = CORRECTION_UNIT
 """**分数带**：备选与实动的 v16 分差不超过 8.0 分（一个盒子的宽度）才进备选池。"""
+
+PILOT2_PROTOCOL = "pilot2-v1"
+"""新协议（`ai-v18-pilot2`）的版本前缀：``stable_seed`` 的域与缓存协议版本都用它。"""
+
+PILOT2_PROOF_TIERS: tuple[float, ...] = (0.5, 1.0, 2.0, 4.0, 8.0)
+"""全表首选证明的五档 ``t``（spec §3.4：固定尝试、看结果不改）。"""
+
+PILOT2_PROOF_TOL = 1e-9
+"""首选证明里的浮点判等阈值（与零 rollout 门 / 审计同一个 1e-9 口径）。"""
 
 SCREENING_CONTINUATIONS = 8
 """筛选用的共同续播条数（R=8）。"""
@@ -290,14 +313,23 @@ def _sorted_seats(value: Any) -> list[int]:
     return sorted(int(seat) for seat in (value or ()))
 
 
-def action_signature(action: Mapping[str, Any]) -> str:
-    """动作的**策略签名**（票 02）：牌 / 技能、目标集合、选项集合、响应 / 放弃、张数。
+def _preserves_target_order(action: Mapping[str, Any]) -> bool:
+    """这张牌的行为是否声明了 ``preserve_target_order``（有顺序语义）。
 
-    入参是 :func:`ai_eval.director.canonical_action` 的 JSON 解析结果。签名回答的是
-    「这条动作在策略上是不是一类」：同牌名打同一组目标是同签名，换牌名 / 换目标 / 换选项 /
-    改张数 / 放弃（``Pass``）都不同签名。**只看牌名**（不看花色 / 点数 / 实体牌 id）——同名的
-    两张【杀】在策略上是同一类（可见等价类的区分另由 :func:`visible_class` 负责）。
+    判据只走引擎的 :class:`~sgs.effects.CardBehavior`（``action["card"]["type"]`` →
+    ``CARD_BEHAVIORS``）；没有牌对象 / 未知牌型 ⇒ ``False``（沿用旧排序，不猜）。
+    当前唯一命中 =【铁索连环】（``ai-v18-pilot2`` spec §3.4）。
     """
+    card = action.get("card")
+    if not isinstance(card, Mapping):
+        return False
+    type_id = card.get("type")
+    behavior = CARD_BEHAVIORS.get(type_id) if isinstance(type_id, str) else None
+    return bool(behavior is not None and behavior.preserve_target_order)
+
+
+def _signature_text(action: Mapping[str, Any], *, ordered_targets: bool) -> str:
+    """签名体的唯一写法；``ordered_targets`` = 有顺序语义的牌**保留 targets 原序**。"""
     kind = str(action.get("kind"))
     card = action.get("card")
     subject = str(card.get("name")) if isinstance(card, Mapping) else ""
@@ -306,10 +338,15 @@ def action_signature(action: Mapping[str, Any]) -> str:
     choices: tuple[str, ...] = tuple(sorted(str(item) for item in (action.get("choices") or ())))
     if action.get("choice") is not None:
         choices = (str(action["choice"]),)
+    targets = (
+        [int(seat) for seat in (action.get("targets") or ())]
+        if ordered_targets
+        else _sorted_seats(action.get("targets"))
+    )
     payload = {
         "kind": kind,
         "subject": subject,
-        "targets": _sorted_seats(action.get("targets")),
+        "targets": targets,
         "designations": _sorted_seats(action.get("designations")),
         "choices": list(choices),
         "picks": len(action.get("picks") or ()),
@@ -321,21 +358,47 @@ def action_signature(action: Mapping[str, Any]) -> str:
     return json.dumps(payload, sort_keys=True, ensure_ascii=False)
 
 
-def visible_class(
+def action_signature(action: Mapping[str, Any]) -> str:
+    """动作的**策略签名**（票 02）：牌 / 技能、目标集合、选项集合、响应 / 放弃、张数。
+
+    入参是 :func:`ai_eval.director.canonical_action` 的 JSON 解析结果。签名回答的是
+    「这条动作在策略上是不是一类」：同牌名打同一组目标是同签名，换牌名 / 换目标 / 换选项 /
+    改张数 / 放弃（``Pass``）都不同签名。**只看牌名**（不看花色 / 点数 / 实体牌 id）——同名的
+    两张【杀】在策略上是同一类（可见等价类的区分另由 :func:`visible_class` 负责）。
+
+    **旧协议**：``targets`` / ``designations`` 一律排序（把【铁索连环】的 ``[1,2]`` 与 ``[2,1]``
+    合并成同一签名）。新协议（pilot2）走 :func:`pilot2_action_signature`，**不改本函数**——
+    旧票 02 的完整表 / 门读数要原样可复算（`ai-v18-pilot2` spec §3.4）。
+    """
+    return _signature_text(action, ordered_targets=False)
+
+
+def pilot2_action_signature(action: Mapping[str, Any]) -> str:
+    """**pilot2 新协议**的策略签名（`ai-v18-pilot2` 票 01 / spec §3.4）：同旧签名，但
+    **有顺序语义的动作保留 ``targets`` 的原始顺序**。
+
+    判据只走引擎的 :attr:`~sgs.effects.CardBehavior.preserve_target_order`（当前 =【铁索
+    连环】）——由 ``action["card"]["type"]`` 查 ``CARD_BEHAVIORS``，不另写牌名表。因此
+    ``[1,2]`` 与 ``[2,1]`` 是两条不同的竞争动作，不得合并；无顺序语义的动作沿用旧排序。
+    旧 :func:`action_signature` 原样保留（旧读数可复算）。
+    """
+    return _signature_text(action, ordered_targets=_preserves_target_order(action))
+
+
+def _visible_class_text(
     action: Mapping[str, Any],
     *,
-    slots: Sequence[object | None] = (),
-    cards: Mapping[int, object] | None = None,
+    slots: Sequence[object | None],
+    cards: Mapping[int, object] | None,
+    ordered_targets: bool,
+    zones: Mapping[int, str] | None = None,
 ) -> str:
-    """动作在**玩家可见信息**下的等价类键（票 02：合并等价类、不学暗牌槽位）。
+    """可见类的唯一写法；``ordered_targets`` 只作用于 ``targets`` 这一段。
 
-    - ``slots``：选择面每个位置的**可见牌面**（``None`` = 隐藏槽，只有位置没有牌面）；
-    - ``cards``：可见牌 id → 可见牌面的映射（``ActivateSkill.picks`` 用的是牌 id）。
-
-    ``SelectCards``：只按**可见牌面的多重集 + 隐藏张数**分类 ⇒ 同一张数的暗牌槽位全部合并；
-    ``ArrangeCards``：隐藏槽一律记 ``*``（只有可见位置的牌面顺序有意义）；其余动作：牌对象
-    归约成牌面（同牌面的两张实体牌合并）、``picks`` 归约成可见牌面（认不出就留原值）、
-    ``answers_seq`` 不进类键。
+    ``zones``（pilot2 用）：可见牌 id → **可见区标签**（手牌 / 武将牌区 / 借来的手牌 /
+    装备区 / 牌堆顶…）。给了它就把牌所在可见区写进类键——同面牌在手牌与在手牌等价区是
+    **不同的成本语义**（例：【闪】在手里 vs 在武将牌区，``g6_dodge_true_last`` 只认手牌），
+    不得合并（`ai-v18-pilot2` spec §3.4 第 2 步）。
     """
     kind = str(action.get("kind"))
     lookup: Mapping[int, object] = cards or {}
@@ -343,6 +406,14 @@ def visible_class(
     def slot_face(index: Any) -> object | None:
         if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(slots):
             return slots[index]
+        return None
+
+    def zone_of(card_value: Any) -> str | None:
+        if zones is None or not isinstance(card_value, Mapping):
+            return None
+        card_id = card_value.get("card_id")
+        if isinstance(card_id, int) and not isinstance(card_id, bool):
+            return zones.get(card_id)
         return None
 
     if kind == "SelectCards":
@@ -373,15 +444,30 @@ def visible_class(
     picks: list[object] = []
     for value in action.get("picks") or ():
         if isinstance(value, int) and not isinstance(value, bool) and value in lookup:
-            picks.append(list(lookup[value]) if isinstance(lookup[value], (tuple, list)) else lookup[value])
+            face = lookup[value]
+            entry: object = (
+                list(face) if isinstance(face, (tuple, list)) else face
+            )
+            if zones is not None:
+                entry = (
+                    [*entry, zones.get(value)]
+                    if isinstance(entry, list)
+                    else [entry, zones.get(value)]
+                )
+            picks.append(entry)
         else:
             picks.append(value)
+    targets = (
+        [int(seat) for seat in (action.get("targets") or ())]
+        if ordered_targets
+        else _sorted_seats(action.get("targets"))
+    )
     payload = {
         "kind": kind,
         "card": list(_face(action["card"])) if isinstance(action.get("card"), Mapping) else None,
         "cards": sorted(str(_face(item)) for item in (action.get("cards") or ())),
         "picks": sorted(picks, key=repr),
-        "targets": _sorted_seats(action.get("targets")),
+        "targets": targets,
         "designations": _sorted_seats(action.get("designations")),
         "skill_id": action.get("skill_id"),
         "choices": [str(item) for item in (action.get("choices") or ())],
@@ -389,7 +475,393 @@ def visible_class(
         "counts": [list(pair) for pair in (action.get("counts") or ())],
         "pass": kind == "Pass",
     }
+    if zones is not None:
+        payload["card_zone"] = zone_of(action.get("card"))
+        payload["cards"] = sorted(
+            str((*_face(item), zone_of(item))) for item in (action.get("cards") or ())
+        )
     return json.dumps(payload, sort_keys=True, ensure_ascii=False, default=repr)
+
+
+def visible_class(
+    action: Mapping[str, Any],
+    *,
+    slots: Sequence[object | None] = (),
+    cards: Mapping[int, object] | None = None,
+) -> str:
+    """动作在**玩家可见信息**下的等价类键（票 02：合并等价类、不学暗牌槽位）。
+
+    - ``slots``：选择面每个位置的**可见牌面**（``None`` = 隐藏槽，只有位置没有牌面）；
+    - ``cards``：可见牌 id → 可见牌面的映射（``ActivateSkill.picks`` 用的是牌 id）。
+
+    ``SelectCards``：只按**可见牌面的多重集 + 隐藏张数**分类 ⇒ 同一张数的暗牌槽位全部合并；
+    ``ArrangeCards``：隐藏槽一律记 ``*``（只有可见位置的牌面顺序有意义）；其余动作：牌对象
+    归约成牌面（同牌面的两张实体牌合并）、``picks`` 归约成可见牌面（认不出就留原值）、
+    ``answers_seq`` 不进类键。
+
+    **旧协议**：``targets`` 一律排序。新协议走 :func:`pilot2_visible_class`（有序语义的牌
+    保留原始顺序），本函数原样保留给旧读数复算。
+    """
+    return _visible_class_text(
+        action, slots=slots, cards=cards, ordered_targets=False
+    )
+
+
+def pilot2_visible_class(
+    action: Mapping[str, Any],
+    *,
+    slots: Sequence[object | None] = (),
+    cards: Mapping[int, object] | None = None,
+    zones: Mapping[int, str] | None = None,
+) -> str:
+    """**pilot2 新协议**的可见等价类（`ai-v18-pilot2` 票 01 / spec §3.4）：与旧
+    :func:`visible_class` 同规矩，但**有顺序语义的动作保留 ``targets`` 原始顺序**。
+
+    判据 = 引擎 :attr:`~sgs.effects.CardBehavior.preserve_target_order`（当前 =【铁索连环】）。
+    ``[1,2]`` 与 ``[2,1]`` 因此是**两个不同竞争类**，不合并；无顺序语义沿用旧排序。暗牌槽位
+    仍按可见信息 / 张数合并（``SelectCards`` / ``ArrangeCards`` 的那两条分支不变）。
+
+    ``slots`` 传**本次可见**的位置牌面：``ARRANGE`` 的牌面住 ``query.revealed``（本次授予、
+    读点登记为「读」），调用方应把它传进来；否则玩家看得见的排列会被合并成 ``[*,*,*]``。
+    ``zones`` = 可见牌 id → **可见区标签**：给定时把牌所在可见区写进类键——同面牌在手里 / 在
+    手牌等价区是不同成本语义（S1 审计实测：【闪】♦11 在 ``self_hand`` 与 ``hero_zone_cards``
+    各一张，``g6_dodge_true_last`` 只认手牌，旧写法会把两者并成一类、特征却不一致）。
+    """
+    return _visible_class_text(
+        action,
+        slots=slots,
+        cards=cards,
+        ordered_targets=_preserves_target_order(action),
+        zones=zones,
+    )
+
+
+def _row_by_index(rows: Sequence[Mapping[str, Any]], index: int) -> Mapping[str, Any]:
+    """按 ``index`` 取一行；缺失 / 重复都 ``ValueError``（候选表坏了就停，不猜）。"""
+    matches = [row for row in rows if int(row["index"]) == int(index)]
+    if len(matches) != 1:
+        raise ValueError(f"候选表里 index={index!r} 有 {len(matches)} 行（应恰好 1 行）")
+    return matches[0]
+
+
+def _feature_diff(left: Mapping[str, float], right: Mapping[str, float]) -> dict[str, float]:
+    """两个**修正特征**向量的差 ``left − right``（只留非零项，键升序）。"""
+    keys = sorted(set(left) | set(right))
+    diff: dict[str, float] = {}
+    for key in keys:
+        value = float(left.get(key, 0.0)) - float(right.get(key, 0.0))
+        if value != 0.0:
+            diff[key] = value
+    return diff
+
+
+def _same_features(
+    left: Mapping[str, float], right: Mapping[str, float], *, tol: float
+) -> bool:
+    """两个特征向量在 ``tol`` 内是否**逐键相同**（缺键 = 0）。"""
+    keys = set(left) | set(right)
+    return all(
+        abs(float(left.get(key, 0.0)) - float(right.get(key, 0.0))) <= tol
+        for key in keys
+    )
+
+
+def _pilot2_classes(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    tol: float,
+) -> dict[str, dict[str, Any]]:
+    """按**新协议可见类**分组，并审计「同类的分数 / 特征一致」。
+
+    `ai-v18-pilot2` spec §3.4：同类的分数 / 特征不一致 ⇒ 先审计等价定义、不继续。这里
+    直接 ``ValueError``（响亮失败，不静默取一个代表）。
+    """
+    grouped: dict[str, list[Mapping[str, Any]]] = {}
+    for row in rows:
+        grouped.setdefault(str(row["class"]), []).append(row)
+    audited: dict[str, dict[str, Any]] = {}
+    for key in sorted(grouped):
+        members = grouped[key]
+        first = members[0]
+        score = float(first["v16_score"])
+        features = dict(first.get("features") or {})
+        for other in members[1:]:
+            if abs(float(other["v16_score"]) - score) > tol:
+                raise ValueError(
+                    f"同一可见类 {key!r} 的 v16 分不一致：{score} vs "
+                    f"{float(other['v16_score'])}（先审计等价定义，不继续）"
+                )
+            if not _same_features(dict(other.get("features") or {}), features, tol=tol):
+                raise ValueError(
+                    f"同一可见类 {key!r} 的修正特征不一致（先审计等价定义，不继续）："
+                    f"{sorted((other.get('features') or {}).items())} vs {sorted(features.items())}"
+                )
+        audited[key] = {"members": tuple(members), "v16_score": score, "features": features}
+    return audited
+
+
+def pilot2_class_representatives(
+    rows: Sequence[Mapping[str, Any]],
+    chosen: int,
+    *,
+    band: float = SCORE_BAND,
+    tol: float = PILOT2_PROOF_TOL,
+) -> list[dict[str, Any]]:
+    """**新协议**的可见类代表（`ai-v18-pilot2` spec §3.4 第 2 步）。
+
+    - 按 :func:`pilot2_visible_class` 的类键分组（行里已有 ``class`` 字段）；
+    - **排除实际动作的等价类**；v16 分差超过 ``band``（8 分）的类不进备选池；
+    - 同类取 **canonical JSON 最小**的带内成员做固定代表；
+    - 同类的分数 / 特征不一致 ⇒ ``ValueError``（先审计等价定义，不继续）。
+
+    返回代表行（按 ``index`` 升序）。旧 :func:`band_representatives` 原样保留。
+    """
+    actual = _row_by_index(rows, chosen)
+    actual_class = str(actual["class"])
+    classes = _pilot2_classes(rows, tol=tol)
+    picked: list[dict[str, Any]] = []
+    for key in sorted(classes):
+        if key == actual_class:
+            continue
+        in_band = [
+            row
+            for row in classes[key]["members"]
+            if float(row["v16_score"]) >= float(actual["v16_score"]) - band
+        ]
+        if not in_band:
+            continue
+        representative = min(in_band, key=lambda row: str(row["action"]))
+        picked.append(dict(representative))
+    picked.sort(key=lambda row: int(row["index"]))
+    return picked
+
+
+def pilot2_first_choice_proof(
+    rows: Sequence[Mapping[str, Any]],
+    chosen: int,
+    *,
+    identity: str,
+    band: float = SCORE_BAND,
+    tiers: Sequence[float] = PILOT2_PROOF_TIERS,
+    tol: float = PILOT2_PROOF_TOL,
+) -> dict[str, Any]:
+    """**全表首选证明**（`ai-v18-pilot2` spec §3.4 第 3–4 步）——纯函数，所有步骤都在看到
+    续播胜负之前。
+
+    ``rows`` 每项：``{"index", "action", "class", "signature", "v16_score", "features"}``
+    （``class`` = :func:`pilot2_visible_class`，``signature`` = :func:`pilot2_action_signature`，
+    ``features`` = 全部修正特征的非零映射，``v16_score`` = 冻结 v16 的候选分）。
+
+    对每个**带内可见类代表 b**（排除实动 a 的等价类）：
+
+    3. **两动作上界**：``d = φ(b) − φ(a)``、``gap = B16(b) − B16(a)``；要求特征有差且
+       ``gap + 8 × Σ|d_j| > 1e-9``（只证明能反超实动 a）。
+    4. **五档全表证明**：对 ``t ∈ tiers`` 只给当前身份块设 ``w_j = t × sign(d_j)``
+       （整数刻度 ``×1000``，过 :class:`~sgs.agents.weights.CorrectionTable`；共用块与另一
+       身份块为零），对**全部候选（含带外动作）**重打分。b 的代表分比所有其它可见类最高分
+       高出 ``tol`` ⇒ 记录**最小通过档 / 最强竞争者 / 胜出分差**（``witness``）；
+       同特征且分数更低 ⇒ **严格受压**（``dominated``）；同特征且同分 ⇒ **锁定并列**
+       （``locked_tie``）；其余 ⇒ **未证实**（``unresolved``）。五档法是充分条件：未证实不等于
+       不可能。
+
+    返回点级摘要（``alternatives`` 逐类的分类 / 最小通过档 / 最强竞争者 / 分差；点级
+    ``classification`` 的优先级 = witness > dominated > locked_tie > unresolved）。
+    """
+    if identity not in weights.CORRECTION_IDENTITIES:
+        raise ValueError(
+            f"身份块必须取自 {weights.CORRECTION_IDENTITIES}（当前身份块）：{identity!r}"
+        )
+    actual = _row_by_index(rows, chosen)
+    actual_class = str(actual["class"])
+    actual_features = dict(actual.get("features") or {})
+    actual_score = float(actual["v16_score"])
+    classes = _pilot2_classes(rows, tol=tol)
+    alternatives: list[dict[str, Any]] = []
+    for key in sorted(classes):
+        if key == actual_class:
+            continue
+        members = classes[key]["members"]
+        in_band = [
+            row for row in members if float(row["v16_score"]) >= actual_score - band
+        ]
+        if not in_band:
+            continue
+        representative = min(in_band, key=lambda row: str(row["action"]))
+        chosen_features = dict(representative.get("features") or {})
+        difference = _feature_diff(chosen_features, actual_features)
+        distance = sum(abs(value) for value in difference.values())
+        gap = float(representative["v16_score"]) - actual_score
+        upper = gap + CORRECTION_UNIT * distance
+        record: dict[str, Any] = {
+            "alternative_index": int(representative["index"]),
+            "alternative_class": key,
+            "signature": str(representative.get("signature", "")),
+            "v16_gap": gap,
+            "feature_distance": distance,
+            "upper_bound": upper,
+            "distinguishable": distance > tol,
+            "can_overtake_actual": distance > tol and upper > tol,
+            "classification": "cannot_overtake_actual",
+            "passing_tier": None,
+            "strongest_competitor": None,
+            "margin": None,
+            "best_tier": None,
+            "best_margin": None,
+            "blocked_by": None,
+            "correction_rows": None,
+        }
+        if record["can_overtake_actual"]:
+            signs = {
+                name: (1 if value > 0 else -1)
+                for name, value in sorted(difference.items())
+            }
+            best_tier: float | None = None
+            best_margin: float | None = None
+            witness = False
+            for tier in tiers:
+                table = weights.CorrectionTable(
+                    name=f"pilot2-proof-{tier}",
+                    rows=tuple(
+                        (
+                            weights.correction_key(identity, name),
+                            int(round(float(tier) * sign * weights.WEIGHT_SCALE)),
+                        )
+                        for name, sign in signs.items()
+                    ),
+                )
+                weights_by_feature = {
+                    name: (table.value(weights.correction_key(identity, name)) or 0)
+                    / weights.WEIGHT_SCALE
+                    for name in signs
+                }
+
+                def rescore(row: Mapping[str, Any]) -> float:
+                    total = float(row["v16_score"])
+                    values = row.get("features") or {}
+                    for name in sorted(signs):
+                        weight = weights_by_feature[name]
+                        if weight:
+                            total += weight * float(values.get(name, 0.0))
+                    return total
+
+                tier_scores = {int(row["index"]): rescore(row) for row in rows}
+                own_score = tier_scores[int(representative["index"])]
+                best_other: tuple[float, str, int] | None = None
+                for other_key in sorted(classes):
+                    if other_key == key:
+                        continue
+                    best_score: float | None = None
+                    best_index = 0
+                    for other_row in classes[other_key]["members"]:
+                        other_index = int(other_row["index"])
+                        other_score = tier_scores[other_index]
+                        if best_score is None or other_score > best_score:
+                            best_score = other_score
+                            best_index = other_index
+                    candidate = (
+                        best_score if best_score is not None else float("-inf"),
+                        other_key,
+                        best_index,
+                    )
+                    if best_other is None or candidate[0] > best_other[0] + tol:
+                        best_other = candidate
+                if best_other is None:  # 实际动作的类至少存在 ⇒ 正常不会发生
+                    raise ValueError("首选证明找不到任何其它可见类（候选表坏了）")
+                margin = own_score - best_other[0]
+                if best_margin is None or margin > best_margin:
+                    best_margin = margin
+                    best_tier = float(tier)
+                if margin > tol and not witness:
+                    witness = True
+                    record["classification"] = "witness"
+                    record["passing_tier"] = float(tier)
+                    record["strongest_competitor"] = {
+                        "class": best_other[1],
+                        "index": best_other[2],
+                        "score": best_other[0],
+                        "own_score": own_score,
+                    }
+                    record["margin"] = margin
+                    record["correction_rows"] = [
+                        (key, value) for key, value in table.rows
+                    ]
+                    record["best_tier"] = float(tier)
+                    record["best_margin"] = margin
+                    break
+            if not witness:
+                record["best_tier"] = best_tier
+                record["best_margin"] = best_margin
+                same_feature_higher: dict[str, Any] | None = None
+                same_feature_equal: dict[str, Any] | None = None
+                for other_key in sorted(classes):
+                    if other_key == key:
+                        continue
+                    other = classes[other_key]
+                    if not _same_features(other["features"], chosen_features, tol=tol):
+                        continue
+                    competitor = {
+                        "class": other_key,
+                        "index": int(
+                            min(other["members"], key=lambda row: str(row["action"]))[
+                                "index"
+                            ]
+                        ),
+                        "score": other["v16_score"],
+                    }
+                    if other["v16_score"] > float(representative["v16_score"]) + tol:
+                        if same_feature_higher is None:
+                            same_feature_higher = competitor
+                    elif (
+                        abs(other["v16_score"] - float(representative["v16_score"])) <= tol
+                    ):
+                        if same_feature_equal is None:
+                            same_feature_equal = competitor
+                if same_feature_higher is not None:
+                    record["classification"] = "dominated"
+                    record["blocked_by"] = same_feature_higher
+                elif same_feature_equal is not None:
+                    record["classification"] = "locked_tie"
+                    record["blocked_by"] = same_feature_equal
+                else:
+                    record["classification"] = "unresolved"
+        alternatives.append(record)
+
+    classifications = [record["classification"] for record in alternatives]
+    if "witness" in classifications:
+        point_classification = "witness"
+    elif "dominated" in classifications:
+        point_classification = "dominated"
+    elif "locked_tie" in classifications:
+        point_classification = "locked_tie"
+    elif "unresolved" in classifications:
+        point_classification = "unresolved"
+    elif alternatives:
+        point_classification = "no_switchable_alternative"
+    else:
+        point_classification = "no_in_band_alternative"
+    counts = {
+        name: sum(1 for value in classifications if value == name)
+        for name in (
+            "witness",
+            "dominated",
+            "locked_tie",
+            "unresolved",
+            "cannot_overtake_actual",
+        )
+    }
+    return {
+        "chosen_index": int(chosen),
+        "identity": identity,
+        "actual_class": actual_class,
+        "actual_score": actual_score,
+        "band": band,
+        "correction_unit": CORRECTION_UNIT,
+        "tiers": [float(tier) for tier in tiers],
+        "class_count": len(classes),
+        "alternatives": alternatives,
+        "counts": counts,
+        "classification": point_classification,
+    }
 
 
 def band_representatives(

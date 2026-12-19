@@ -46,20 +46,27 @@ from sgs.state import (
     Cause,
     DistributeContext,
     DistributeQuery,
+    DodgeQuery,
+    EndPhase,
     FactKind,
+    Pass,
     Phase,
+    PlayCard,
     PlayPhaseQuery,
     PlayerPublic,
     PlayerView,
     PublicEvent,
     QueryKind,
+    RespondQuery,
     SelectCards,
     SelectCardsQuery,
     SelectOption,
     SelectOptionQuery,
     SelectionSpec,
     Slot,
+    SlotKind,
     UseCard,
+    WindowCause,
     Zone,
     ZoneRef,
     project,
@@ -1293,8 +1300,13 @@ def _doudizhu_view(
     variant: str | None = "doudizhu",
     hand: tuple[CardRef, ...] = (),
     judge: tuple[CardRef, ...] = (),
+    equip: tuple[CardRef, ...] = (),
     hp: tuple[int, int, int] = (4, 4, 4),
     hand_counts: tuple[int, int, int] = (0, 0, 0),
+    chained: tuple[bool, bool, bool] = (False, False, False),
+    processing: tuple[CardRef, ...] = (),
+    hero_zone_cards: tuple[CardRef, ...] = (),
+    borrowed_hand: tuple[CardRef, ...] = (),
     turn_seat: int | None = None,
 ) -> PlayerView:
     """三座斗地主的视角（地主 = 唯一的 ``ENEMY``、两名农民 = ``ALLY``，全员明置）。"""
@@ -1305,8 +1317,9 @@ def _doudizhu_view(
             hp_max=4,
             hand_count=hand_counts[index],
             alive=True,
-            equip=(),
+            equip=equip if index == observer else (),
             judge=judge if index == observer else (),
+            chained=chained[index],
             identity=Identity.ENEMY if index == landlord else Identity.ALLY,
         )
         for index in range(3)
@@ -1317,10 +1330,12 @@ def _doudizhu_view(
         self_hand=hand,
         deck_count=60,
         discard=(),
-        processing=(),
+        processing=processing,
         turn_seat=observer if turn_seat is None else turn_seat,
         phase=Phase.PLAY,
         variant=variant,
+        hero_zone_cards=hero_zone_cards,
+        borrowed_hand=borrowed_hand,
     )
 
 
@@ -1413,9 +1428,9 @@ def test_the_correction_weight_sums_the_shared_block_and_the_identity_block(monk
         weights.correction_weight_cached.cache_clear()
 
 
-def test_the_three_correction_groups_are_switched_independently(monkeypatch):
+def test_the_six_correction_groups_are_switched_independently(monkeypatch):
     """判据③：每组一个开关，关掉 = **不产出该组的特征**（不是把权重置零）。"""
-    assert features.enabled_correction_groups() == ("g1", "g2", "g3")
+    assert features.enabled_correction_groups() == ("g1", "g2", "g3", "g4", "g5", "g6")
 
     slash = _card(1, "slash")
     spare = _card(2, "slash")
@@ -1436,7 +1451,18 @@ def test_the_three_correction_groups_are_switched_independently(monkeypatch):
     assert features.doudizhu_features(query, action, groups=("g2", "g3")) == {}
     assert features.doudizhu_features(query, action, groups=("g1",)) == full
 
-    monkeypatch.setattr(weights, "CORRECTION_GROUP_SWITCHES", {"g1": False, "g2": True, "g3": True})
+    monkeypatch.setattr(
+        weights,
+        "CORRECTION_GROUP_SWITCHES",
+        {
+            "g1": False,
+            "g2": True,
+            "g3": True,
+            "g4": False,
+            "g5": False,
+            "g6": False,
+        },
+    )
     assert features.enabled_correction_groups() == ("g2", "g3")
     assert features.doudizhu_features(query, action) == {}
     assert features.doudizhu_features(query, action, groups=("g1",)) == full
@@ -1964,3 +1990,449 @@ def test_the_pick_defense_feature_counts_the_was_hand_after_the_picks():
     assert one["g3_pick_count"] == 1.0 and one["g3_pick_shown"] == 1.0
     assert one["g3_pick_defense_left"] == 2.0, "只弃【杀】⇒【闪】【桃】都还在"
     assert one["g3_pick_slash"] == 1.0, "弃掉的那一张是【杀】"
+
+
+# ---------------------------------------------------------------------------
+# ai-v18-pilot2 票 01（S1）：g4 出牌动作语义 / g5 无懈 / g6 出闪成本
+# ---------------------------------------------------------------------------
+
+_G4_KEYS = frozenset(
+    {
+        "g4_end_play",
+        "g4_draw_trick",
+        "g4_equip_replace",
+        "g4_self_becomes_chained",
+        "g4_self_becomes_unchained",
+        "g4_normal_slash",
+        "g4_elemental_slash",
+    }
+)
+_G5_KEYS = frozenset(
+    {
+        "g5_nullify_saves_self_last",
+        "g5_nullify_protects_ally_last",
+        "g5_nullify_blocks_enemy_gain_last",
+    }
+)
+_G6_KEYS = frozenset(
+    {
+        "g6_dodge_pass",
+        "g6_dodge_true_card",
+        "g6_dodge_true_last",
+        "g6_dodge_equip_substitute",
+        "g6_dodge_convert_substitute",
+        "g6_dodge_pass_low_hp",
+    }
+)
+
+
+def _play_query(actions, view):
+    return PlayPhaseQuery(
+        seq=1,
+        actor=view.seat,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="出牌阶段。",
+        legal_actions=tuple(actions),
+        view=view,
+    )
+
+
+def _respond_query(action, view, *, target=0):
+    return RespondQuery(
+        seq=1,
+        actor=view.seat,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="无懈可击？",
+        legal_actions=(action,),
+        view=view,
+        cause=WindowCause.NULLIFY,
+        target=target,
+    )
+
+
+def _dodge_query(action, view):
+    return DodgeQuery(
+        seq=1,
+        actor=view.seat,
+        timing=Timing.PHASE_PLAY_IDLE,
+        prompt="是否使用【闪】？",
+        legal_actions=(action,),
+        view=view,
+    )
+
+
+def _g4(action, query):
+    return dict(features.doudizhu_features(query, action, groups=("g4",)))
+
+
+def test_g4_play_stays_in_play_phase_and_reads_the_raw_targets():
+    """S1 §3.1：g4 只在 PLAY_PHASE；铁索读**原始 targets**（含自己）；普通杀仅农民侧；
+    删除 ``g4_iron_chain_self_target``；不给技能加「发动就赚」的常量。"""
+    chain = _card(20, "iron_chain")
+    slash = _card(21, "slash")
+    fire_slash = _card(22, "fire_slash")
+    thunder_slash = _card(23, "thunder_slash")
+    ex_nihilo = _card(24, "ex_nihilo")
+    armor = CardRef(card_id=30, type="armor_x", name="旧防具", slot=SlotKind.ARMOR)
+    new_armor = CardRef(card_id=31, type="armor_x", name="新防具", slot=SlotKind.ARMOR)
+    weapon = CardRef(card_id=32, type="weapon_x", name="武器", slot=SlotKind.WEAPON)
+
+    # 农民视角：铁索可以点到自己（seat 0）。
+    farmer = _doudizhu_view(
+        observer=0,
+        landlord=2,
+        hand=(chain, slash, fire_slash, thunder_slash, ex_nihilo, new_armor, weapon),
+        equip=(armor,),
+    )
+    to_self_and_ally = UseCard(answers_seq=1, card=chain, targets=(0, 1))
+    to_others = UseCard(answers_seq=1, card=chain, targets=(1, 2))
+    play = _play_query([to_self_and_ally, to_others], farmer)
+
+    assert _g4(to_self_and_ally, play) == {"g4_self_becomes_chained": 1.0}
+    assert _g4(to_others, play) == {}
+    assert _g4(UseCard(answers_seq=1, card=slash, targets=(2,)), play) == {
+        "g4_normal_slash": 1.0
+    }
+    assert _g4(UseCard(answers_seq=1, card=fire_slash, targets=(2,)), play) == {
+        "g4_elemental_slash": 1.0
+    }
+    assert _g4(UseCard(answers_seq=1, card=thunder_slash, targets=(2,)), play) == {
+        "g4_elemental_slash": 1.0
+    }
+    assert _g4(UseCard(answers_seq=1, card=ex_nihilo, targets=()), play) == {
+        "g4_draw_trick": 1.0
+    }
+    assert _g4(UseCard(answers_seq=1, card=new_armor, targets=()), play) == {
+        "g4_equip_replace": 1.0
+    }
+    # 不同槽位不是替换；空装备区也不是替换。
+    assert _g4(UseCard(answers_seq=1, card=weapon, targets=()), play) == {}
+    empty = _doudizhu_view(observer=0, landlord=2, hand=(new_armor,))
+    empty_equip_action = UseCard(answers_seq=1, card=new_armor, targets=())
+    assert _g4(empty_equip_action, _play_query([empty_equip_action], empty)) == {}
+    assert _g4(EndPhase(answers_seq=1), play) == {"g4_end_play": 1.0}
+    # 技能发动不产出任何 g4 常量。
+    skill = ActivateSkill(answers_seq=1, skill_id="hero.caocao.jianxiong")
+    assert _g4(skill, play) == {}
+
+    # 已横置 ⇒ 重置（与 becomes_chained 互斥）。
+    chained_view = _doudizhu_view(
+        observer=0, landlord=2, hand=(chain,), chained=(True, False, False)
+    )
+    chained_play = _play_query([to_self_and_ally], chained_view)
+    assert _g4(to_self_and_ally, chained_play) == {"g4_self_becomes_unchained": 1.0}
+
+    # 地主侧：普通杀**不产出** g4_normal_slash，属性杀保留。
+    lord = _doudizhu_view(observer=2, landlord=2, hand=(slash, fire_slash))
+    lord_play = _play_query([UseCard(answers_seq=1, card=slash, targets=(0,))], lord)
+    assert _g4(UseCard(answers_seq=1, card=slash, targets=(0,)), lord_play) == {}
+    assert _g4(UseCard(answers_seq=1, card=fire_slash, targets=(0,)), lord_play) == {
+        "g4_elemental_slash": 1.0
+    }
+
+    # 非 PLAY_PHASE：一条 g4 都不产出（EndPhase / 锦囊 / 杀 / 技能全查）。
+    non_play = _respond_query(
+        UseCard(answers_seq=1, card=ex_nihilo, targets=()), farmer, target=0
+    )
+    for action in (
+        EndPhase(answers_seq=1),
+        UseCard(answers_seq=1, card=ex_nihilo, targets=()),
+        UseCard(answers_seq=1, card=slash, targets=(2,)),
+        UseCard(answers_seq=1, card=new_armor, targets=()),
+        to_self_and_ally,
+        skill,
+    ):
+        assert _g4(action, non_play) == {}, f"{action.kind} 在 RESPOND 里产出了 g4"
+
+    # 关掉 g4 组时一条都不产出；`g4_iron_chain_self_target` 不存在。
+    all_keys = set()
+    for action in (to_self_and_ally, to_others, skill, EndPhase(answers_seq=1)):
+        all_keys |= set(_g4(action, play))
+    assert all_keys <= _G4_KEYS
+    assert "g4_iron_chain_self_target" not in all_keys
+    assert features.doudizhu_features(play, to_self_and_ally, groups=("g1", "g2", "g3")).get(
+        "g4_self_becomes_chained"
+    ) is None
+
+
+def test_g5_nullify_only_when_declares_and_spends_the_last_hand_nullify():
+    """S1 §3.1：g5 只认 NULLIFY + ``_nullify_declares is True`` + 最后一张手中无懈；
+    三个关系互斥；Pass / 来源不明 / 嵌套 / 顶牌未知 / 原策略不宣 ⇒ 全 0。"""
+    nullify = _card(40, "nullify")
+    spare_nullify = _card(41, "nullify")
+    duel = _card(42, "duel")
+    ex_nihilo = _card(43, "ex_nihilo")
+    dodge = _card(44, "dodge")
+    barbarian = _card(45, "barbarian_invasion")
+
+    def solve(action, target, processing, hand=(nullify,), observer=0):
+        view = _doudizhu_view(observer=observer, landlord=2, hand=hand, processing=processing)
+        query = _respond_query(action, view, target=target)
+        return dict(features.doudizhu_features(query, action, groups=("g5",)))
+
+    use_nullify = UseCard(answers_seq=1, card=nullify, targets=())
+    # 自己受害 ⇒ 救自己；队友受害 ⇒ 保队友；敌方拿利 ⇒ 拦敌方收益（三个关系互斥）。
+    assert solve(use_nullify, 0, (duel,)) == {"g5_nullify_saves_self_last": 1.0}
+    assert solve(use_nullify, 1, (duel,)) == {"g5_nullify_protects_ally_last": 1.0}
+    assert solve(use_nullify, 2, (ex_nihilo,)) == {"g5_nullify_blocks_enemy_gain_last": 1.0}
+
+    # Pass 一律 0；手里还有第二张无懈（不是最后一张）⇒ 0。
+    view = _doudizhu_view(observer=0, landlord=2, hand=(nullify,), processing=(duel,))
+    pass_query = _respond_query(Pass(answers_seq=1), view, target=0)
+    assert dict(features.doudizhu_features(pass_query, Pass(answers_seq=1), groups=("g5",))) == {}
+    assert solve(use_nullify, 0, (duel,), hand=(nullify, spare_nullify)) == {}
+
+    # 三个防误判例：嵌套无懈 / 处理区顶是闪 / 敌方受南蛮（原策略不宣）。
+    nested = _card(46, "nullify")
+    assert solve(use_nullify, 0, (duel, nested)) == {}
+    assert solve(use_nullify, 0, (dodge,)) == {}
+    assert solve(use_nullify, 2, (barbarian,)) == {}
+    # 原策略不宣的另一种：敌方玩家自己受害（helpful 也不是给敌方的）。
+    assert solve(use_nullify, 2, (duel,)) == {}
+
+    # 支付来源不明：交付的不是手里的实体牌 / 技能提供者 ⇒ 不猜。
+    assert solve(use_nullify, 0, (duel,), hand=(spare_nullify,)) == {}
+    provider = ActivateSkill(answers_seq=1, skill_id="hero.yu_ji.guhuo")
+    assert solve(provider, 0, (duel,)) == {}
+
+    # 只产出三条关系键（没有旧设想的非 ``_last`` 键 / 常量键）。
+    for action, target, processing in (
+        (use_nullify, 0, (duel,)),
+        (use_nullify, 1, (duel,)),
+        (use_nullify, 2, (ex_nihilo,)),
+    ):
+        keys = set(solve(action, target, processing))
+        assert keys <= _G5_KEYS and len(keys) == 1
+
+
+def test_g6_dodge_cost_has_three_mutually_exclusive_channels_and_real_last():
+    """S1 §3.1：g6 六键；放弃 / 真闪 / 装备替代 / 可解释的转化四类；三渠道互斥；
+    ``true_last`` 确认消耗自己的手牌；不得把弃牌当出闪；不虚构伤害量。"""
+    dodge_one = _card(50, "dodge")
+    dodge_two = _card(51, "dodge")
+    slash = _card(52, "slash")
+
+    def solve(action, hand=(dodge_one,), hp=(4, 4, 4), **extra):
+        view = _doudizhu_view(
+            observer=0, landlord=2, hand=hand, hp=hp, **extra
+        )
+        query = _dodge_query(action, view)
+        return dict(features.doudizhu_features(query, action, groups=("g6",)))
+
+    use_one = UseCard(answers_seq=1, card=dodge_one, targets=())
+    # 两张真闪 ⇒ 用掉一张不是最后一张；只有一张 ⇒ true + true_last。
+    assert solve(use_one, hand=(dodge_one, dodge_two)) == {"g6_dodge_true_card": 1.0}
+    assert solve(use_one) == {
+        "g6_dodge_true_card": 1.0,
+        "g6_dodge_true_last": 1.0,
+    }
+    # 真闪必须在**自己的手牌**里：手牌等价区里的真闪不确定是否耗手牌 ⇒ 不记 last。
+    assert solve(use_one, hand=(), hero_zone_cards=(dodge_one,)) == {
+        "g6_dodge_true_card": 1.0
+    }
+    # 放弃 / 低体力且放弃（体力 2 不出 low_hp）。
+    assert solve(Pass(answers_seq=1)) == {"g6_dodge_pass": 1.0}
+    assert solve(Pass(answers_seq=1), hp=(1, 4, 4)) == {
+        "g6_dodge_pass": 1.0,
+        "g6_dodge_pass_low_hp": 1.0,
+    }
+    # 装备 / 防具替代：八卦阵 / 八阵（含界卧龙移动版）。
+    for skill_id in (
+        "equip.eight_diagrams",
+        "hero.wolong_zhugeliang.bazhen",
+        "hero.jie_wolong_zhugeliang_mobile.bazhen",
+    ):
+        action = ActivateSkill(answers_seq=1, skill_id=skill_id)
+        assert solve(action) == {"g6_dodge_equip_substitute": 1.0}
+    # 转化 / 提供者代偿：支付来源（picks 指向的牌）在自家可见面里才记；判不明 ⇒ 0。
+    convert = ActivateSkill(
+        answers_seq=1, skill_id="hero.any.convert", picks=(dodge_one.card_id,)
+    )
+    assert solve(convert) == {"g6_dodge_convert_substitute": 1.0}
+    assert solve(
+        ActivateSkill(answers_seq=1, skill_id="hero.any.convert", picks=(999,))
+    ) == {}
+    assert solve(ActivateSkill(answers_seq=1, skill_id="hero.any.convert")) == {}
+    # 虚拟【闪】：来源能解释 ⇒ 转化；来源不明 / 纯虚拟 ⇒ 不记。
+    virtual = CardRef(
+        card_id=-1,
+        type="dodge",
+        name="闪",
+        virtual_sources=(dodge_one.card_id,),
+    )
+    assert solve(UseCard(answers_seq=1, card=virtual, targets=())) == {
+        "g6_dodge_convert_substitute": 1.0
+    }
+    opaque = CardRef(card_id=-2, type="dodge", name="闪", virtual_sources=(999,))
+    assert solve(UseCard(answers_seq=1, card=opaque, targets=())) == {}
+    pure_virtual = CardRef(card_id=-3, type="dodge", name="闪")
+    assert solve(UseCard(answers_seq=1, card=pure_virtual, targets=())) == {}
+
+    # 不可把弃牌 / 别的牌当出闪。
+    from sgs.state import DiscardCards
+
+    assert solve(DiscardCards(answers_seq=1, cards=(dodge_one,))) == {}
+    assert solve(UseCard(answers_seq=1, card=slash, targets=())) == {}
+
+    # 三渠道互斥：任一候选至多一个渠道键为 1，true_last 只随 true_card 出现。
+    channels = (
+        "g6_dodge_true_card",
+        "g6_dodge_equip_substitute",
+        "g6_dodge_convert_substitute",
+    )
+    for action in (
+        use_one,
+        ActivateSkill(answers_seq=1, skill_id="equip.eight_diagrams"),
+        convert,
+        Pass(answers_seq=1),
+        UseCard(answers_seq=1, card=virtual, targets=()),
+    ):
+        found = solve(action)
+        assert set(found) <= _G6_KEYS
+        assert sum(1 for name in channels if name in found) <= 1
+        if "g6_dodge_true_last" in found:
+            assert "g6_dodge_true_card" in found
+
+    # 非 DODGE 询问：一条 g6 都不产出。
+    view = _doudizhu_view(observer=0, landlord=2, hand=(dodge_one,))
+    play = _play_query([EndPhase(answers_seq=1)], view)
+    assert dict(features.doudizhu_features(play, EndPhase(answers_seq=1), groups=("g6",))) == {}
+    # 默认（六组全开）时新的三组确实产出（不是只登记了名字）。
+    all_on = dict(features.doudizhu_features(_dodge_query(use_one, view), use_one))
+    assert {"g6_dodge_true_card", "g6_dodge_true_last"} <= set(all_on)
+    assert not [name for name in all_on if name.startswith(("g4_", "g5_"))]
+
+
+def test_the_new_dodge_and_nullify_literals_match_the_skill_catalog():
+    """g5 / g6 的字面量（无懈 / 闪 / 八卦阵 / 八阵 id）与技能目录 / 牌目录同一份。"""
+    from sgs.skills import CATALOG
+    from sgs.skills import heroes as skill_heroes
+
+    card_type_ids = {card.id for card in PACK.card_types}
+    assert features._NULLIFY_TYPE == "nullify" and "nullify" in card_type_ids
+    assert features._DODGE_TYPE == "dodge" and "dodge" in card_type_ids
+    assert features._DRAW_TRICK_TYPES == frozenset({"ex_nihilo"})
+    assert "ex_nihilo" in card_type_ids
+    assert features._ELEMENTAL_SLASH_TYPES == frozenset({"fire_slash", "thunder_slash"})
+    assert {"fire_slash", "thunder_slash"} <= card_type_ids
+    assert features._ARMOR_DODGE_SKILLS == frozenset(
+        {
+            "equip.eight_diagrams",
+            skill_heroes.BAZHEN,
+            skill_heroes.JIE_WOLONG_MOBILE_BAZHEN,
+        }
+    )
+    assert {"equip.eight_diagrams", skill_heroes.BAZHEN, skill_heroes.JIE_WOLONG_MOBILE_BAZHEN} <= set(CATALOG)
+
+
+def test_g5_relations_are_relative_to_the_observer_not_identity_labels():
+    """P1-1：无懈的三个关系按**观察者**算（复现真实反例 `69567590419935984/291` 的形状）。
+
+    斗地主的 ``Identity.ENEMY`` / ``Identity.ALLY`` 是**绝对阵营**（地主 / 农民）；地主看
+    农民是「敌方」。旧写法把 ``ALLY`` 当队友，地主用无懈时错产
+    ``g5_nullify_protects_ally_last``（400 副里实测 53 次）。
+    """
+    nullify = _card(60, "nullify")
+    ex_nihilo = _card(61, "ex_nihilo")
+    duel = _card(62, "duel")
+
+    def solve(observer: int, target: int, processing: tuple[CardRef, ...]):
+        view = _doudizhu_view(
+            observer=observer, landlord=2, hand=(nullify,), processing=processing
+        )
+        action = UseCard(answers_seq=1, card=nullify, targets=())
+        query = _respond_query(action, view, target=target)
+        return dict(features.doudizhu_features(query, action, groups=("g5",)))
+
+    # 真实反例的形状：座位 2 是地主，农民（0 / 1）拿利 ⇒ 地主宣 = 拦敌方收益。
+    for farmer in (0, 1):
+        assert solve(2, farmer, (ex_nihilo,)) == {
+            "g5_nullify_blocks_enemy_gain_last": 1.0
+        }, "地主不得把农民当队友（P1-1）"
+    # 农民看地主拿利 ⇒ 也是拦敌方收益。
+    assert solve(0, 2, (ex_nihilo,)) == {"g5_nullify_blocks_enemy_gain_last": 1.0}
+    # 农民看活着的队友受害 ⇒ 保护队友。
+    assert solve(0, 1, (duel,)) == {"g5_nullify_protects_ally_last": 1.0}
+    # 自己受害 ⇒ 救自己（两种身份都如此；与关系表无关）。
+    assert solve(0, 0, (duel,)) == {"g5_nullify_saves_self_last": 1.0}
+    assert solve(2, 2, (duel,)) == {"g5_nullify_saves_self_last": 1.0}
+    # 地主看农民受害（对地主是敌对方受害）⇒ 原策略不宣 ⇒ 全 0。
+    assert solve(2, 0, (duel,)) == {}
+
+
+def test_g6_uses_the_visible_deck_top_dodge_but_never_as_a_hand_card():
+    """P1-2：锋·司马懿二级【鹰视】的牌堆顶真闪是合法候选，但与手牌真闪成本不同。
+
+    一级：牌堆顶**可见**但不可当手牌用（合法候选里没有它）；二级：牌堆顶进候选 ⇒
+    ``g6_dodge_true_card``（**不是** ``true_last``）；同时手里还有一张真闪 ⇒ 手牌那张才是
+    ``true_last``。候选走引擎的 ``legal_actions_for``，不是手拼的。
+    """
+    from sgs.data import PveConfig, PveVictory, PveVictoryKind
+    from sgs.skills.hero_feng_simayi import YINGSHI
+    from support import SeatSpec, build_state, cards_of_type, deck_excluding
+
+    dodges = cards_of_type(PACK, "dodge")
+    hand_dodge, top_dodge = dodges[0], dodges[1]
+    config = RuleConfig(
+        mode=Mode.PVE,
+        player_count=3,
+        pve=PveConfig(
+            variant="doudizhu",
+            identities=(Identity.ALLY, Identity.ALLY, Identity.ENEMY),
+            principal=0,
+            victory=PveVictory(kind=PveVictoryKind.ROUT),
+        ),
+    )
+    rest = list(deck_excluding(PACK, hand_dodge, top_dodge))
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="feng_simayi", hand=(hand_dodge,), identity=Identity.ALLY, identity_visible=True),
+            SeatSpec(identity=Identity.ALLY, identity_visible=True),
+            SeatSpec(identity=Identity.ENEMY, identity_visible=True),
+        ],
+        deck=(top_dodge, *rest),
+        turn_seat=0,
+        rule_config=config,
+    )
+    view = project(state, 0)
+    assert tuple(card.card_id for card in view.deck_top) == (top_dodge,), "一级：鹰视看得见顶牌"
+
+    def dodge_query():
+        actions = legal_actions_for(state, 0, QueryKind.DODGE, answers_seq=7)
+        return DodgeQuery(
+            seq=7,
+            actor=0,
+            timing=Timing.PHASE_PLAY_IDLE,
+            prompt="是否使用【闪】？",
+            legal_actions=actions,
+            view=project(state, 0),
+        )
+
+    level_one = dodge_query()
+    assert not any(
+        isinstance(action, UseCard) and action.card.card_id == top_dodge
+        for action in level_one.legal_actions
+    ), "一级【鹰视】只可见、不可用 ⇒ 顶牌不在合法候选里"
+
+    state.player(0).skill_levels[YINGSHI] = 2
+    query = dodge_query()
+    by_card = {
+        action.card.card_id: action
+        for action in query.legal_actions
+        if isinstance(action, UseCard)
+    }
+    assert top_dodge in by_card and hand_dodge in by_card, "二级：手牌与顶牌都是合法候选"
+
+    def g6(action, query):
+        return dict(features.doudizhu_features(query, action, groups=("g6",)))
+
+    assert g6(by_card[hand_dodge], query) == {
+        "g6_dodge_true_card": 1.0,
+        "g6_dodge_true_last": 1.0,
+    }
+    assert g6(by_card[top_dodge], query) == {"g6_dodge_true_card": 1.0}, (
+        "顶牌真闪 = 真闪，但不是手牌 ⇒ 不得 true_last（P1-2）"
+    )
+    passes = [a for a in query.legal_actions if a.kind == "Pass"]
+    assert g6(passes[0], query) == {"g6_dodge_pass": 1.0}

@@ -176,6 +176,13 @@ def audit(hits: Counter[Site], allowlist: dict[Site, Rule]) -> list[str]:
 # ---------------------------------------------------------------------------
 
 ALLOWLIST: dict[Site, Rule] = {
+    # ---- ai-v18-pilot2 票 01（S1）：g4 的「普通【杀】」有意只认普通杀牌型 ----
+    # 属性【杀】由 g4_elemental_slash 单列（同一函数里两条判据分工），不是漏了族判据。
+    (
+        "src/sgs/agents/features.py",
+        "doudizhu_features",
+        'if card_type == "slash" and identity == "farmer":',
+    ): Rule(NORMAL, 1, "g4_normal_slash：农民侧普通【杀】的 0/1 特征；属性杀另走 g4_elemental_slash，有意 normal-only"),
     # ---- zhujun 票 01：朱儁【佯解】的三处 "slash" 字面量（**都不是判族**）----
     (
         "src/sgs/skills/active.py",

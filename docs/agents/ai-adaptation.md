@@ -305,17 +305,20 @@ token（**只**这一项，不做 A / C 提取），桶化发生在权重键上�
 | 表 | `weights.DOUDIZHU_CORRECTION`，行住 `weights_data.py:DOUDIZHU_ROWS`；**锚 = 0、初始全零** |
 | 盒子 | `weights.CORRECTION_BOX`（±8 分）：**单块**与**同一特征的合成权重**（`shared` + 身份块）都要守；由 `CorrectionTable` 构造期校验 ⇒ **拟合写回与版本加载都挡** |
 | 读口 | `weights.correction_weight_cached(特征, 身份块)` = `共用块 + 身份块`；`has_correction()` 判"有没有非零行" |
-| 特征 | `features.doudizhu_features(query, action)` 三组（`g1` 地主 / `g2` 农民 / `g3` 模式选择）；`features.doudizhu_correction(…, weight_policy=…)` 加权求和 |
+| 特征 | `features.doudizhu_features(query, action)` 六组（`g1` 地主 / `g2` 农民 / `g3` 模式选择 / `g4` 出牌动作语义 / `g5` 无懈最后一张 / `g6` 出闪成本；后三组 = `ai-v18-pilot2` 票 01，键表与 0/1 单位冻结在 spec §3.1）；`features.doudizhu_correction(…, weight_policy=…)` 加权求和 |
 | 合并 | 候选分 = **v16 原分 + 共用修正 + 身份修正**（`heuristic._doudizhu_corrections`；零修正返回 `None`，一次加法都不做） |
 | 范围 | 只对 `view.variant == "doudizhu"` 生效；身份块按 `PlayerPublic.identity` 取（地主 `ENEMY` / 农民 `ALLY`） |
 | 冻结 | `versions.load_version` 把同一份 `weights_data.py` 的 `DOUDIZHU_ROWS` 一起冻（`local_policy(correction_rows=…)`）；**旧版本没有它 ⇒ 显式空表**（零修正，不读主树）。**权重读口必须传版本局部代理**（`doudizhu_correction(..., weight_policy=weight_policy)`）——传缺省就是读主树那张表 |
-| 开关 | `weights.CORRECTION_GROUP_SWITCHES`（三组各一个）；关掉 = 该组特征**一条都不产出** |
+| 开关 | `weights.CORRECTION_GROUP_SWITCHES`（六组各一个，默认全开）；关掉 = 该组特征**一条都不产出** |
 
 - 它**不是** B / C / A 三族的第四族：`weights.family("ddz|…")` 照旧 fail-closed，`weight()`
   也读不到它——两张表的键空间不混。
 - **可见信息纪律**：新特征只读 `query.view`（含 `variant`）与询问自带的面（候选的 `card` /
   `targets` / `picks`、`query.slots` 的**可见**牌面）；他人的手牌牌面、牌堆顺序、**暗牌槽位
-  编号**都不读——暗牌槽位按**张数**合并，同一数量的组合拿到**同一份**特征。
+  编号**都不读——暗牌槽位按**张数**合并，同一数量的组合拿到**同一份**特征。`g4` 读**动作的
+  原始 `targets`**（含自己，判【铁索连环】的横置 / 重置）；`g5` 沿用 `_nullify_declares`
+  （`cause` / `target` / `processing` 与公开关系）；`g6` 读自己的手牌 / 可见来源与装备提供者
+  的**封闭集**（【八卦阵】/【八阵】）——没有新读点，全部住已登记的「读」字格里。
 - **斩杀只认伤害牌**：`_correction_kills` 先过 `heuristic._damage_card`（杀族 / 决斗 / 南蛮 /
   万箭），非伤害牌（拆 / 顺 / 铁索 / 乐）一律不算——`_lethal_to` 的伤害模型对它们也会回 1 点，
   漏一道闸就是大面积误判（2026-12-19 验收：5,722 个斩杀标记里 3,568 个错）。

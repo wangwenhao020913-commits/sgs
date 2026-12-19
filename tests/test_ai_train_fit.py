@@ -1113,3 +1113,40 @@ def test_ddz_lambda_selection_never_uses_an_unconverged_fit(monkeypatch):
     empty = ddz_fit.select_lambda(pairs, lambdas=(0.01, 0.1, 1.0))
     assert empty["best_lambda"] is None
     assert all(item["held_out_loss"] is None for item in empty["lambdas"].values())
+
+
+def test_s1_feature_groups_go_through_the_same_correction_table_and_boxes():
+    """`ai-v18-pilot2` 票 01（S1）：新三组 g4 / g5 / g6 是**同一张表、同一套刻度与盒子**。"""
+    assert weights.CORRECTION_GROUPS == ("g1", "g2", "g3", "g4", "g5", "g6")
+    assert weights.CORRECTION_GROUP_SWITCHES == {
+        "g1": True,
+        "g2": True,
+        "g3": True,
+        "g4": True,
+        "g5": True,
+        "g6": True,
+    }
+    rows = ddz_fit.quantize_correction(
+        {
+            "ddz|shared|g4_end_play": 1.234,
+            "ddz|farmer|g5_nullify_protects_ally_last": -0.5,
+            "ddz|lord|g6_dodge_true_last": 2.0,
+        }
+    )
+    table = weights.CorrectionTable(name="probe", rows=rows)
+    assert table.value(weights.correction_key("shared", "g4_end_play")) == 1234
+    assert (
+        table.value(weights.correction_key("farmer", "g5_nullify_protects_ally_last"))
+        == -500
+    )
+    assert table.value(weights.correction_key("lord", "g6_dodge_true_last")) == 2000
+    assert weights.correction_weight_cached("g4_end_play", "lord") == pytest.approx(0.0)
+    # 新键同样守**单块 + 合成**两道盒子（构造期越界即拒）。
+    with pytest.raises(ValueError):
+        weights.CorrectionTable(
+            name="bad",
+            rows=(
+                (weights.correction_key("shared", "g6_dodge_true_last"), 5000),
+                (weights.correction_key("lord", "g6_dodge_true_last"), 5000),
+            ),
+        )

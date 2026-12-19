@@ -2259,7 +2259,9 @@ def test_a_full_box_correction_never_makes_striking_the_teammate_better(
 
     ally_features = feature_module.doudizhu_features(query, ally_target)
     lord_features = feature_module.doudizhu_features(query, lord_target)
-    assert set(ally_features) == {"g2_ally_damage"}, (
+    # g4_normal_slash（pilot2 S1）对农民侧的两条【杀】都产出（打队友 / 打地主同值），
+    # 不改变「打队友只多一条伤害队友」的不等式。
+    assert set(ally_features) == {"g2_ally_damage", "g4_normal_slash"}, (
         f"打队友的候选只该有「伤害队友」那一条（实得 {ally_features}）"
     )
     assert "g2_ally_judge_help" not in ally_features, "杀不是解判定"
