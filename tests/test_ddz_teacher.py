@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import random
 import sys
 from collections import Counter
 from pathlib import Path
@@ -1075,6 +1077,7 @@ def test_pilot2_top_dependency_predicate_excludes_uncovered_deck_top_queries():
         "seq": 2,
         "seat": 0,
         "kind": "PLAY_PHASE",
+        "cause": None,
         "top_dependency": {
             "kind": "PLAY_PHASE",
             "cause": None,
@@ -1184,6 +1187,33 @@ def test_pilot2_top_dependency_predicate_excludes_uncovered_deck_top_queries():
     dirty["top_dependency"].pop("revealed")
     hits = ddz_fit.pilot2_manifest_top_dependency_hits([healthy, dirty])
     assert len(hits) == 1 and hits[0]["slot_no"] == 0
+    # S2 复验交接 P2-2（S3 加固，fail-closed）：①声明快照缺任一内部类别；
+    # ②外层 point.cause 与快照 top_dependency.cause 不一致 / 缺失 ⇒ 一律数据无效。
+    dirty = copy.deepcopy(clean)
+    dirty["top_dependency"]["declarations"].pop("rejudge_deck_top")
+    hits = ddz_fit.pilot2_manifest_top_dependency_hits([dirty])
+    assert len(hits) == 1 and hits[0]["reason"] == "unclassified_top_dependency"
+    assert "missing_declaration_rejudge_deck_top" in hits[0]["problem"]
+    for kind in ("deck_arrange", "rejudge_deck_top", "rejudge_original_deck_top"):
+        dirty = copy.deepcopy(clean)
+        dirty["top_dependency"]["declarations"].pop(kind)
+        assert ddz_fit.pilot2_manifest_top_dependency_hits([dirty])[0]["reason"] == (
+            "unclassified_top_dependency"
+        ), kind
+    dirty = copy.deepcopy(clean)
+    dirty["cause"] = "NULLIFY"
+    hits = ddz_fit.pilot2_manifest_top_dependency_hits([dirty])
+    assert len(hits) == 1 and hits[0]["reason"] == "unclassified_top_dependency"
+    assert hits[0]["problem"] == "cause_mismatch"
+    dirty = copy.deepcopy(clean)
+    dirty.pop("cause")
+    hits = ddz_fit.pilot2_manifest_top_dependency_hits([dirty])
+    assert len(hits) == 1 and hits[0]["problem"] == "missing_outer_cause"
+    # 外层 cause 与快照 cause 同值（NULLIFY → NULLIFY）时通过。
+    good = copy.deepcopy(clean)
+    good["cause"] = "NULLIFY"
+    good["top_dependency"]["cause"] = "NULLIFY"
+    assert ddz_fit.pilot2_manifest_top_dependency_hits([good]) == []
 
 
 def test_pilot2_maximum_matching_is_fixed_order_kuhn_and_reports_gaps():
@@ -1405,3 +1435,868 @@ def test_pilot2_manifest_digest_is_canonical_and_cache_rejects_any_field_change(
     ) is False
     assert ddz_fit.pilot2_cache_matches({**cached, "seed": 12345.0}, expected) is False
     assert ddz_fit.pilot2_cache_matches({**cached, "seed": True}, expected) is False
+
+
+# ---------------------------------------------------------------------------
+# ai-v18-pilot2 票 03（S3）：复核点选择 / 共同有效配对计数 / 新协议整数判门
+# ---------------------------------------------------------------------------
+
+
+def _pilot2_plan_sample():
+    """3 身份 × 24 正收益潜力点 + 每身份 8 对照；对照的筛选读数故意设为很高（绝不借点）。"""
+    points = []
+    slot_no = 0
+    for role_index, role in enumerate(ddz_fit.ROLES):
+        for index in range(24):
+            seed = 100000 + role_index * 1000 + index
+            losses = index % 4
+            wins = 8 - losses
+            points.append(
+                {
+                    "slot_no": slot_no,
+                    "seed": seed,
+                    "seq": 50 + index,
+                    "seat": role_index,
+                    "role": role,
+                    "category": "play",
+                    "subcategory": "middle",
+                    "pool": "potential",
+                    "W_s": wins,
+                    "L_s": losses,
+                    "screening_gain": (wins - losses) / 8,
+                    "actual": {"index": 0, "action": '{"kind":"EndPhase"}'},
+                    "challenge": {
+                        "index": 1,
+                        "action": '{"kind":"PlayCard"}',
+                        "signature": "sig-a",
+                    },
+                    "candidates_sha256": "a" * 64,
+                }
+            )
+            slot_no += 1
+        for index in range(8):
+            points.append(
+                {
+                    "slot_no": slot_no,
+                    "seed": 900000 + role_index * 1000 + index,
+                    "seq": 70 + index,
+                    "seat": role_index,
+                    "role": role,
+                    "category": "play",
+                    "subcategory": "opening",
+                    "pool": "control",
+                    "W_s": 8,
+                    "L_s": 0,
+                    "screening_gain": 1.0,
+                    "actual": {"index": 0, "action": '{"kind":"EndPhase"}'},
+                    "challenge": {
+                        "index": 1,
+                        "action": '{"kind":"PlayCard"}',
+                        "signature": "sig-b",
+                    },
+                    "candidates_sha256": "b" * 64,
+                }
+            )
+            slot_no += 1
+    return points
+
+
+def _pilot2_plan_key(row):
+    return (
+        -(int(row["W_s"]) - int(row["L_s"])),
+        ddz_fit.pilot2_hash(
+            "gain_tie", str(row["role"]), int(row["seed"]), int(row["seq"])
+        ),
+        int(row["seed"]),
+        int(row["seq"]),
+    )
+
+
+def test_pilot2_review_plan_selects_48_high_plus_24_controls_by_integer_gain_and_hash():
+    """复核点选择（spec §5.2）：整数 D_s / gain_tie 哈希破同分；24 对照全部保留、绝不借点。"""
+    points = _pilot2_plan_sample()
+    plan = ddz_fit.pilot2_review_plan(points)
+    assert plan["quota_complete"] is True
+    assert plan["shortfall"] == {
+        "per_role": {role: 0 for role in ddz_fit.ROLES},
+        "global": 0,
+        "total": 0,
+        "control": 0,
+    }
+    high = plan["high_potential"]
+    control = plan["control"]
+    assert len(high) == 48 and len(control) == 24
+    assert {row["slot_no"] for row in control} == {
+        row["slot_no"] for row in points if row["pool"] == "control"
+    }
+    assert all(row["pool"] == "potential" for row in high)
+    assert all(row["layer"] == "high_potential" for row in high)
+    assert all(row["layer"] == "control" for row in control)
+    assert len({row["slot_no"] for row in high}) == 48
+    assert all(int(row["D_s"]) > 0 for row in high)
+    positives = [
+        row
+        for row in points
+        if row["pool"] == "potential" and int(row["W_s"]) - int(row["L_s"]) > 0
+    ]
+    used = set()
+    expected = []
+    for role in ddz_fit.ROLES:
+        ranked = sorted(
+            [row for row in positives if row["role"] == role],
+            key=_pilot2_plan_key,
+        )
+        expected.extend(ranked[:8])
+        used.update(row["slot_no"] for row in ranked[:8])
+    remaining = sorted(
+        [row for row in positives if row["slot_no"] not in used],
+        key=_pilot2_plan_key,
+    )
+    expected.extend(remaining[:24])
+    assert {row["slot_no"] for row in high} == {row["slot_no"] for row in expected}
+    # 同分破同分按 gain_tie 哈希：整份名单与输入顺序无关，摘要是 canonical sha256。
+    assert plan == ddz_fit.pilot2_review_plan(list(reversed(points)))
+    digest = ddz_fit.pilot2_review_plan_digest(plan)
+    assert len(digest) == 64
+    assert digest == ddz_fit.pilot2_review_plan_digest(plan)
+    mutated = ddz_fit.pilot2_review_plan(points)
+    mutated["high_potential"][0]["screening_gain"] = 0.123
+    assert ddz_fit.pilot2_review_plan_digest(mutated) != digest
+
+
+def test_pilot2_review_plan_stops_on_per_role_shortfall_and_never_borrows_controls():
+    points = _pilot2_plan_sample()
+    role = "farmer_second"
+    positives = [
+        row
+        for row in points
+        if row["role"] == role and row["pool"] == "potential"
+    ]
+    ranked = sorted(positives, key=_pilot2_plan_key)
+    keep = {row["slot_no"] for row in ranked[:7]}
+    drop = {row["slot_no"] for row in positives} - keep
+    short = [row for row in points if row["slot_no"] not in drop]
+    plan = ddz_fit.pilot2_review_plan(short)
+    assert plan["quota_complete"] is False
+    assert plan["shortfall"]["per_role"][role] == 1
+    assert plan["shortfall"]["total"] == 1
+    assert len(plan["high_potential"]) == 47
+    # 24 对照全部保留，且即使对照筛选读数高也不借进高潜力层。
+    assert len(plan["control"]) == 24
+    assert all(row["pool"] == "potential" for row in plan["high_potential"])
+
+
+def test_pilot2_pair_counts_splits_wins_losses_same_and_missing_on_common_valid():
+    counts = ddz_fit.pilot2_pair_counts(
+        [[True, False, None, True], [False, True, True, True]]
+    )
+    assert counts["R"] == 4 and counts["common"] == 3
+    assert counts["positions"] == [0, 1, 3]
+    assert (counts["W"], counts["L"], counts["same"], counts["missing"], counts["D"]) == (
+        1,
+        1,
+        1,
+        1,
+        0,
+    )
+    all_same = ddz_fit.pilot2_pair_counts([[True, False], [True, False]])
+    assert (all_same["W"], all_same["L"], all_same["same"], all_same["missing"]) == (
+        0,
+        0,
+        2,
+        0,
+    )
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_pair_counts([[True], [True, True]])
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_pair_counts([[True]])
+
+
+def _pilot2_counterexample_rows():
+    first = []
+    for seed in range(1, 49):
+        difference = -2 if seed <= 5 else (1 if seed <= 29 else 0)
+        first.append(
+            {"seed": seed, "W": max(difference, 0), "L": max(-difference, 0)}
+        )
+    second = []
+    for seed in range(1, 49):
+        difference = 5 if seed == 1 else (1 if seed <= 16 else 0)
+        second.append(
+            {"seed": seed, "W": max(difference, 0), "L": max(-difference, 0)}
+        )
+    control = [{"seed": seed, "W": 1, "L": 1} for seed in range(1001, 1025)]
+    return first, second, control
+
+
+def test_pilot2_integer_gate_keeps_the_two_float_misjudgments_as_regression():
+    """两个必入回归的反例（spec §5.4）：旧浮点误判钉死，新整数判门判对。"""
+    first, second, control = _pilot2_counterexample_rows()
+
+    # 反例 1：5 × −2 / 24 × +1 / 19 × 0（seed 1…48 升序）⇒ 下界恰为 0，必须不通过。
+    gate_one = ddz_fit.pilot2_integer_gate(first, control)
+    assert gate_one["high_potential"]["sum_D"] == 14
+    assert gate_one["high_potential"]["positive_deals"] == 24
+    assert gate_one["high_potential"]["ci_low"] == {
+        "numerator": 0,
+        "denominator": 40,
+        "positive": False,
+    }
+    assert gate_one["checks"] == {
+        "mean_positive": True,
+        "cluster_ci_low_positive": False,
+        "enough_positive_deals": True,
+        "leave_one_deal_out_positive": True,
+        "single_deal_share_within_cap": True,
+    }
+    assert gate_one["five_gates"] is False
+    assert ddz_fit.pilot2_final_verdict(
+        gate_one, data_valid=True, quota_complete=True
+    )["pass"] is False
+    old_one = ddz_fit.gate_verdict(
+        [{"seed": row["seed"], "value": (row["W"] - row["L"]) / 24} for row in first],
+        [{"seed": row["seed"], "value": 0.0} for row in control],
+    )
+    # 旧浮点实现：下界约 2.02e-18 > 0 ⇒ 错误通过（保留旧读数，不回改旧函数）。
+    assert old_one["checks"]["cluster_ci_low_positive"] is True
+    assert old_one["pass"] is True
+    assert old_one["high_potential"]["ci95"][0] == pytest.approx(2.020230048064657e-18)
+
+    # 反例 2：1 × +5 / 15 × +1 / 32 × 0 ⇒ 单副占比恰 25%，必须通过。
+    gate_two = ddz_fit.pilot2_integer_gate(second, control)
+    assert gate_two["high_potential"]["sum_D"] == 20
+    assert gate_two["high_potential"]["positive_deals"] == 16
+    assert gate_two["high_potential"]["single_deal_share"] == {
+        "numerator": 5,
+        "denominator": 20,
+        "within_cap": True,
+    }
+    assert gate_two["checks"] == {
+        "mean_positive": True,
+        "cluster_ci_low_positive": True,
+        "enough_positive_deals": True,
+        "leave_one_deal_out_positive": True,
+        "single_deal_share_within_cap": True,
+    }
+    assert gate_two["five_gates"] is True
+    assert ddz_fit.pilot2_final_verdict(
+        gate_two, data_valid=True, quota_complete=True
+    )["pass"] is True
+    old_two = ddz_fit.gate_verdict(
+        [{"seed": row["seed"], "value": (row["W"] - row["L"]) / 24} for row in second],
+        [{"seed": row["seed"], "value": 0.0} for row in control],
+    )
+    # 旧浮点实现：0.25000000000000006 > 0.25 ⇒ 错误拒绝。
+    assert old_two["checks"]["single_deal_share_within_cap"] is False
+    assert old_two["pass"] is False
+    assert old_two["high_potential"]["largest_deal_share"] == pytest.approx(
+        0.25000000000000006
+    )
+
+
+def test_pilot2_integer_gate_bootstrap_order_is_frozen_by_sorted_int_seeds():
+    """打乱输入顺序 / seed 整数 ↔ 十进制字符串：判词与区间完全一致；两层各自随机流。"""
+    first, _second, control = _pilot2_counterexample_rows()
+    base = ddz_fit.pilot2_integer_gate(first, control)
+    reversed_rows = list(reversed(first))
+    as_strings = [
+        {"seed": str(row["seed"]), "W": row["W"], "L": row["L"]}
+        for row in reversed_rows
+    ]
+    mixed = [
+        {
+            "seed": str(row["seed"]) if index % 2 else row["seed"],
+            "W": row["W"],
+            "L": row["L"],
+        }
+        for index, row in enumerate(reversed_rows)
+    ]
+    assert ddz_fit.pilot2_integer_gate(as_strings, control) == base
+    assert ddz_fit.pilot2_integer_gate(mixed, control) == base
+    # 手工复算 bootstrap：seed 转 int 数值升序、random.Random(20261028) 重新初始化、
+    # 每次 rng.randrange(N) 抽 N 副、排序得 s[0..1999]。
+    by_deal = {int(row["seed"]): row["W"] - row["L"] for row in first}
+    keys = sorted(by_deal)
+    rng = random.Random(20261028)
+    totals = []
+    for _ in range(2000):
+        total = 0
+        for _draw in range(len(keys)):
+            total += by_deal[keys[rng.randrange(len(keys))]]
+        totals.append(total)
+    totals.sort()
+    assert base["high_potential"]["ci_low"]["numerator"] == (
+        totals[49] + 39 * totals[50]
+    )
+    assert base["high_potential"]["ci_low"]["denominator"] == 40
+    assert base["high_potential"]["ci_high"]["numerator"] == (
+        39 * totals[1949] + totals[1950]
+    )
+    assert base["high_potential"]["ci_high"]["denominator"] == 40
+    assert base["high_potential"]["bootstrap"]["draws_per_resample"] == 48
+    assert base["control"]["bootstrap"]["draws_per_resample"] == 24
+    # 重复 / 不可解析 seed ⇒ fail-closed。
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_integer_gate(
+            [{**first[0], "seed": first[1]["seed"]}, *first[1:]], control
+        )
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_integer_gate([{"seed": "1.5", "W": 1, "L": 0}], control)
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_integer_gate([{"seed": True, "W": 1, "L": 0}], control)
+
+
+def test_pilot2_final_verdict_conjoins_four_parts_and_ignores_cached_pass():
+    """pass = data_valid ∧ quota_complete ∧ five_gates ∧ not control_neg；不信缓存 pass。"""
+    _first, second, control = _pilot2_counterexample_rows()
+    gate = ddz_fit.pilot2_integer_gate(second, control)
+    assert gate["five_gates"] is True and gate["control_neg"] is False
+    assert ddz_fit.pilot2_final_verdict(
+        gate, data_valid=True, quota_complete=True
+    ) == {
+        "data_valid": True,
+        "quota_complete": True,
+        "five_gates": True,
+        "checks": gate["checks"],
+        "missing_checks": [],
+        "control_neg": False,
+        "control_neg_valid": True,
+        "pass": True,
+        "reasons": [],
+    }
+    bad_data = ddz_fit.pilot2_final_verdict(
+        gate, data_valid=False, quota_complete=True
+    )
+    assert bad_data["pass"] is False and "data_invalid" in bad_data["reasons"]
+    bad_quota = ddz_fit.pilot2_final_verdict(
+        gate, data_valid=True, quota_complete=False
+    )
+    assert bad_quota["pass"] is False and "quota_incomplete" in bad_quota["reasons"]
+    # 对照上界 < 0（精确整数）⇒ control_neg，最终 pass 必须 false。
+    negative_control = [
+        {"seed": seed, "W": 0, "L": 1} for seed in range(2001, 2025)
+    ]
+    bad_control = ddz_fit.pilot2_integer_gate(second, negative_control)
+    assert bad_control["control_neg"] is True
+    assert bad_control["control"]["ci_high"]["numerator"] < 0
+    final_bad_control = ddz_fit.pilot2_final_verdict(
+        bad_control, data_valid=True, quota_complete=True
+    )
+    assert final_bad_control["pass"] is False
+    assert "control_neg" in final_bad_control["reasons"]
+    # 两个门的旧浮点误判不能靠缓存的 pass 字段放行。
+    first_gate_claiming_pass = {
+        **ddz_fit.pilot2_integer_gate(_first, control),
+        "pass": True,
+    }
+    assert ddz_fit.pilot2_final_verdict(
+        first_gate_claiming_pass, data_valid=True, quota_complete=True
+    )["pass"] is False
+
+
+# ---------------------------------------------------------------------------
+# S3 故障测试（票 03 第 8 条）：第三候选压住挑战 / 少一条共同续播 /
+# 换动作误用缓存 / 名单少一副（部分折未收敛在 S4）
+# ---------------------------------------------------------------------------
+
+
+def _pilot2_valid_point(rows, actual_index=0, challenge_index=1):
+    proof = ddz_fit.pilot2_first_choice_proof(rows, actual_index, identity="lord")
+    match = next(
+        record
+        for record in proof["alternatives"]
+        if int(record["alternative_index"]) == challenge_index
+    )
+    assert match["classification"] == "witness"
+    digest = hashlib.sha256(
+        json.dumps(
+            [row["action"] for row in rows],
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    return {
+        "slot_no": 7,
+        "seed": 123,
+        "seq": 9,
+        "seat": 0,
+        "role": "landlord",
+        "category": "play",
+        "subcategory": "opening",
+        "kind": "PLAY_PHASE",
+        "phase": "opening",
+        "pool": "potential",
+        "actual": {"index": actual_index, "action": rows[actual_index]["action"]},
+        "challenge": {
+            "index": challenge_index,
+            "action": rows[challenge_index]["action"],
+            "class": rows[challenge_index]["class"],
+            "signature": rows[challenge_index]["signature"],
+            "passing_tier": match["passing_tier"],
+            "margin": match["margin"],
+            "strongest_competitor": match["strongest_competitor"],
+        },
+        "candidates": rows,
+        "candidates_sha256": digest,
+        "proof": {
+            "chosen_index": actual_index,
+            "classification": proof["classification"],
+            "counts": proof["counts"],
+            "alternatives": proof["alternatives"],
+        },
+        "identity": "lord",
+        "top_dependency": {
+            "kind": "PLAY_PHASE",
+            "cause": None,
+            "revealed": False,
+            "prior_arranged": False,
+            "declarations": {
+                "deck_arrange": [],
+                "rejudge_deck_top": [],
+                "rejudge_original_deck_top": [],
+            },
+        },
+        "cause": None,
+        "required": None,
+        "witness_selection": {
+            "signatures": [rows[challenge_index]["signature"]],
+            "classes": [rows[challenge_index]["class"]],
+        },
+    }
+
+
+def test_pilot2_point_problem_rejects_a_third_candidate_suppressing_the_challenge():
+    """第三候选压住挑战：复算后挑战非 witness ⇒ 数据无效（不能用旧证明放行）。"""
+    rows = [
+        _proof_row(
+            0,
+            0.0,
+            "actual",
+            {},
+            action='{"kind":"EndPhase","answers_seq":9}',
+        ),
+        _proof_row(
+            1,
+            -3.5,
+            "b",
+            {"g1_target_hp": 1.0},
+            action='{"kind":"UseCard","card":{"type":"slash"},"targets":[0]}',
+        ),
+    ]
+    point = _pilot2_valid_point(rows)
+    assert ddz_fit.pilot2_point_problem(point) is None
+    suppressed = copy.deepcopy(point)
+    suppressed["candidates"].append(
+        _proof_row(
+            2,
+            0.5,
+            "blocker",
+            {"g1_target_hp": 1.0},
+            action='{"kind":"UseCard","card":{"type":"slash"},"targets":[1]}',
+        )
+    )
+    suppressed["candidates_sha256"] = hashlib.sha256(
+        json.dumps(
+            [row["action"] for row in suppressed["candidates"]],
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    problem = ddz_fit.pilot2_point_problem(suppressed)
+    assert problem is not None
+    assert "challenge" in problem or "proof" in problem
+
+
+def test_pilot2_pairs_complete_rejects_a_missing_common_continuation():
+    """少一条共同续播（筛选 8 / 复核 24）⇒ 不完整，不得当平局。"""
+    full8 = [[True] * 8, [True] * 8]
+    assert ddz_fit.pilot2_pairs_complete(full8, expected=8) is True
+    missing8 = [[True] * 8, [True] * 7 + [None]]
+    counts = ddz_fit.pilot2_pair_counts(missing8)
+    assert counts["common"] == 7 and counts["missing"] == 1
+    assert ddz_fit.pilot2_pairs_complete(missing8, expected=8) is False
+    full24 = [[True] * 24, [False] * 24]
+    assert ddz_fit.pilot2_pairs_complete(full24, expected=24) is True
+    assert (
+        ddz_fit.pilot2_pairs_complete(
+            [full24[0], [None] + full24[1][1:]], expected=24
+        )
+        is False
+    )
+
+
+def test_pilot2_cache_rejects_same_seed_seq_with_a_changed_action():
+    """换动作但 seed / seq 不变 ⇒ 缓存必须拒绝复用。"""
+    cached = {
+        "protocol": "pilot2-v1",
+        "director_sha256": "d" * 64,
+        "engine_sha256": "e" * 64,
+        "reference_sha256": "r" * 64,
+        "features_sha256": "f" * 64,
+        "batch_sha256": "b" * 64,
+        "domain": "screening",
+        "seed": 12345,
+        "seq": 7,
+        "seat": 1,
+        "candidates_sha256": "c" * 64,
+        "actual_action": '{"a":1}',
+        "challenge_action": '{"b":2}',
+        "r": 300,
+    }
+    assert ddz_fit.pilot2_cache_matches(cached, dict(cached)) is True
+    assert (
+        ddz_fit.pilot2_cache_matches(
+            {**cached, "challenge_action": '{"b":3}'}, cached
+        )
+        is False
+    )
+    assert (
+        ddz_fit.pilot2_cache_matches({**cached, "actual_action": '{"a":2}'}, cached)
+        is False
+    )
+
+
+def _pilot2_manifest_quota_points():
+    points = []
+    for slot in ddz_fit.pilot2_slot_plan():
+        points.append(
+            {
+                "slot_no": int(slot["slot_no"]),
+                "seed": 1000 + int(slot["slot_no"]),
+                "seq": 1 + int(slot["slot_no"]),
+                "seat": 0,
+                "role": str(slot["role"]),
+                "category": str(slot["category"]),
+                "subcategory": str(slot["subcategory"]),
+                "pool": "potential",
+            }
+        )
+    return ddz_fit.pilot2_assign_controls(points)
+
+
+def test_pilot2_quota_complete_rejects_a_missing_deal_or_duplicate_seed():
+    """名单少一副 / 每副 > 1 ⇒ 配额不完整（384 点、每副 ≤ 1）。"""
+    points = _pilot2_manifest_quota_points()
+    summary = ddz_fit.pilot2_quota_summary(points)
+    assert ddz_fit.pilot2_quota_complete(summary) is True
+    assert summary["points"] == 384 and summary["per_deal_max"] == 1
+    missing = ddz_fit.pilot2_quota_summary(points[:-1])
+    assert missing["points"] == 383
+    assert ddz_fit.pilot2_quota_complete(missing) is False
+    duplicated = [dict(point) for point in points]
+    duplicated[1]["seed"] = duplicated[0]["seed"]
+    duplicated_summary = ddz_fit.pilot2_quota_summary(duplicated)
+    assert duplicated_summary["points"] == 384
+    assert duplicated_summary["unique_deals"] == 383
+    assert duplicated_summary["per_deal_max"] == 2
+    assert ddz_fit.pilot2_quota_complete(duplicated_summary) is False
+
+
+# ---------------------------------------------------------------------------
+# S3 复验 P1（2026-12-19 用户复现）：缺检查字段 fail-closed / 缓存结果错配
+# ---------------------------------------------------------------------------
+
+
+def test_pilot2_final_verdict_fails_closed_when_a_gate_check_is_missing():
+    """P1-1：删除唯一失败的置信区间检查 ⇒ 不得因为 all(剩余) 而 pass=true。"""
+    first, second, control = _pilot2_counterexample_rows()
+    failed_gate = ddz_fit.pilot2_integer_gate(first, control)
+    assert failed_gate["checks"]["cluster_ci_low_positive"] is False
+    assert ddz_fit.pilot2_final_verdict(
+        failed_gate, data_valid=True, quota_complete=True
+    )["pass"] is False
+    deleted = copy.deepcopy(failed_gate)
+    deleted["checks"].pop("cluster_ci_low_positive")
+    verdict = ddz_fit.pilot2_final_verdict(
+        deleted, data_valid=True, quota_complete=True
+    )
+    assert verdict["pass"] is False
+    assert verdict["five_gates"] is False
+    assert verdict["missing_checks"] == ["cluster_ci_low_positive"]
+    assert "gate:cluster_ci_low_positive" in verdict["reasons"]
+    assert "gate_checks_incomplete" in verdict["reasons"]
+    # 删掉任意一个通过的检查同样 fail-closed（不能信剩余四门）。
+    passing = ddz_fit.pilot2_integer_gate(second, control)
+    assert ddz_fit.pilot2_final_verdict(
+        passing, data_valid=True, quota_complete=True
+    )["pass"] is True
+    for name in ddz_fit.PILOT2_GATE_CHECK_NAMES:
+        mutated = copy.deepcopy(passing)
+        mutated["checks"].pop(name)
+        result = ddz_fit.pilot2_final_verdict(
+            mutated, data_valid=True, quota_complete=True
+        )
+        assert result["pass"] is False, name
+        assert result["five_gates"] is False, name
+        assert name in result["missing_checks"], name
+    # 非 bool 的检查值也按缺字段 / 不通过处理（不信 truthy）。
+    truthy = copy.deepcopy(passing)
+    truthy["checks"]["mean_positive"] = 1
+    result = ddz_fit.pilot2_final_verdict(
+        truthy, data_valid=True, quota_complete=True
+    )
+    assert result["pass"] is False
+    assert result["missing_checks"] == ["mean_positive"]
+    # control_neg 缺键 / 非 bool 同样 fail-closed。
+    no_control = copy.deepcopy(passing)
+    no_control.pop("control_neg")
+    result = ddz_fit.pilot2_final_verdict(
+        no_control, data_valid=True, quota_complete=True
+    )
+    assert result["pass"] is False
+    assert result["control_neg_valid"] is False
+    assert "control_neg_invalid" in result["reasons"]
+
+
+def _pilot2_rollout_cache_fixture():
+    cache = {
+        "protocol": "pilot2-v1",
+        "director_sha256": "d" * 64,
+        "engine_sha256": "e" * 64,
+        "reference_sha256": "r" * 64,
+        "features_sha256": "f" * 64,
+        "batch_sha256": "b" * 64,
+        "domain": "review",
+        "seed": 12345,
+        "seq": 7,
+        "seat": 1,
+        "candidates_sha256": "c" * 64,
+        "actual_action": '{"a":1}',
+        "challenge_action": '{"b":2}',
+        "r": [300],
+    }
+    plans = [
+        {"slot": "actual", "index": 0, "action": '{"a":1}'},
+        {"slot": "challenge", "index": 1, "action": '{"b":2}'},
+    ]
+    cached = {
+        "seed": 12345,
+        "seq": 7,
+        "seat": 1,
+        "cache": dict(cache),
+        "results": [
+            {"slot": "actual", "index": 0, "action": '{"a":1}', "won": [True]},
+            {"slot": "challenge", "index": 1, "action": '{"b":2}', "won": [False]},
+        ],
+        "errors": [],
+        "retries": [],
+    }
+    return cached, cache, plans, [300]
+
+
+def test_pilot2_cached_rollout_rejects_swapped_actual_and_challenge_result_labels():
+    """P1-2：交换实动 / 挑战结果标记 ⇒ 元数据行没变也必须拒绝复用（不能仍判配对完整）。"""
+    cached, cache, plans, continuations = _pilot2_rollout_cache_fixture()
+    assert ddz_fit.pilot2_cache_matches(cached["cache"], cache) is True
+    assert (
+        ddz_fit.pilot2_cached_rollout_problem(
+            cached,
+            expected_cache=cache,
+            expected_plans=plans,
+            continuations=continuations,
+        )
+        is None
+    )
+    # ① 只交换两条结果的 slot 标记（action / won 还挂在原条目上）⇒ action 对不上槽。
+    swapped_labels = copy.deepcopy(cached)
+    swapped_labels["results"][0]["slot"] = "challenge"
+    swapped_labels["results"][1]["slot"] = "actual"
+    assert ddz_fit.pilot2_cache_matches(swapped_labels["cache"], cache) is True
+    problem = ddz_fit.pilot2_cached_rollout_problem(
+        swapped_labels,
+        expected_cache=cache,
+        expected_plans=plans,
+        continuations=continuations,
+    )
+    assert problem is not None and "action_mismatch" in problem
+    # ② 交换两条结果的 action / index 字段（slot 不改）⇒ actual 槽装的是挑战动作。
+    swapped_actions = copy.deepcopy(cached)
+    swapped_actions["results"][0]["action"], swapped_actions["results"][1]["action"] = (
+        swapped_actions["results"][1]["action"],
+        swapped_actions["results"][0]["action"],
+    )
+    swapped_actions["results"][0]["index"], swapped_actions["results"][1]["index"] = (
+        swapped_actions["results"][1]["index"],
+        swapped_actions["results"][0]["index"],
+    )
+    problem = ddz_fit.pilot2_cached_rollout_problem(
+        swapped_actions,
+        expected_cache=cache,
+        expected_plans=plans,
+        continuations=continuations,
+    )
+    assert problem is not None and "action_mismatch" in problem
+    # ③ 其它绑定缺口：缺槽 / 重复槽 / won 长度不符 / 下标不符 / 元数据变化。
+    missing_slot = copy.deepcopy(cached)
+    missing_slot["results"] = missing_slot["results"][:1]
+    assert (
+        ddz_fit.pilot2_cached_result_problem(
+            missing_slot, expected_plans=plans, continuations=continuations
+        )
+        == "slots_mismatch"
+    )
+    short_won = copy.deepcopy(cached)
+    short_won["results"][0]["won"] = [True, False]
+    assert (
+        ddz_fit.pilot2_cached_result_problem(
+            short_won, expected_plans=plans, continuations=continuations
+        )
+        == "won_length_actual"
+    )
+    bad_index = copy.deepcopy(cached)
+    bad_index["results"][1]["index"] = 0
+    assert (
+        ddz_fit.pilot2_cached_result_problem(
+            bad_index, expected_plans=plans, continuations=continuations
+        )
+        == "index_mismatch_challenge"
+    )
+    bad_meta = copy.deepcopy(cached)
+    bad_meta["cache"]["challenge_action"] = '{"b":3}'
+    assert (
+        ddz_fit.pilot2_cached_rollout_problem(
+            bad_meta,
+            expected_cache=cache,
+            expected_plans=plans,
+            continuations=continuations,
+        )
+        == "cache_metadata_mismatch"
+    )
+
+
+def test_pilot2_final_verdict_rejects_non_boolean_data_and_quota_flags():
+    """复验加固：data_valid / quota_complete 只认严格 bool；字符串 "false" 不得放行。"""
+    _first, second, control = _pilot2_counterexample_rows()
+    gate = ddz_fit.pilot2_integer_gate(second, control)
+    for value in ("false", "true", 0, 1, None):
+        verdict = ddz_fit.pilot2_final_verdict(
+            gate, data_valid=value, quota_complete=True
+        )
+        assert verdict["pass"] is False, value
+        assert verdict["data_valid"] is False
+        assert "data_invalid" in verdict["reasons"]
+        assert "data_valid_invalid" in verdict["reasons"]
+        verdict = ddz_fit.pilot2_final_verdict(
+            gate, data_valid=True, quota_complete=value
+        )
+        assert verdict["pass"] is False, value
+        assert verdict["quota_complete"] is False
+        assert "quota_incomplete" in verdict["reasons"]
+        assert "quota_complete_invalid" in verdict["reasons"]
+
+
+def test_pilot2_cache_point_index_rejects_duplicates_and_keeps_cross_stage_reuse_legal():
+    """复验 P1：重复 (seed, seq) 在构造字典前拒绝；同内容重复也拒绝；跨阶段一致复用合法。"""
+    cached, cache, plans, continuations = _pilot2_rollout_cache_fixture()
+    # 同内容重复：两条完全一样也算重复，不静默覆盖。
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_cache_point_index([cached, copy.deepcopy(cached)])
+    # 规范化 key：seed 整数与十进制字符串同值。
+    same_key_text = copy.deepcopy(cached)
+    same_key_text["seed"] = "12345"
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_cache_point_index([cached, same_key_text])
+    # 冲突重复：同 key 但 won 不同。
+    conflict = copy.deepcopy(cached)
+    conflict["results"][0]["won"], conflict["results"][1]["won"] = (
+        conflict["results"][1]["won"],
+        conflict["results"][0]["won"],
+    )
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_cache_point_index([cached, conflict])
+    # 输入倒序不影响唯一索引。
+    other = copy.deepcopy(cached)
+    other["seq"] = 8
+    forward = ddz_fit.pilot2_cache_point_index([cached, other])
+    backward = ddz_fit.pilot2_cache_point_index([other, cached])
+    assert set(forward) == set(backward) == {(12345, 7), (12345, 8)}
+    assert forward == backward
+    # 合法跨阶段复用：定价 9 点与筛选 9 点必须逐槽同动作、同胜负、同 errors/retries。
+    assert ddz_fit.pilot2_cached_outcomes_problem(cached, copy.deepcopy(cached)) is None
+    mismatch = copy.deepcopy(cached)
+    mismatch["results"][0]["won"] = [False]
+    assert ddz_fit.pilot2_cached_outcomes_problem(cached, mismatch) == (
+        "cross_stage_outcome_mismatch_actual"
+    )
+    with_errors = copy.deepcopy(cached)
+    with_errors["errors"] = [
+        {"slot": "actual", "index": 0, "r": 300, "error": "x"}
+    ]
+    assert ddz_fit.pilot2_cached_outcomes_problem(cached, with_errors) == (
+        "cross_stage_errors_mismatch"
+    )
+    assert ddz_fit.pilot2_cached_result_problem(
+        cached, expected_plans=plans, continuations=continuations
+    ) is None
+
+
+def test_pilot2_cached_result_requires_strict_error_and_retry_fields():
+    """复验加固：errors / retries 必须带严格整数 index 与 r；缺键 / 浮点 / 字符串都拒绝。"""
+    cached, _cache, plans, continuations = _pilot2_rollout_cache_fixture()
+    for field in ("errors", "retries"):
+        good = copy.deepcopy(cached)
+        good[field] = [{"slot": "actual", "index": 0, "r": 300, "error": "x"}]
+        assert (
+            ddz_fit.pilot2_cached_result_problem(
+                good, expected_plans=plans, continuations=continuations
+            )
+            is None
+        )
+        missing_index = copy.deepcopy(cached)
+        missing_index[field] = [{"slot": "actual", "r": 300, "error": "x"}]
+        assert (
+            ddz_fit.pilot2_cached_result_problem(
+                missing_index, expected_plans=plans, continuations=continuations
+            )
+            == f"{field}_index_missing_actual"
+        )
+        missing_r = copy.deepcopy(cached)
+        missing_r[field] = [{"slot": "actual", "index": 0, "error": "x"}]
+        assert (
+            ddz_fit.pilot2_cached_result_problem(
+                missing_r, expected_plans=plans, continuations=continuations
+            )
+            == f"{field}_r_missing_actual"
+        )
+        float_index = copy.deepcopy(cached)
+        float_index[field] = [{"slot": "actual", "index": 0.0, "r": 300}]
+        assert (
+            ddz_fit.pilot2_cached_result_problem(
+                float_index, expected_plans=plans, continuations=continuations
+            )
+            == f"{field}_index_type_actual"
+        )
+        float_r = copy.deepcopy(cached)
+        float_r[field] = [{"slot": "actual", "index": 0, "r": 300.0}]
+        assert (
+            ddz_fit.pilot2_cached_result_problem(
+                float_r, expected_plans=plans, continuations=continuations
+            )
+            == f"{field}_r_type_actual"
+        )
+        string_r = copy.deepcopy(cached)
+        string_r[field] = [{"slot": "actual", "index": 0, "r": "300"}]
+        assert (
+            ddz_fit.pilot2_cached_result_problem(
+                string_r, expected_plans=plans, continuations=continuations
+            )
+            == f"{field}_r_type_actual"
+        )
+        missing_slot = copy.deepcopy(cached)
+        missing_slot[field] = [{"index": 0, "r": 300}]
+        assert (
+            ddz_fit.pilot2_cached_result_problem(
+                missing_slot, expected_plans=plans, continuations=continuations
+            )
+            == f"{field}_slot_missing"
+        )
+    float_entry_index = copy.deepcopy(cached)
+    float_entry_index["results"][0]["index"] = 0.0
+    assert (
+        ddz_fit.pilot2_cached_result_problem(
+            float_entry_index, expected_plans=plans, continuations=continuations
+        )
+        == "index_type_actual"
+    )

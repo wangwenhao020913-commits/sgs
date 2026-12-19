@@ -81,6 +81,11 @@ __all__ = [
     "PHASES",
     "PILOT2_CACHE_KEYS",
     "PILOT2_CONTROL_PER_ROLE",
+    "PILOT2_GATE_BOOTSTRAP_LOWER_QUANTILE",
+    "PILOT2_GATE_BOOTSTRAP_UPPER_QUANTILE",
+    "PILOT2_GATE_CHECK_NAMES",
+    "PILOT2_GATE_MIN_POSITIVE_DEALS",
+    "PILOT2_GATE_SINGLE_DEAL_DENOMINATOR",
     "PILOT2_HASH_DOMAINS",
     "PILOT2_KNOWN_TOP_DECLARATIONS",
     "PILOT2_MODE_CHOICE_SKILLS",
@@ -90,10 +95,16 @@ __all__ = [
     "PILOT2_PROTOCOL",
     "PILOT2_PROOF_TIERS",
     "PILOT2_PROOF_TOL",
+    "PILOT2_REVIEW_CONTROL_TOTAL",
+    "PILOT2_REVIEW_GLOBAL_HIGH",
+    "PILOT2_REVIEW_HIGH_PER_ROLE",
+    "PILOT2_REVIEW_HIGH_TOTAL",
+    "PILOT2_REVIEW_POINT_TOTAL",
     "PILOT2_REVIEW_R",
     "PILOT2_SCREENING_R",
     "PILOT2_SUBCATEGORY_ORDER",
     "PILOT2_SUBCATEGORY_QUOTAS",
+    "PILOT2_TOP_DECLARATION_KINDS",
     "PILOT2_TOP_DEPENDENCY_REASONS",
     "PILOT2_TOP_FACT_KEYS",
     "PILOT2_VISIBLE_SELECT_KINDS",
@@ -127,16 +138,32 @@ __all__ = [
     "pilot2_action_signature",
     "pilot2_assign_controls",
     "pilot2_cache_matches",
+    "pilot2_cached_outcomes_problem",
+    "pilot2_cached_result_problem",
+    "pilot2_cached_rollout_problem",
+    "pilot2_cache_point_index",
     "pilot2_class_representatives",
+    "pilot2_final_verdict",
     "pilot2_first_choice_proof",
     "pilot2_hash",
+    "pilot2_integer_gate",
+    "pilot2_integer_layer",
     "pilot2_manifest_digest",
     "pilot2_manifest_top_dependency_hits",
     "pilot2_maximum_matching",
+    "pilot2_outer_cause_problem",
+    "pilot2_pair_counts",
+    "pilot2_pairs_complete",
     "pilot2_pick_query",
     "pilot2_pick_representative",
     "pilot2_pick_signature",
+    "pilot2_point_problem",
     "pilot2_query_subcategory",
+    "pilot2_quota_complete",
+    "pilot2_quota_summary",
+    "pilot2_review_plan",
+    "pilot2_review_plan_digest",
+    "pilot2_seed_int",
     "pilot2_slot_plan",
     "pilot2_top_dependency_reason",
     "pilot2_top_snapshot_problem",
@@ -316,6 +343,13 @@ PILOT2_KNOWN_TOP_DECLARATIONS: Mapping[str, frozenset[str]] = {
 与【舌剑】公开顶牌**不在这里**：它们由 ``continuation_keep_prefix`` 覆盖，不排除。
 """
 
+PILOT2_TOP_DECLARATION_KINDS: tuple[str, ...] = (
+    "deck_arrange",
+    "rejudge_deck_top",
+    "rejudge_original_deck_top",
+)
+"""顶牌依赖声明快照必须齐全的三类（S3 加固 / P2-2：缺任一格 ⇒ 数据无效、不启动续播）。"""
+
 PILOT2_CACHE_KEYS: tuple[str, ...] = (
     "protocol",
     "director_sha256",
@@ -366,6 +400,42 @@ MIN_POSITIVE_DEALS = 10
 
 MAX_SINGLE_DEAL_SHARE = 0.25
 """放大门：单一牌局贡献不超过正收益总和的比例。"""
+
+PILOT2_REVIEW_HIGH_PER_ROLE = 8
+"""新协议复核高潜力层：每身份先在潜力池（筛选正收益）里取前 8（spec §5.2）。"""
+
+PILOT2_REVIEW_GLOBAL_HIGH = 24
+"""新协议复核高潜力层：再从剩余正收益点全局取前 24（spec §5.2）。"""
+
+PILOT2_REVIEW_HIGH_TOTAL = PILOT2_REVIEW_HIGH_PER_ROLE * len(ROLES) + PILOT2_REVIEW_GLOBAL_HIGH
+"""新协议复核高潜力层总数 = 3 × 8 + 24 = 48（spec §5.2）。"""
+
+PILOT2_REVIEW_CONTROL_TOTAL = 24
+"""新协议复核随机对照总数（S2 对照预分 5 / 2 / 1 × 3 身份 = 24；全部保留、绝不借点）。"""
+
+PILOT2_REVIEW_POINT_TOTAL = PILOT2_REVIEW_HIGH_TOTAL + PILOT2_REVIEW_CONTROL_TOTAL
+"""新协议复核总点数 = 48 + 24 = 72（spec §5.3）。"""
+
+PILOT2_GATE_MIN_POSITIVE_DEALS = MIN_POSITIVE_DEALS
+"""整数判门第 3 条（沿用旧阈值 10）。"""
+
+PILOT2_GATE_CHECK_NAMES: tuple[str, ...] = (
+    "mean_positive",
+    "cluster_ci_low_positive",
+    "enough_positive_deals",
+    "leave_one_deal_out_positive",
+    "single_deal_share_within_cap",
+)
+"""新协议五门检查的冻结名字（S3 复验 P1：缺任一键 ⇒ ``five_gates = False``，绝不当成全真）。"""
+
+PILOT2_GATE_BOOTSTRAP_LOWER_QUANTILE: tuple[int, int] = (1, 40)
+"""整数判门 2.5% 分位 = ``(s[49] + 39 × s[50]) / 40``（精确有理数，不转 float）。"""
+
+PILOT2_GATE_BOOTSTRAP_UPPER_QUANTILE: tuple[int, int] = (39, 40)
+"""整数判门 / 对照 97.5% 分位 = ``(39 × s[1949] + s[1950]) / 40``。"""
+
+PILOT2_GATE_SINGLE_DEAL_DENOMINATOR = 4
+"""整数判门第 5 条：``4 × max(D⁺) ≤ ΣD⁺``（≤ 25%，精确整数）。"""
 
 FIT_LAMBDAS: tuple[float, ...] = (0.01, 0.1, 1.0, 10.0)
 """原型 λ 网格（留一副外选；并列取**更大**的 λ = 更保守）。"""
@@ -1394,12 +1464,194 @@ def pilot2_cache_matches(
     return True
 
 
+def pilot2_cached_result_problem(
+    cached: Mapping[str, Any],
+    *,
+    expected_plans: Sequence[Mapping[str, Any]],
+    continuations: Sequence[int],
+) -> str | None:
+    """S3 缓存**结果内容**与冻结动作 / 续播的绑定校验（P1 复验 / fail-closed）。
+
+    ``cached`` = 一条点级缓存（含 ``results`` 每个动作的 ``slot`` / ``index`` / ``action`` /
+    ``won``）。交换实动与挑战的**结果标记**（或动作 / 下标）后，即使元数据缓存行没变，
+    也必须拒绝复用：每个槽的 ``slot`` 必须唯一且恰覆盖期望计划，``action`` / ``index``
+    必须逐字等于冻结清单，``won`` 长度必须等于续播条数且只允许 ``bool`` / ``None``；
+    ``errors`` / ``retries`` 里的槽 / 下标 / r 也必须对得上（**键齐全 + 严格整数**，
+    不接受 ``int()`` 截断小数）。
+
+    返回问题代码（``None`` = 通过；任何异常都转成问题字符串）。不判断胜负，只核对绑定。
+    """
+    try:
+        results = cached.get("results")
+        if not isinstance(results, Sequence) or isinstance(results, (str, bytes)):
+            return "results_missing"
+        by_slot: dict[str, Mapping[str, Any]] = {}
+        for entry in results:
+            if not isinstance(entry, Mapping):
+                return "result_not_mapping"
+            slot = str(entry.get("slot", ""))
+            if slot in by_slot:
+                return f"duplicate_slot_{slot}"
+            by_slot[slot] = entry
+        expected = {str(plan["slot"]): plan for plan in expected_plans}
+        if set(by_slot) != set(expected):
+            return "slots_mismatch"
+        expected_r = [int(value) for value in continuations]
+        for slot, plan in expected.items():
+            entry = by_slot[slot]
+            if str(entry.get("action")) != str(plan["action"]):
+                return f"action_mismatch_{slot}"
+            plan_index = plan.get("index")
+            if type(plan_index) is not int:
+                return "plan_index_type"
+            entry_index = entry.get("index")
+            if type(entry_index) is not int:
+                return f"index_type_{slot}"
+            if entry_index != plan_index:
+                return f"index_mismatch_{slot}"
+            won = entry.get("won")
+            if not isinstance(won, Sequence) or isinstance(won, (str, bytes)):
+                return f"won_missing_{slot}"
+            if len(won) != len(expected_r):
+                return f"won_length_{slot}"
+            for value in won:
+                if value is not None and type(value) is not bool:
+                    return f"won_value_{slot}"
+        for field in ("errors", "retries"):
+            entries = cached.get(field)
+            if entries is None:
+                continue
+            if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)):
+                return f"bad_{field}"
+            for entry in entries:
+                if not isinstance(entry, Mapping):
+                    return f"bad_{field}_entry"
+                if "slot" not in entry:
+                    return f"{field}_slot_missing"
+                slot = str(entry["slot"])
+                if slot not in expected:
+                    return f"{field}_slot_{slot}"
+                plan = expected[slot]
+                for key in ("index", "r"):
+                    if key not in entry:
+                        return f"{field}_{key}_missing_{slot}"
+                    if type(entry[key]) is not int:
+                        return f"{field}_{key}_type_{slot}"
+                plan_index = plan.get("index")
+                if type(plan_index) is not int:
+                    return "plan_index_type"
+                if entry["index"] != plan_index:
+                    return f"{field}_index_{slot}"
+                if entry["r"] not in expected_r:
+                    return f"{field}_r_{slot}"
+        return None
+    except Exception as error:  # noqa: BLE001 - fail-closed 成问题字符串
+        return f"error:{type(error).__name__}:{error}"
+
+
+def pilot2_cached_rollout_problem(
+    cached: Mapping[str, Any],
+    *,
+    expected_cache: Mapping[str, Any],
+    expected_plans: Sequence[Mapping[str, Any]],
+    continuations: Sequence[int],
+) -> str | None:
+    """S3 一条缓存的**完整复用校验**：元数据缓存行 + 结果内容绑定（P1 复验）。"""
+    if not isinstance(cached, Mapping):
+        return "not_mapping"
+    if not pilot2_cache_matches(cached.get("cache") or {}, expected_cache):
+        return "cache_metadata_mismatch"
+    expected_seed = _seed_text(expected_cache.get("seed"))
+    if expected_seed is None or _seed_text(cached.get("seed")) != expected_seed:
+        return "seed_mismatch"
+    for key in ("seq", "seat"):
+        if key not in cached or key not in expected_cache:
+            return f"missing_{key}"
+        if (
+            type(cached[key]) is not int
+            or type(expected_cache[key]) is not int
+            or cached[key] != expected_cache[key]
+        ):
+            return f"{key}_mismatch"
+    return pilot2_cached_result_problem(
+        cached, expected_plans=expected_plans, continuations=continuations
+    )
+
+
+def pilot2_cache_point_index(
+    entries: Sequence[Mapping[str, Any]],
+) -> dict[tuple[int, int], Mapping[str, Any]]:
+    """按规范化 ``(seed, seq)`` 建缓存索引；**重复点一律 ValueError（不静默覆盖）**。
+
+    ``seed`` 用 :func:`pilot2_seed_int`（整数 / 十进制字符串同值），``seq`` 必须是非负整数。
+    同一输入文件里出现两条冲突或同内容重复的 ``(seed, seq)`` ⇒ 拒绝；不猜哪条是对的。
+    """
+    if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)):
+        raise ValueError(f"缓存结果列表类型错：{type(entries).__name__}")
+    index: dict[tuple[int, int], Mapping[str, Any]] = {}
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            raise ValueError("缓存条目不是对象")
+        if "seed" not in entry or "seq" not in entry:
+            raise ValueError("缓存条目缺 seed / seq")
+        seed = pilot2_seed_int(entry["seed"])
+        seq = entry["seq"]
+        if type(seq) is not int or seq < 0:
+            raise ValueError(f"缓存条目的 seq 必须是非负整数：{seq!r}")
+        key = (seed, seq)
+        if key in index:
+            raise ValueError(f"重复缓存点 (seed, seq)={key}：拒绝静默覆盖")
+        index[key] = entry
+    return index
+
+
+def pilot2_cached_outcomes_problem(
+    left: Mapping[str, Any], right: Mapping[str, Any]
+) -> str | None:
+    """同一 ``(seed, seq)`` 的跨阶段复用一致性：动作、胜负、errors / retries 必须一致。"""
+    try:
+        def outcomes(item: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+            results = item.get("results")
+            if not isinstance(results, Sequence) or isinstance(results, (str, bytes)):
+                raise ValueError("results_missing")
+            table: dict[str, dict[str, Any]] = {}
+            for entry in results:
+                if not isinstance(entry, Mapping):
+                    raise ValueError("result_not_mapping")
+                slot = str(entry.get("slot", ""))
+                if slot in table:
+                    raise ValueError(f"duplicate_slot_{slot}")
+                table[slot] = {
+                    "action": entry.get("action"),
+                    "index": entry.get("index"),
+                    "won": list(entry.get("won") or ()),
+                }
+            return table
+
+        left_rows, right_rows = outcomes(left), outcomes(right)
+        if set(left_rows) != set(right_rows):
+            return "cross_stage_slots_mismatch"
+        for slot in sorted(left_rows):
+            if left_rows[slot] != right_rows[slot]:
+                return f"cross_stage_outcome_mismatch_{slot}"
+        if left.get("errors") != right.get("errors"):
+            return "cross_stage_errors_mismatch"
+        if left.get("retries") != right.get("retries"):
+            return "cross_stage_retries_mismatch"
+        return None
+    except Exception as error:  # noqa: BLE001 - fail-closed 成问题字符串
+        return f"error:{type(error).__name__}:{error}"
+
+
 def pilot2_top_snapshot_problem(point: Mapping[str, Any]) -> str | None:
     """冻结点顶牌快照的完整性检查（P1-2 / spec §4.3.5 **fail-closed**）；``None`` = 完整。
 
     返回问题代码（`missing_top_dependency` / `missing_<字段>` / `bad_<字段>` /
-    `kind_mismatch`）。缺失或类型错误**不得默认成安全状态**：调用方一律读成
-    ``unclassified_top_dependency``（整批数据无效）。
+    `kind_mismatch` / `missing_declaration_<类别>`）。缺失或类型错误**不得默认成安全状态**：
+    调用方一律读成 ``unclassified_top_dependency``（整批数据无效）。
+
+    S3 加固（P2-2）：``declarations`` 必须同时含 :data:`PILOT2_TOP_DECLARATION_KINDS`
+    三类声明（删掉内部某一格 ⇒ 不能默认成"没有这类依赖"）。
     """
     facts = point.get("top_dependency")
     if not isinstance(facts, Mapping):
@@ -1422,6 +1674,9 @@ def pilot2_top_snapshot_problem(point: Mapping[str, Any]) -> str | None:
     declarations = facts.get("declarations")
     if not isinstance(declarations, Mapping):
         return "bad_declarations"
+    for name in PILOT2_TOP_DECLARATION_KINDS:
+        if name not in declarations:
+            return f"missing_declaration_{name}"
     for key, value in declarations.items():
         if not isinstance(key, str):
             return "bad_declaration_kind"
@@ -1429,6 +1684,25 @@ def pilot2_top_snapshot_problem(point: Mapping[str, Any]) -> str | None:
             return "bad_declaration_value"
         if any(not isinstance(item, str) for item in value):
             return "bad_declaration_value"
+    return None
+
+
+def pilot2_outer_cause_problem(point: Mapping[str, Any]) -> str | None:
+    """外层 ``point.cause`` 与快照 ``top_dependency.cause`` 的一致性（S3 加固 / P2-2）。
+
+    ``None`` = 一致；否则返回 ``missing_outer_cause`` / ``bad_outer_cause`` /
+    ``cause_mismatch``。缺失 / 类型错 / 不一致 ⇒ 调用方记 ``unclassified_top_dependency``
+    （整批数据无效）；不默认成"外层与快照一样"。
+    """
+    if "cause" not in point:
+        return "missing_outer_cause"
+    outer = point.get("cause")
+    facts = point.get("top_dependency")
+    inner = facts.get("cause") if isinstance(facts, Mapping) else None
+    if outer is not None and not isinstance(outer, str):
+        return "bad_outer_cause"
+    if outer != inner:
+        return "cause_mismatch"
     return None
 
 
@@ -1474,6 +1748,19 @@ def pilot2_manifest_top_dependency_hits(
                     "seq": point.get("seq"),
                     "seat": point.get("seat"),
                     "reason": reason,
+                }
+            )
+            continue
+        outer_problem = pilot2_outer_cause_problem(point)
+        if outer_problem is not None:
+            hits.append(
+                {
+                    "slot_no": point.get("slot_no"),
+                    "seed": point.get("seed"),
+                    "seq": point.get("seq"),
+                    "seat": point.get("seat"),
+                    "reason": "unclassified_top_dependency",
+                    "problem": outer_problem,
                 }
             )
     hits.sort(
@@ -2021,6 +2308,763 @@ def gate_verdict(
             "bootstrap_resamples": resamples,
             "bootstrap_seed": seed,
         },
+    }
+
+
+# ---------------------------------------------------------------------------
+# pilot2 筛选 / 复核 / 整数判门（`ai-v18-pilot2` 票 03 / spec §5）
+# ---------------------------------------------------------------------------
+
+
+def pilot2_seed_int(value: Any) -> int:
+    """seed 规范整数（完整整数或十进制字符串同值；浮点 / 布尔 / 其它 ⇒ fail-closed）。"""
+    text = _seed_text(value)
+    if text is None:
+        raise ValueError(f"seed 必须是整数或十进制字符串：{value!r}")
+    return int(text)
+
+
+def _pilot2_nonneg_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} 必须是非负整数：{value!r}")
+    return int(value)
+
+
+def pilot2_pair_counts(rows: Sequence[Sequence[object]]) -> dict[str, Any]:
+    """一对动作的**共同有效续播**计数（spec §5.3 / §5.4）：``W`` 挑战独赢、``L`` 实动独赢。
+
+    ``rows = [actual_won, challenge_won]``，逐条 ``True`` / ``False`` / ``None``（``None`` =
+    该条失败）。只在**双方都有结果**的下标上数 ``W`` / ``L`` / ``same``；``missing`` 是名义
+    条数减共同有效条数（缺测不当平局）。整数 ``D = W − L``。
+    """
+    if len(rows) != 2:
+        raise ValueError("pilot2_pair_counts 需要恰好两条动作的续播结果")
+    actual, challenge = rows[0], rows[1]
+    if len(actual) != len(challenge):
+        raise ValueError("两条续播数组长度不一致（共同续播必须一一对应）")
+    positions = [
+        index
+        for index in range(len(actual))
+        if actual[index] is not None and challenge[index] is not None
+    ]
+    wins = losses = same = 0
+    for index in positions:
+        left, right = bool(actual[index]), bool(challenge[index])
+        if right and not left:
+            wins += 1
+        elif left and not right:
+            losses += 1
+        else:
+            same += 1
+    return {
+        "R": len(actual),
+        "common": len(positions),
+        "positions": positions,
+        "W": wins,
+        "L": losses,
+        "D": wins - losses,
+        "same": same,
+        "missing": len(actual) - len(positions),
+    }
+
+
+def pilot2_pairs_complete(
+    rows: Sequence[Sequence[object]], *, expected: int
+) -> bool:
+    """共同有效续播是否**完整配对**（``common == expected`` 且零缺测；spec §5.3 的 8 / 24）。"""
+    counts = pilot2_pair_counts(rows)
+    return counts["common"] == int(expected) and counts["missing"] == 0
+
+
+def _pilot2_digest(obj: Any) -> str:
+    text = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def pilot2_point_problem(point: Mapping[str, Any]) -> str | None:
+    """S3 冻结清单单点审计（纯函数；fail-closed）：``None`` = 通过，否则返回问题代码。
+
+    覆盖：字段齐全 / 身份与大类闭集 / 候选下标与摘要 / 实动与挑战同域配对 / 挑战的
+    **全表首选证明复算**（第三候选压住挑战 ⇒ 非 witness ⇒ 问题）/ witness 选中集 /
+    顶牌快照与内外 ``cause``。任何异常都转成问题字符串，不静默跳过。
+    """
+    try:
+        if not isinstance(point, Mapping):
+            return "not_mapping"
+        for key in (
+            "slot_no",
+            "seed",
+            "seq",
+            "seat",
+            "role",
+            "category",
+            "subcategory",
+            "kind",
+            "phase",
+            "pool",
+            "actual",
+            "challenge",
+            "candidates",
+            "candidates_sha256",
+            "proof",
+            "identity",
+            "top_dependency",
+            "cause",
+            "required",
+            "witness_selection",
+        ):
+            if key not in point:
+                return f"missing_{key}"
+        if str(point["role"]) not in ROLES:
+            return "bad_role"
+        category = str(point["category"])
+        if category not in QUERY_TYPES:
+            return "bad_category"
+        if str(point["pool"]) not in ("potential", "control"):
+            return "bad_pool"
+        kind = str(point["kind"])
+        if query_type(kind) != category:
+            return "category_kind"
+        if str(point["phase"]) not in PHASES:
+            return "bad_phase"
+        subcategory = str(point["subcategory"])
+        if subcategory not in PILOT2_SUBCATEGORY_ORDER[category]:
+            return "bad_subcategory"
+        if category == "play" and subcategory != str(point["phase"]):
+            return "play_subcategory"
+        if category == "respond_rescue":
+            expected = pilot2_query_subcategory(
+                kind, cause=point.get("cause"), required=point.get("required")
+            )
+            if expected != subcategory:
+                return "respond_subcategory"
+        if str(point["identity"]) not in weights.CORRECTION_IDENTITIES:
+            return "bad_identity"
+        if point.get("required") is not None and not isinstance(
+            point.get("required"), str
+        ):
+            return "required_type"
+        if not (0 <= int(point["seat"]) < 3):
+            return "seat_range"
+        candidates = point["candidates"]
+        if not isinstance(candidates, Sequence) or isinstance(candidates, (str, bytes)):
+            return "candidates_type"
+        if not candidates:
+            return "candidates_empty"
+        for index, row in enumerate(candidates):
+            if not isinstance(row, Mapping):
+                return f"candidate_{index}_not_mapping"
+            if int(row.get("index", -1)) != index:
+                return f"candidate_{index}_index"
+            for key in ("action", "class", "signature", "v16_score", "features"):
+                if key not in row:
+                    return f"candidate_{index}_missing_{key}"
+        if _pilot2_digest([row["action"] for row in candidates]) != str(
+            point["candidates_sha256"]
+        ):
+            return "candidates_digest"
+        actual = point["actual"]
+        challenge = point["challenge"]
+        if not isinstance(actual, Mapping) or not isinstance(challenge, Mapping):
+            return "actions_not_mapping"
+        actual_index = int(actual["index"])
+        challenge_index = int(challenge["index"])
+        if not 0 <= actual_index < len(candidates):
+            return "actual_index"
+        if not 0 <= challenge_index < len(candidates):
+            return "challenge_index"
+        if actual_index == challenge_index:
+            return "actual_challenge_same_index"
+        if candidates[actual_index]["action"] != actual["action"]:
+            return "actual_action"
+        if candidates[challenge_index]["action"] != challenge["action"]:
+            return "challenge_action"
+        if actual["action"] == challenge["action"]:
+            return "actual_challenge_same_action"
+        if challenge.get("class") != candidates[challenge_index]["class"]:
+            return "challenge_class"
+        if challenge.get("signature") != candidates[challenge_index]["signature"]:
+            return "challenge_signature"
+        proof = point["proof"]
+        if int(proof.get("chosen_index", -1)) != actual_index:
+            return "proof_chosen_index"
+        if proof.get("classification") != "witness":
+            return "proof_not_witness"
+        recomputed = pilot2_first_choice_proof(
+            candidates, actual_index, identity=str(point["identity"])
+        )
+        if recomputed["classification"] != proof.get("classification"):
+            return "proof_classification_mismatch"
+        match = next(
+            (
+                record
+                for record in recomputed["alternatives"]
+                if int(record["alternative_index"]) == challenge_index
+            ),
+            None,
+        )
+        if match is None or match["classification"] != "witness":
+            return "challenge_not_witness"
+        if match["alternative_class"] != challenge.get("class"):
+            return "challenge_class_mismatch"
+        if match["signature"] != challenge.get("signature"):
+            return "challenge_signature_mismatch"
+        if match["passing_tier"] != challenge.get("passing_tier"):
+            return "challenge_tier_mismatch"
+        if abs(float(match["margin"]) - float(challenge["margin"])) > PILOT2_PROOF_TOL:
+            return "challenge_margin_mismatch"
+        strongest = challenge.get("strongest_competitor")
+        if not isinstance(strongest, Mapping) or match["strongest_competitor"] is None:
+            return "missing_strongest"
+        for key in ("class", "index"):
+            if strongest.get(key) != match["strongest_competitor"][key]:
+                return f"strongest_{key}"
+        for key in ("score", "own_score"):
+            if (
+                abs(
+                    float(strongest[key])
+                    - float(match["strongest_competitor"][key])
+                )
+                > PILOT2_PROOF_TOL
+            ):
+                return f"strongest_{key}"
+        selection = point["witness_selection"]
+        if not isinstance(selection, Mapping):
+            return "bad_witness_selection"
+        if str(challenge["signature"]) not in list(
+            selection.get("signatures") or ()
+        ):
+            return "challenge_signature_not_selected"
+        if str(challenge["class"]) not in list(selection.get("classes") or ()):
+            return "challenge_class_not_selected"
+        problem = pilot2_top_snapshot_problem(point)
+        if problem is not None:
+            return problem
+        outer = pilot2_outer_cause_problem(point)
+        if outer is not None:
+            return outer
+        return None
+    except Exception as error:  # noqa: BLE001 - fail-closed 成问题字符串
+        return f"error:{type(error).__name__}:{error}"
+
+
+def pilot2_quota_summary(points: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """S2 384 点配额摘要（纯函数；S3 读冻结清单时复核，不读缓存 ``quota_complete``）。"""
+    deals = [pilot2_seed_int(point["seed"]) for point in points]
+    counts: dict[int, int] = {}
+    for seed in deals:
+        counts[seed] = counts.get(seed, 0) + 1
+    return {
+        "points": len(points),
+        "unique_deals": len(counts),
+        "per_deal_max": max(counts.values(), default=0),
+        "role_counts": {
+            role: sum(1 for point in points if str(point["role"]) == role)
+            for role in ROLES
+        },
+        "category_counts": {
+            category: sum(1 for point in points if str(point["category"]) == category)
+            for category in QUERY_TYPES
+        },
+        "subcategory_counts": {
+            f"{category}|{subcategory}": sum(
+                1
+                for point in points
+                if str(point["category"]) == category
+                and str(point["subcategory"]) == subcategory
+            )
+            for category in QUERY_TYPES
+            for subcategory in PILOT2_SUBCATEGORY_ORDER[category]
+        },
+        "control_counts": {
+            f"{role}|{category}": sum(
+                1
+                for point in points
+                if str(point["role"]) == role
+                and str(point["category"]) == category
+                and str(point["pool"]) == "control"
+            )
+            for role in ROLES
+            for category in QUERY_TYPES
+        },
+        "pool_counts": {
+            pool: sum(1 for point in points if str(point["pool"]) == pool)
+            for pool in ("potential", "control")
+        },
+    }
+
+
+def pilot2_quota_complete(summary: Mapping[str, Any]) -> bool:
+    """预注册 384 点配额是否完整（240 / 96 / 48、每身份 128、对照 24、每副 ≤ 1）。"""
+    expected_controls = {
+        f"{role}|{category}": PILOT2_CONTROL_PER_ROLE[category]
+        for role in ROLES
+        for category in QUERY_TYPES
+    }
+    expected_subcategories = {
+        f"{category}|{subcategory}": quota * len(ROLES)
+        for category in QUERY_TYPES
+        for subcategory, quota in PILOT2_SUBCATEGORY_QUOTAS[category].items()
+    }
+    expected_roles = {role: PILOT2_PER_ROLE for role in ROLES}
+    expected_categories = {
+        category: sum(PILOT2_SUBCATEGORY_QUOTAS[category].values()) * len(ROLES)
+        for category in QUERY_TYPES
+    }
+    return (
+        summary.get("points") == PILOT2_POINT_TOTAL
+        and summary.get("unique_deals") == PILOT2_POINT_TOTAL
+        and summary.get("per_deal_max") == 1
+        and summary.get("role_counts") == expected_roles
+        and summary.get("category_counts") == expected_categories
+        and summary.get("subcategory_counts") == expected_subcategories
+        and summary.get("control_counts") == expected_controls
+        and summary.get("pool_counts") == {"potential": 360, "control": 24}
+    )
+
+
+def _pilot2_plan_row(point: Mapping[str, Any]) -> dict[str, Any]:
+    """复核计划候选点（只读冻结清单 / 筛选读数；缺字段 / 类型错 ⇒ fail-closed）。"""
+    role = str(point.get("role", ""))
+    if role not in ROLES:
+        raise ValueError(f"复核计划的身份层不在闭集里：{role!r}")
+    slot_no = _pilot2_nonneg_int(point.get("slot_no"), "slot_no")
+    seed = pilot2_seed_int(point.get("seed"))
+    seq = _pilot2_nonneg_int(point.get("seq"), "seq")
+    w = _pilot2_nonneg_int(point.get("W_s"), "W_s")
+    l = _pilot2_nonneg_int(point.get("L_s"), "L_s")
+    if w + l > SCREENING_CONTINUATIONS:
+        raise ValueError(f"筛选 W_s + L_s = {w + l} 超过 {SCREENING_CONTINUATIONS} 条续播")
+    row = dict(point)
+    row.update(
+        {
+            "slot_no": slot_no,
+            "seed": seed,
+            "seq": seq,
+            "role": role,
+            "W_s": w,
+            "L_s": l,
+            "D_s": w - l,
+        }
+    )
+    return row
+
+
+def _pilot2_plan_key(row: Mapping[str, Any]) -> tuple[int, int, int, int]:
+    """高潜力排序键（spec §5.2）：``D_s`` 降序 → ``gain_tie`` 哈希升序 → ``(seed, seq)`` 碰撞。"""
+    seed = int(row["seed"])
+    seq = int(row["seq"])
+    role = str(row["role"])
+    return (
+        -int(row["W_s"]) + int(row["L_s"]),
+        pilot2_hash("gain_tie", role, seed, seq),
+        seed,
+        seq,
+    )
+
+
+def pilot2_review_plan(
+    points: Sequence[Mapping[str, Any]],
+    *,
+    high_total: int = PILOT2_REVIEW_HIGH_TOTAL,
+    control_total: int = PILOT2_REVIEW_CONTROL_TOTAL,
+    per_role: int = PILOT2_REVIEW_HIGH_PER_ROLE,
+    global_high: int = PILOT2_REVIEW_GLOBAL_HIGH,
+) -> dict[str, Any]:
+    """**复核点选择**（spec §5.2；看结果不改）：360 潜力点 → 48 高潜力 + 24 对照。
+
+    - 潜力点先按 ``(W_s − L_s) / 8 > 0``（即整数 ``D_s = W_s − L_s > 0``）过滤；
+    - 每个身份层取排序（``D_s`` 降序 → ``gain_tie(role, seed, seq)`` 哈希升序 → ``(seed, seq)``
+      升序）前 ``per_role`` = 8；再从剩余正收益点按同一排序全局取前 ``global_high`` = 24；
+    - 对照点全部保留（``control_total`` = 24），**绝不借点**；
+    - 任一身份不足 8、总数不足 48、对照不足 24 ⇒ ``quota_complete = False``（样本不足停止）。
+
+    返回 ``{"high_potential", "control", "shortfall", "quota_complete", "counts", "rules"}``；
+    名单按 ``slot_no`` 升序（摘要见 :func:`pilot2_review_plan_digest`）。
+    """
+    controls: list[dict[str, Any]] = []
+    potentials: list[dict[str, Any]] = []
+    for point in points:
+        pool = str(point.get("pool", ""))
+        row = _pilot2_plan_row(point)
+        if pool == "control":
+            row["pool"] = "control"
+            controls.append(row)
+        elif pool == "potential":
+            row["pool"] = "potential"
+            potentials.append(row)
+        else:
+            raise ValueError(f"池标记不在闭集里：{pool!r}")
+    role_shortfall: dict[str, int] = {}
+    if len(controls) > control_total:
+        raise ValueError(f"对照点 {len(controls)} 多于预注册 {control_total}（绝不借点）")
+    selected: list[dict[str, Any]] = []
+    selected_slots: set[int] = set()
+    for role in ROLES:
+        positives = [
+            row
+            for row in potentials
+            if row["role"] == role and int(row["W_s"]) - int(row["L_s"]) > 0
+        ]
+        ranked = sorted(positives, key=_pilot2_plan_key)
+        taken = ranked[:per_role]
+        role_shortfall[role] = per_role - len(taken)
+        for row in taken:
+            selected.append(row)
+            selected_slots.add(int(row["slot_no"]))
+    remaining = [
+        row
+        for row in potentials
+        if int(row["W_s"]) - int(row["L_s"]) > 0 and int(row["slot_no"]) not in selected_slots
+    ]
+    remaining.sort(key=_pilot2_plan_key)
+    global_taken = remaining[:global_high]
+    high = selected + global_taken
+    high.sort(key=lambda row: int(row["slot_no"]))
+    controls.sort(key=lambda row: int(row["slot_no"]))
+    total_shortfall = max(0, int(high_total) - len(high))
+    global_shortfall = max(0, int(global_high) - len(global_taken))
+    control_shortfall = max(0, int(control_total) - len(controls))
+    quota_complete = (
+        all(value == 0 for value in role_shortfall.values())
+        and global_shortfall == 0
+        and total_shortfall == 0
+        and control_shortfall == 0
+        and len(high) == int(high_total)
+        and len(controls) == int(control_total)
+    )
+    for row in high:
+        row["layer"] = "high_potential"
+    for row in controls:
+        row["layer"] = "control"
+    return {
+        "high_potential": high,
+        "control": controls,
+        "shortfall": {
+            "per_role": role_shortfall,
+            "global": global_shortfall,
+            "total": total_shortfall,
+            "control": control_shortfall,
+        },
+        "quota_complete": bool(quota_complete),
+        "counts": {
+            "potential_points": len(potentials),
+            "positive_potential_points": sum(
+                1
+                for row in potentials
+                if int(row["W_s"]) - int(row["L_s"]) > 0
+            ),
+            "high_potential": len(high),
+            "control": len(controls),
+        },
+        "rules": {
+            "filter": "(W_s - L_s) / 8 > 0（整数 D_s > 0）",
+            "order": "D_s 降序 → hash(gain_tie; role, seed, seq) 升序 → (seed, seq) 升序",
+            "per_role": int(per_role),
+            "global": int(global_high),
+            "high_total": int(high_total),
+            "control_total": int(control_total),
+            "controls": "24 对照全部保留、绝不借点",
+        },
+    }
+
+
+def pilot2_review_plan_digest(plan: Mapping[str, Any]) -> str:
+    """复核计划摘要：高潜力 / 对照名单（按 ``slot_no`` 升序）canonical JSON 的 sha256。"""
+
+    def ordered(key: str) -> list[dict[str, Any]]:
+        rows = [dict(row) for row in (plan.get(key) or ())]
+        return sorted(
+            rows,
+            key=lambda row: (
+                int(row.get("slot_no", -1)),
+                pilot2_seed_int(row.get("seed")),
+                int(row.get("seq", -1)),
+            ),
+        )
+
+    text = json.dumps(
+        {"high_potential": ordered("high_potential"), "control": ordered("control")},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _pilot2_quantile_numerator(
+    sorted_values: Sequence[int], q_num: int, q_den: int
+) -> tuple[int, int]:
+    """线性插值分位的**精确有理数分子 / 分母**（不转 float；qn/qd ∈ (0, 1)）。"""
+    if not sorted_values:
+        raise ValueError("分位数需要非空样本")
+    if q_den <= 0 or not (0 < q_num < q_den):
+        raise ValueError(f"分位必须是 (0, 1) 内的精确有理数：{q_num}/{q_den}")
+    count = len(sorted_values)
+    position = q_num * (count - 1)
+    low = position // q_den
+    remainder = position % q_den
+    if remainder == 0:
+        return int(sorted_values[low]), 1
+    return (
+        int(sorted_values[low]) * (q_den - remainder)
+        + int(sorted_values[low + 1]) * remainder,
+        q_den,
+    )
+
+
+def pilot2_integer_layer(
+    points: Sequence[Mapping[str, Any]],
+    *,
+    resamples: int = CLUSTER_BOOTSTRAP_RESAMPLES,
+    seed: int = CLUSTER_BOOTSTRAP_SEED,
+) -> dict[str, Any]:
+    """**整数判门单层读数**（spec §5.4）：按整副 ``seed`` 的整数净胜 ``D = W − L``。
+
+    - 每个点 ``{"seed", "W", "L"}``；每副 ≤ 1 点（重复 / 不可解析 seed ⇒ fail-closed）；
+    - 每副 ``seed`` 转成**整数**按数值升序；**独立初始化** ``random.Random(seed)``，每次
+      ``rng.randrange(N)`` 抽 **N** 副（N = 该层独立副数）、有放回、每副 24 条一起进；
+      2000 次记整数净胜总和 ``T_b`` 并排序；
+    - 分位按精确有理数：2.5% = ``(s[49] + 39 × s[50]) / 40``，97.5% =
+      ``(39 × s[1949] + s[1950]) / 40``；
+    - 旧 :func:`gate_verdict` 的浮点比较**不用于**本函数（旧函数原样保留）。
+    """
+    rows = list(points)
+    by_deal: dict[int, int] = {}
+    total_w = total_l = 0
+    positive_points = negative_points = zero_points = tie_points = same_points = 0
+    for point in rows:
+        deal = pilot2_seed_int(point.get("seed"))
+        if deal in by_deal:
+            raise ValueError(f"重复 seed {deal}（每副 ≤ 1 点；重复 fail-closed）")
+        w = _pilot2_nonneg_int(point.get("W"), "W")
+        l = _pilot2_nonneg_int(point.get("L"), "L")
+        if w + l > REVIEW_CONTINUATIONS:
+            raise ValueError(f"W + L = {w + l} 超过 {REVIEW_CONTINUATIONS} 条复核续播")
+        difference = w - l
+        by_deal[deal] = difference
+        total_w += w
+        total_l += l
+        if difference > 0:
+            positive_points += 1
+        elif difference < 0:
+            negative_points += 1
+        else:
+            zero_points += 1
+            if w > 0:
+                tie_points += 1
+            else:
+                same_points += 1
+    if isinstance(resamples, bool) or not isinstance(resamples, int) or resamples <= 0:
+        raise ValueError(f"resamples 必须是正整数：{resamples!r}")
+    deals = len(by_deal)
+    if deals == 0:
+        return {
+            "points": len(rows),
+            "deals": 0,
+            "total_W": 0,
+            "total_L": 0,
+            "sum_D": 0,
+            "positive_points": 0,
+            "negative_points": 0,
+            "zero_points": 0,
+            "tie_points": 0,
+            "same_win_same_loss_points": 0,
+            "positive_deals": 0,
+            "negative_deals": 0,
+            "zero_deals": 0,
+            "positive_total": 0,
+            "largest_deal_positive": 0,
+            "single_deal_share": {
+                "numerator": 0,
+                "denominator": 0,
+                "within_cap": False,
+            },
+            "leave_one_deal_out_min": None,
+            "leave_one_deal_out_positive": False,
+            "ci_low": {"numerator": 0, "denominator": 1, "positive": False},
+            "ci_high": {"numerator": 0, "denominator": 1, "negative": False},
+            "bootstrap": {
+                "resamples": int(resamples),
+                "seed": int(seed),
+                "draws_per_resample": 0,
+                "draw": "random.Random(seed); rng.randrange(N) × N 副（有放回；每副整副进）",
+            },
+            "display": {"mean": None, "ci95": None, "R_per_point": REVIEW_CONTINUATIONS},
+        }
+    keys = sorted(by_deal)
+    rng = random.Random(int(seed))
+    totals: list[int] = []
+    for _ in range(int(resamples)):
+        total = 0
+        for _draw in range(deals):
+            total += by_deal[keys[rng.randrange(deals)]]
+        totals.append(total)
+    totals.sort()
+    low_num, low_den = _pilot2_quantile_numerator(
+        totals, *PILOT2_GATE_BOOTSTRAP_LOWER_QUANTILE
+    )
+    high_num, high_den = _pilot2_quantile_numerator(
+        totals, *PILOT2_GATE_BOOTSTRAP_UPPER_QUANTILE
+    )
+    sum_d = sum(by_deal.values())
+    positive_total = sum(value for value in by_deal.values() if value > 0)
+    largest = max((value for value in by_deal.values() if value > 0), default=0)
+    leave_one = [sum_d - value for value in by_deal.values()]
+    denominator = deals * REVIEW_CONTINUATIONS
+    return {
+        "points": len(rows),
+        "deals": deals,
+        "total_W": total_w,
+        "total_L": total_l,
+        "sum_D": sum_d,
+        "positive_points": positive_points,
+        "negative_points": negative_points,
+        "zero_points": zero_points,
+        "tie_points": tie_points,
+        "same_win_same_loss_points": same_points,
+        "positive_deals": sum(1 for value in by_deal.values() if value > 0),
+        "negative_deals": sum(1 for value in by_deal.values() if value < 0),
+        "zero_deals": sum(1 for value in by_deal.values() if value == 0),
+        "positive_total": positive_total,
+        "largest_deal_positive": largest,
+        "single_deal_share": {
+            "numerator": largest,
+            "denominator": positive_total,
+            "within_cap": PILOT2_GATE_SINGLE_DEAL_DENOMINATOR * largest <= positive_total,
+        },
+        "leave_one_deal_out_min": min(leave_one),
+        "leave_one_deal_out_positive": all(value > 0 for value in leave_one),
+        "ci_low": {"numerator": low_num, "denominator": low_den, "positive": low_num > 0},
+        "ci_high": {"numerator": high_num, "denominator": high_den, "negative": high_num < 0},
+        "bootstrap": {
+            "resamples": int(resamples),
+            "seed": int(seed),
+            "draws_per_resample": deals,
+            "draw": "random.Random(seed) 独立初始化；每次 rng.randrange(N) 抽 N 副（有放回；每副整副进）",
+            "sorted_seed_order": "每副 seed 转整数按数值升序",
+        },
+        "display": {
+            "mean": sum_d / denominator,
+            "ci95": [
+                low_num / (low_den * denominator),
+                high_num / (high_den * denominator),
+            ],
+            "R_per_point": REVIEW_CONTINUATIONS,
+        },
+    }
+
+
+def pilot2_integer_gate(
+    high_points: Sequence[Mapping[str, Any]],
+    control_points: Sequence[Mapping[str, Any]],
+    *,
+    resamples: int = CLUSTER_BOOTSTRAP_RESAMPLES,
+    seed: int = CLUSTER_BOOTSTRAP_SEED,
+) -> dict[str, Any]:
+    """**新协议整数判门**（spec §5.4）：五门只看 48 副高潜力层；对照 24 副单报。
+
+    五门 = ``ΣD > 0``；整数 bootstrap 2.5% 分位下界 > 0；≥10 副 ``D > 0``；留一副外
+    ``ΣD − D_i > 0`` 对所有 i；``4 × max(D⁺) ≤ ΣD⁺``。``control_neg`` =
+    对照 97.5% 分位上界 < 0。最终 ``pass`` 需 :func:`pilot2_final_verdict` 再合取
+    ``data_valid ∧ quota_complete``。
+    """
+    high = pilot2_integer_layer(high_points, resamples=resamples, seed=seed)
+    control = pilot2_integer_layer(control_points, resamples=resamples, seed=seed)
+    checks = {
+        "mean_positive": high["deals"] > 0 and high["sum_D"] > 0,
+        "cluster_ci_low_positive": high["deals"] > 0 and bool(high["ci_low"]["positive"]),
+        "enough_positive_deals": high["positive_deals"] >= PILOT2_GATE_MIN_POSITIVE_DEALS,
+        "leave_one_deal_out_positive": high["deals"] > 0
+        and bool(high["leave_one_deal_out_positive"]),
+        "single_deal_share_within_cap": high["deals"] > 0
+        and bool(high["single_deal_share"]["within_cap"]),
+    }
+    control_neg = control["deals"] > 0 and bool(control["ci_high"]["negative"])
+    return {
+        "high_potential": high,
+        "control": control,
+        "checks": checks,
+        "five_gates": all(checks.values()),
+        "control_neg": bool(control_neg),
+        "thresholds": {
+            "min_positive_deals": PILOT2_GATE_MIN_POSITIVE_DEALS,
+            "max_single_deal_share": MAX_SINGLE_DEAL_SHARE,
+            "single_deal_cap": "4 × max(D_i⁺) ≤ ΣD_i⁺（整数）",
+            "bootstrap_resamples": int(resamples),
+            "bootstrap_seed": int(seed),
+            "bootstrap_draws_per_resample": "N = 该层独立副数（高潜力 48 / 对照 24）",
+            "bootstrap_lower_quantile": list(PILOT2_GATE_BOOTSTRAP_LOWER_QUANTILE),
+            "bootstrap_upper_quantile": list(PILOT2_GATE_BOOTSTRAP_UPPER_QUANTILE),
+            "quantile_rule": "精确有理数：2.5% = (s[49] + 39 × s[50]) / 40；"
+            "97.5% = (39 × s[1949] + s[1950]) / 40；不转 float",
+        },
+        "note": "新协议整数 D = W − L；旧 gate_verdict 的浮点比较与 pass 字段不用于本协议",
+    }
+
+
+def pilot2_final_verdict(
+    gate: Mapping[str, Any],
+    *,
+    data_valid: bool,
+    quota_complete: bool,
+) -> dict[str, Any]:
+    """**最终判词**（spec §5.4 / §5.5）：``pass = data_valid ∧ quota_complete ∧ five_gates ∧ not control_neg``。
+
+    四部分必须同时成立；失败原因逐项写清（``data_invalid`` / ``quota_incomplete`` /
+    ``gate:<检查名>`` / ``control_neg``）。不看任何缓存 ``pass`` 字段。
+
+    S3 复验 P1（fail-closed）：五门**逐个名字**检查 ``is True``；删除唯一失败的检查
+    （或任何检查缺键 / 非 bool）都按不通过处理，绝不让 ``all(剩余值)`` 变成真。
+    """
+    raw_checks = gate.get("checks") if isinstance(gate, Mapping) else None
+    if not isinstance(raw_checks, Mapping):
+        raw_checks = {}
+    checks = {
+        name: raw_checks.get(name) is True for name in PILOT2_GATE_CHECK_NAMES
+    }
+    missing_checks = [
+        name for name in PILOT2_GATE_CHECK_NAMES if name not in raw_checks
+        or not isinstance(raw_checks.get(name), bool)
+    ]
+    five = all(checks.values())
+    control_raw = gate.get("control_neg") if isinstance(gate, Mapping) else None
+    control_valid = isinstance(control_raw, bool)
+    control_neg = control_raw is True
+    data_ok = data_valid is True
+    quota_ok = quota_complete is True
+    reasons: list[str] = []
+    if not data_ok:
+        reasons.append("data_invalid")
+        if not isinstance(data_valid, bool):
+            reasons.append("data_valid_invalid")
+    if not quota_ok:
+        reasons.append("quota_incomplete")
+        if not isinstance(quota_complete, bool):
+            reasons.append("quota_complete_invalid")
+    for name in PILOT2_GATE_CHECK_NAMES:
+        if not checks[name]:
+            reasons.append(f"gate:{name}")
+    if missing_checks:
+        reasons.append("gate_checks_incomplete")
+    if not control_valid:
+        reasons.append("control_neg_invalid")
+    if control_neg:
+        reasons.append("control_neg")
+    return {
+        "data_valid": data_ok,
+        "quota_complete": quota_ok,
+        "five_gates": five,
+        "checks": checks,
+        "missing_checks": missing_checks,
+        "control_neg": control_neg,
+        "control_neg_valid": control_valid,
+        "pass": data_ok
+        and quota_ok
+        and five
+        and control_valid
+        and not control_neg,
+        "reasons": reasons,
     }
 
 
