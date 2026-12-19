@@ -5,10 +5,12 @@
 （§1）与 `v-eval-vN` 版本行（§2：来源 Q 版本 / b / T / 权重 sha / 验证批 / 报告路径 / 读数 /
 用户审批 / tag）。种子带的全局口径仍是 `docs/agents/ai-versions.md` §3（本文件的批次也抄进
 那一张表）。**正式词仍是 `GLOSSARY.md` 的「局势打分」**；`V` 只是口头简称，本 effort 不新增
-glossary 词条（spec §2.1 / Q20）。
+V 的正式词；`ai-v18-v-teacher` 的离线研究术语（可能局面 / 短推演观测点 / 教师选择规则 C /
+隔离驱动 / 研究随机流）在 `GLOSSARY.md` 另立词条（spec §2.1 / Q20）。
 
-> 本文件由票 03 开。`v-eval-v1` 是 `q-eval-v1` 的 `s|` 局面项派生读数：**只读、不进决策、
-> 不训练、不改 Q**。侦察证据在 `.scratch/ai-value/summary.md` / `recon-1.md` / `recon-2.md`
+> 本文件由票 03 开。`v-eval-v1` 是 `q-eval-v1` 的 `s|` 局面项派生读数：**只读、不进产品决策、
+> 不训练、不改 Q**（唯一例外：`ai-v18-v-teacher` 的离线研究选择规则 C；见 §2 例外说明）。
+> 侦察证据在 `.scratch/ai-value/summary.md` / `recon-1.md` / `recon-2.md`
 > （dev-1 只作侦察；正式验证只认 `vval-1`）。
 
 ## 1 · V 验证批（种子登记，2026-12-17 票 02）
@@ -93,8 +95,16 @@ glossary 词条（spec §2.1 / Q20）。
   `Status: resolved`，提交 `57773209e46268a92adac90d5563a300d0a83872`（7 文件）；已打
   annotated tag `v-eval-v1`（指到 `57773209`；**只记读数版本、不复制权重**：权重仍引用
   `q-eval-v1`）。没有门 2（不进决策）。
+- **离线研究例外（`ai-v18-v-teacher`，2026-12-19 用户签收）**：冻结 `v-eval-v1` 只用于预注册的
+  离线短推演选择规则 C：在**短推演观测点**读 `p_landlord` / `p_farmer`，未终局取边界值、终局
+  取 1/0；`C0` 用根局面 V 作对照。该用途不写训练标签、不进产品 AI / `heuristic.py` / 记录流、
+  不做候选打分器；教师不接收原局 seed / 真实隐藏分配 / 真实牌堆顺序 / 终局结果（原 seed 与真值
+  只在隔离驱动）；可能局面由根视角 + 独立研究随机流构造。回合收尾是新分布，未由 `vval-1` 验证，
+  也不据此重拟合 / 重验证 V；本轮不改 V 公式、权重、tag、Q 版本。见
+  `开发文档/06-里程碑与风险.md` 的 ADR-045 变更说明与 `.scratch/ai-v18-v-teacher/spec.md`。
 - **不做 / 不变量**：
-  - **只读**：不进决策路径 / 不写记录流 / 不改引擎 / 不接 UI / 不做 HTML / 观战；
+  - **只读**（除上述离线研究例外）：不进产品决策路径 / 不写记录流 / 不改引擎 / 不接 UI /
+    不做 HTML / 观战；
     `src/sgs/agents/heuristic.py` 不 import `ai_eval.vreadout`（`tests/test_ai_value.py` 源码
     扫描钉住）；`v_readout` 不 import `sgs.engine`、不读 `GameState` / 他人隐藏手牌 / 牌堆
     顺序；只读 `PlayerView` 的公开面 + 本人手牌。
@@ -102,8 +112,9 @@ glossary 词条（spec §2.1 / Q20）。
     V（Stage 1 / Stage 2 均未做，侦察结论与失败点留档 `.scratch/ai-value/recon-1.md` /
     `recon-2.md`）。
   - **不拿 sealed 验证或调参**；`qeval-dev-1` 只作侦察；不新增除 `vval-1` 之外的命名批。
-  - **不新增 glossary 词条**（正式词仍「局势打分」）；不改既有 Q 读数 / 决策质量 / 局势打分
-    条目与既有 AI 版本行。
+  - **本文件不新增 V 的正式词**（正式词仍「局势打分」）；`ai-v18-v-teacher` 新增的离线研究术语在
+    `GLOSSARY.md` 另立条目；不改既有 Q 读数 / 决策质量 / 局势打分条目与既有 AI 版本行（只给
+    「局势打分」加离线研究例外句）。
   - **范围**：斗地主 3 人 only；身份局 `position.py` / `ai-view` 票 09 不动。
 - **测试登记**：`tests/test_ai_value.py` 与 `tests/test_doudizhu_shared.py` 在 `web` 票档
   （`tests/run_all.sh`）；重活（256 副采集 / 完整报告）不进票档，门禁只跑纯函数 / 结构 / 小
