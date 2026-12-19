@@ -81,6 +81,7 @@ from sgs.engine import Engine, ai_stream, dump_journal, read_journal  # noqa: E4
 from sgs.state import (  # noqa: E402
     ActivateSkill,
     Cause,
+    EndPhase,
     FactKind,
     Pass,
     PeachQuery,
@@ -1405,7 +1406,10 @@ def test_continuation_resample_keeps_the_exposed_deck_prefix() -> None:
         return state
 
     # 普通局面（无人知道牌堆顶）：0 —— 整副重采样，不许钉死下一张摸到的牌
-    assert director_profile.continuation_keep_prefix(keep_state()) == 0
+    plain_state = keep_state()
+    before = tuple(plain_state.deck)
+    assert director_profile.continuation_keep_prefix(plain_state) == 0
+    assert tuple(plain_state.deck) == before, "判据是纯读：不搬牌、不改输入"
     # 空牌堆：0
     assert director_profile.continuation_keep_prefix(keep_state(deck=())) == 0
     # 【舌剑】持有者自己的出牌阶段：牌堆顶公开 ⇒ 1；别的时机 / 失效 ⇒ 0
@@ -1422,6 +1426,7 @@ def test_continuation_resample_keeps_the_exposed_deck_prefix() -> None:
     # 舌剑之【杀】正在结算（目标可用舌剑方式出闪）：即便不在持有人出牌阶段也算暴露
     resolving = keep_state(grants=((0, SHEJIAN),), turn_seat=1)
     resolving.player(0).shejian_slash_card = 7
+    resolving.player(0).shejian_slash_targets = (1,)
     assert director_profile.continuation_keep_prefix(resolving) == 1
     # 询问自己带舌剑的预发动清单 / 就是舌剑那类问（只看询问，不看选了哪个动作）
     plain = keep_state()
@@ -1429,8 +1434,14 @@ def test_continuation_resample_keeps_the_exposed_deck_prefix() -> None:
     assert director_profile.continuation_keep_prefix(plain, manifest_query) == 1
     skill_query = type("Q", (), {"skill_id": SHEJIAN})()
     assert director_profile.continuation_keep_prefix(plain, skill_query) == 1
-    # 【鹰视】的可见张数：1 级 1 张、3 级 2 张；与舌剑同时成立取最大；夹在牌堆张数以内
-    assert director_profile.continuation_keep_prefix(keep_state(grants=((0, YINGSHI),))) == 1
+    # 【鹰视】的可见张数：1 级可见 1 张但**可用 0 张**（可见但未必可用也要保住）、3 级 2 张；
+    # 与舌剑同时成立取最大；夹在牌堆张数以内
+    from sgs.effects import deck_top_cards, deck_top_playable_cards
+
+    level1 = keep_state(grants=((0, YINGSHI),))
+    assert len(deck_top_cards(level1, 0)) == 1
+    assert deck_top_playable_cards(level1, 0) == (), "1 级只可见、不可当手牌用"
+    assert director_profile.continuation_keep_prefix(level1) == 1
     level3 = keep_state(grants=((0, YINGSHI),))
     level3.player(0).skill_levels[YINGSHI] = 3
     assert director_profile.continuation_keep_prefix(level3) == 2
@@ -1443,17 +1454,47 @@ def test_continuation_resample_keeps_the_exposed_deck_prefix() -> None:
 
 
 def test_continuation_resample_keeps_the_requested_prefix_and_shuffles_the_rest() -> None:
-    """``resample_deck(..., keep=k)``：保前 k 张、只洗后面；缺省 0 = 洗整副；非法 keep 拒收。"""
+    """``resample_deck(..., keep=k)``：保前 k 张、只洗后面；缺省 0 = 洗整副；非法 keep 拒收。
+
+    - 缺省 ``keep=0`` 与**旧的全洗函数**产物逐张一致（金值按 2026-12-19 的
+      ``CONTINUATION_DECK_STREAM`` 冻结）；跨 8 个固定 r 顶牌在变（普通局不钉死下一张摸牌）；
+    - 只洗后缀、不增不减、不改输入；前缀覆盖整副 ⇒ 原样返回；``keep`` 非法 fail-closed。
+    """
     deck = tuple(range(60))
     seed = continuation_seed(SEED, 28, 0)
     whole = director_profile.resample_deck(deck, seed)
     assert sorted(whole) == list(deck)
     assert director_profile.resample_deck(deck, seed, keep=0) == whole
-    kept = director_profile.resample_deck(deck, seed, keep=2)
+
+    # 旧的全洗口径金值（`RESAMPLE` 的 keep=0 分支必须与它逐张一致；顶牌跨 r 会变）
+    deck20 = tuple(range(20))
+    expected_full = [13, 7, 11, 4, 10, 6, 14, 2, 3, 17, 9, 16, 8, 1, 12, 19, 15, 5, 0, 18]
+    tops = []
+    for r in range(8):
+        full = director_profile.resample_deck(deck20, continuation_seed(SEED, 28, r))
+        assert full == director_profile.resample_deck(
+            deck20, continuation_seed(SEED, 28, r), keep=0
+        )
+        tops.append(full[0])
+    full0 = director_profile.resample_deck(deck20, continuation_seed(SEED, 28, 0))
+    assert list(full0) == expected_full
+    assert tops == [13, 3, 18, 17, 4, 9, 13, 6], "同一 seed 下与旧全洗逐张一致，且顶牌随 r 变化"
+    assert len(set(tops)) > 1
+
+    source = list(range(60))
+    kept = director_profile.resample_deck(source, seed, keep=2)
+    assert source == list(range(60)), "不改输入"
     assert kept[:2] == deck[:2], "保住的牌堆顶必须原位不动"
     assert sorted(kept[2:]) == list(deck[2:]), "只洗后面的部分，不增不减"
     assert kept != whole, "保住前缀之后的洗法与洗整副不同"
-    assert kept == director_profile.resample_deck(deck, seed, keep=2)  # 确定性
+    assert kept == director_profile.resample_deck(source, seed, keep=2)  # 确定性
+    assert director_profile.resample_deck(deck, seed, keep=len(deck)) == deck, (
+        "前缀覆盖整副 ⇒ 原样返回，不越界"
+    )
+    # 两次调用之间夹一次别的重采样，结果不互扰（没有共享的隐藏随机状态）
+    assert director_profile.resample_deck(deck, seed, keep=2) == kept
+    director_profile.resample_deck(tuple(range(30)), continuation_seed(SEED, 29, 0), keep=1)
+    assert director_profile.resample_deck(deck, seed, keep=2) == kept
     with pytest.raises(AiEvalSpecError):
         director_profile.resample_deck(deck, seed, keep=-1)
     with pytest.raises(AiEvalSpecError):
@@ -1462,30 +1503,92 @@ def test_continuation_resample_keeps_the_requested_prefix_and_shuffles_the_rest(
         director_profile.resample_deck(deck, seed, keep=True)
 
 
-def test_continuation_keeps_the_deck_top_so_a_deck_top_manifest_accepts_the_injection() -> None:
-    """回归（2026-12-19）：【舌剑】的预发动代价池现算 ``state.deck[0]``。
+def test_continuation_keeps_the_deck_top_so_a_deck_top_manifest_accepts_the_injection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """报告 §3 点名分支（2026-12-19）：``3935325596100679116 / 1518 / 1``。
 
-    分叉的续播重采样把牌堆顶洗掉 ⇒ 引擎提交时按**新**牌堆顶重验（``validate_activation``）
-    报「步骤 cost 的牌 101 不在可选范围内」（`seed 3935325596100679116 / seq 1518`、
-    ``r=104``）。保住牌堆顶之后同一条分支能打完。
+    【舌剑】的预发动代价池现算 ``state.deck[0]``。分叉的续播重采样把牌堆顶洗掉 ⇒ 引擎提交时
+    按**新**牌堆顶重验（``validate_activation``）报「步骤 cost 的牌 101 不在可选范围内」。
+    本测试固定：
+
+    - 实动 ``ActivateSkill(picks=[101])`` 与 ``EndPhase`` 使用 ``r = 100…107``（重点查
+      ``r = 104 / 106``——修复前实动在这两支报错）；16 支都合法、能打到终局；
+    - **注入动作生效前**采集分叉牌堆：同一询问、同一 r、不同动作得到**同一副分叉牌堆**，
+      ``keep = 1``（只在后缀上洗、牌堆顶原样）；同 (r, 动作) 复跑复现；
+    - 无续播种子 ⇒ 不重采样，沿用原重放。
     """
-    seed, seq, r = 3935325596100679116, 1518, 104
-    point = next(p for p in reference_game(seed).points if p.seq == seq)
-    assert point.seat == 1 and point.kind == "PLAY_PHASE"
-    answer = ActivateSkill(
+    seed, seq, seat = 3935325596100679116, 1518, 1
+    game = reference_game(seed)
+    point = next(p for p in game.points if p.seq == seq)
+    assert point.seat == seat and point.kind == "PLAY_PHASE"
+
+    actual = ActivateSkill(
         answers_seq=seq,
         skill_id="hero.qunying_niheng.shejian",
         picks=(101,),
     )
-    result = directed_game(
+    assert canonical_action(actual) == point.chosen_action
+    end = EndPhase(answers_seq=seq)
+    assert canonical_action(end) in point.candidates
+    answers = {"actual": actual, "end": end}
+
+    # `resample_deck` 就在注入动作返回之前调用：在包装里记录，即「注入生效前」的分叉牌堆
+    real_resample = director_profile.resample_deck
+    calls: list[tuple[tuple[int, ...], int, int, tuple[int, ...]]] = []
+
+    def spy(deck, continuation_seed, *, keep=0):
+        result = tuple(real_resample(deck, continuation_seed, keep=keep))
+        calls.append((tuple(deck), int(continuation_seed), int(keep), result))
+        return result
+
+    monkeypatch.setattr(director_profile, "resample_deck", spy)
+
+    decks: dict[tuple[int, str], tuple[int, ...]] = {}
+    inputs: dict[tuple[int, str], tuple[int, ...]] = {}
+    outcomes: dict[tuple[int, str], tuple[tuple[int, ...], str | None]] = {}
+    for r in range(100, 108):
+        for label, answer in answers.items():
+            calls.clear()
+            result = directed_game(
+                seed,
+                seq=seq,
+                seat=seat,
+                answer=answer,
+                continuation_seed=continuation_seed(seed, seq, r),
+            )
+            assert result.finished and result.injected
+            assert result.winners and result.side in ("ally", "enemy")
+            assert len(calls) == 1, "注入那一答只重采样一次"
+            source_deck, derived_seed, keep, deck = calls[0]
+            assert derived_seed == continuation_seed(seed, seq, r)
+            assert keep == 1, "舌剑公开顶牌：至少保住 1 张"
+            assert deck[:keep] == source_deck[:keep], "保住的牌堆顶必须原样留在原位"
+            assert sorted(deck[keep:]) == sorted(source_deck[keep:]), "只洗后缀，不增不减"
+            inputs[r, label] = source_deck
+            decks[r, label] = deck
+            outcomes[r, label] = (result.winners, result.side)
+    for r in range(100, 108):
+        assert inputs[r, "actual"] == inputs[r, "end"], "分叉前的牌堆与动作无关"
+        assert decks[r, "actual"] == decks[r, "end"], (
+            f"同一询问、同一 r、不同动作必须得到同一副分叉牌堆（r={r}）"
+        )
+    # 复跑同一支：分叉牌堆与终局都复现
+    calls.clear()
+    again = directed_game(
         seed,
         seq=seq,
-        seat=point.seat,
-        answer=answer,
-        continuation_seed=continuation_seed(seed, seq, r),
+        seat=seat,
+        answer=actual,
+        continuation_seed=continuation_seed(seed, seq, 104),
     )
-    assert result.finished and result.injected
-    assert result.winners and result.side in ("ally", "enemy")
+    assert calls and calls[-1][3] == decks[104, "actual"]
+    assert (again.winners, again.side) == outcomes[104, "actual"]
+    # 无续播种子 ⇒ 不重采样（沿用原重放；注入参照动作复现参照终局）
+    calls.clear()
+    replay = directed_game(seed, seq=seq, seat=seat, answer=actual)
+    assert calls == [], "continuation_seed=None 时不许重采样"
+    assert replay.winners == game.winners
 
 
 def _drawn_after_injection(seed: int, seq: int, seat: int, answer: str, r: int) -> list[int]:
