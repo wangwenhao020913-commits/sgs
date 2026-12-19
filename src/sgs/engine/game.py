@@ -12360,11 +12360,20 @@ class Engine:
             return None
         # 判定区装实体牌，但转化延时锦囊（【国色】）代表的是一张**虚拟牌**：先把那层
         # 映射读出来，再搬牌（搬出判定区会清掉映射，见 :func:`~sgs.effects.move_card`）。
-        judged_card = self.state.virtual_judge.get(card_id, self.state.card(card_id))
+        virtual_card = self.state.virtual_judge.get(card_id)
+        judged_card = (
+            virtual_card if virtual_card is not None else self.state.card(card_id)
+        )
         # 每轮重取的是"仍在判定区"的牌：结算前离开判定区（被拆 / 顺走）的牌自然不会
         # 被选中，其使用流程随之终止（官方 `flow_use.txt:15`）。
         self._move_judge_card_to_processing(seat, card_id)
         self._turn_data["judge_inflight"] = card_id
+        if virtual_card is not None:
+            # 转化延时锦囊的产物映射：`move_card` 离开判定区时会 pop 掉它。**终止判定**
+            # 会把牌放回判定区（见 `_finish_judge_round` 的 terminated 分支）——那一支
+            # 要靠这份快照把映射恢复回来，否则下一次判定把实体牌当延时锦囊结算（【酒】
+            # 当【乐不思蜀】时 `resolve_wine(source=None)` 直接崩）。
+            self._turn_data["judge_inflight_virtual"] = virtual_card
         resolve = self.push_frame(
             FrameKind.RESOLVE,
             {
@@ -12410,6 +12419,10 @@ class Engine:
         闪电不移动到下一个人），既不进弃牌堆、也不顺延。判据是
         ``_turn_data["judge_terminated"]``——那一层没有帧可写（判定帧已出栈），
         由 :meth:`terminate_judgment` 置位、这里取出即清。
+
+        终止分支放回的若是**转化**延时锦囊（【国色】等），还要把它的产物映射一并恢复：
+        牌离开判定区时 `move_card` 已 pop 掉 ``state.virtual_judge`` 那一项，不恢复的话
+        下一次判定会按实体牌结算（`_phase_judge` 的回落分支）。
         """
         card = self.state.card(card_id)
         self.emit_timing(
@@ -12420,6 +12433,7 @@ class Engine:
         )
         terminated = self._turn_data.pop("judge_terminated", False)
         consumed = self._turn_data.pop("judge_consumed", None)
+        virtual_card = self._turn_data.pop("judge_inflight_virtual", None)
         if card_id not in self.state.processing:
             return
         if terminated:
@@ -12430,6 +12444,8 @@ class Engine:
                 owner=None,
                 actor=seat,
             )
+            if virtual_card is not None:
+                self.state.virtual_judge[card_id] = virtual_card
             return
         target = None if consumed == card_id else delayed_settle_target(self.state, card, seat)
         if target is None:

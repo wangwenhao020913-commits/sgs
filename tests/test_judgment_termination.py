@@ -26,7 +26,15 @@ from sgs.skills import catalog as catalog_module
 from sgs.state import EndPhase, FrameKind, Pass, Phase, Query, QueryKind, Zone, ZoneRef
 from sgs.timing import Timing
 
-from support import PassPlayer, RecordingPlayer, SeatSpec, build_state, cards_of_type, run_turns
+from support import (
+    PassPlayer,
+    RecordingPlayer,
+    SeatSpec,
+    build_state,
+    cards_of_type,
+    deck_excluding,
+    run_turns,
+)
 
 PACK = load_content_pack(deck_profile="standard_108")
 INDULGENCE = cards_of_type(PACK, "indulgence")
@@ -387,3 +395,49 @@ def test_ganglie_takes_no_damage_and_asks_nothing_when_its_judgment_is_terminate
     assert source.options == [], "终止 ⇒ 不问「弃两张 / 受 1 点」"
     assert engine.state.player(0).hp == 4, "终止 ⇒ 来源不掉血"
     assert Timing.JUDGE_CARD_EFFECT in _timings(engine.records), "这次判定确实被终止"
+
+
+# ---------------------------------------------------------------------------
+# 5. 转化延时锦囊（【国色】）：判定被终止、牌回判定区后 virtual_judge 映射不能丢
+# ---------------------------------------------------------------------------
+
+
+def test_a_terminated_transformed_delayed_trick_keeps_its_virtual_identity() -> None:
+    """终止判定把**转化**延时锦囊放回判定区 ⇒ ``virtual_judge`` 映射要跟着回来。
+
+    回归（2026-12-19；`ai-v18-pilot2` 票 02 的 600 副扫描在 seed `10735513317523515757`
+    发现）：大乔【国色】把【酒】当【乐不思蜀】放进判定区；皇甫嵩【讨乱】终止这次判定后
+    牌回判定区，`virtual_judge` 映射却被离开判定区那一步清掉 ⇒ 下一次判定把实体【酒】当
+    延时锦囊结算（`resolve_wine` 的 `source=None` → `state.player(None)` TypeError）。
+
+    这里用 `standard_ex_160` 的【酒】+ 合成终止技复现同一形状（**来源牌就是判定区那张实体
+    【酒】**，与真实【国色】一致）：跑过座位 0 的第二轮判定，断言牌仍在判定区且映射仍指向
+    这张【乐不思蜀】（修前第二轮判它就抛 TypeError）。
+    """
+    from sgs.data import load_content_pack as _load_pack
+    from sgs.skills.virtual import transformed_card
+
+    pack = _load_pack(deck_profile="standard_ex_160")
+    wine = cards_of_type(pack, "wine")[0]
+    with synthetic_skills():
+        state = build_state(
+            pack=pack,
+            seats=[SeatSpec(hp=4, judge=(wine,)), SeatSpec(hp=4)],
+            deck=deck_excluding(pack, wine),
+            turn_seat=0,
+            phase=Phase.PREPARE,
+        )
+        product = transformed_card(state, (wine,), "indulgence")
+        assert product.virtual_sources == (wine,), "产物来源 = 判定区那张实体牌（真实【国色】场景）"
+        state.virtual_judge[wine] = product
+        engine = Engine.from_state(state, seed=1)
+        engine.grant_skill(0, TERMINATOR)
+        # 两席：座 0 第一回合 → 座 1 回合 → 座 0 第二回合（同一张判定区的牌再判一次）。
+        run_turns(engine, [PassPlayer(), PassPlayer()], turns=3)
+
+    assert locate(engine.state, wine) == ZoneRef(Zone.JUDGE, 0), "终止后牌仍挂在判定区"
+    effective = engine.state.virtual_judge.get(wine)
+    assert effective is not None and effective.type == "indulgence", (
+        "转化延时锦囊的 virtual_judge 映射必须跟着牌回到判定区（否则下一轮按实体【酒】结算）"
+    )
+    assert effective.virtual_sources == (wine,), "恢复的映射仍指向同一张来源实体牌"
