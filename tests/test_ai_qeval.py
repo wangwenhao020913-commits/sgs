@@ -79,6 +79,7 @@ from sgs.agents import weights as weight_module  # noqa: E402
 from sgs.data import Identity, load_content_pack  # noqa: E402
 from sgs.engine import Engine, ai_stream, dump_journal, read_journal  # noqa: E402
 from sgs.state import (  # noqa: E402
+    ActivateSkill,
     Cause,
     FactKind,
     Pass,
@@ -92,6 +93,7 @@ from sgs.state import (  # noqa: E402
     SelectOptions,
     SelectOptionsQuery,
     UseCard,
+    Zone,
 )
 from sgs.timing import Timing  # noqa: E402
 from sgs_batch import run_one  # noqa: E402
@@ -1370,6 +1372,158 @@ def test_gold_continuation_seeds_are_shared_and_change_the_future() -> None:
     picks = sample_points(pool, total=8)
     assert len(picks) == 8
     assert [point.seq for point in picks] == sorted(point.seq for point in picks)
+
+
+def test_continuation_resample_keeps_the_exposed_deck_prefix() -> None:
+    """续播重采样保住**已暴露的牌堆顶**（2026-12-19 验收 P1 回改）。
+
+    - ``resample_deck(deck, seed, keep=k)`` 保前 k 张、只洗后面；缺省 0 = 洗整副（旧行为）；
+    - ``continuation_keep_prefix(state, query)``：**普通局面 0 张**（不钉死下一张摸到的牌）；
+      空牌堆 0；【舌剑】公开顶牌期间 / 舌剑之杀在结算 / 询问带舌剑清单 ⇒ 1 张；【鹰视】的
+      可见张数照算（1 级 1 张 / 3 级 2 张）；多条同时成立取最大、夹在牌堆张数内；技能失效 ⇒
+      不算公开。
+    """
+    from support import SeatSpec, build_state, deck_excluding
+    from sgs.data import RuleConfig
+    from sgs.state import SkillSuppression
+
+    SHEJIAN = "hero.qunying_niheng.shejian"
+    YINGSHI = "hero.feng_simayi.yingshi"
+    pack = load_content_pack(deck_profile="standard_108")
+
+    def keep_state(*, grants=(), turn_seat=0, phase=Phase.PLAY, deck=None, seats=2):
+        state = build_state(
+            pack=pack,
+            seats=[SeatSpec() for _ in range(seats)],
+            deck=deck_excluding(pack) if deck is None else tuple(deck),
+            turn_seat=turn_seat,
+            phase=phase,
+            rule_config=RuleConfig(player_count=seats),
+        )
+        for seat, skill in grants:
+            state.player(seat).granted_skills.append(skill)
+        return state
+
+    # 普通局面（无人知道牌堆顶）：0 —— 整副重采样，不许钉死下一张摸到的牌
+    assert director_profile.continuation_keep_prefix(keep_state()) == 0
+    # 空牌堆：0
+    assert director_profile.continuation_keep_prefix(keep_state(deck=())) == 0
+    # 【舌剑】持有者自己的出牌阶段：牌堆顶公开 ⇒ 1；别的时机 / 失效 ⇒ 0
+    assert director_profile.continuation_keep_prefix(keep_state(grants=((0, SHEJIAN),))) == 1
+    assert director_profile.continuation_keep_prefix(
+        keep_state(grants=((0, SHEJIAN),), turn_seat=1)
+    ) == 0
+    assert director_profile.continuation_keep_prefix(
+        keep_state(grants=((0, SHEJIAN),), phase=Phase.DRAW)
+    ) == 0
+    suppressed = keep_state(grants=((0, SHEJIAN),))
+    suppressed.player(0).suppressed_skills.append(SkillSuppression(skill_id="hero.fake.suppressor"))
+    assert director_profile.continuation_keep_prefix(suppressed) == 0
+    # 舌剑之【杀】正在结算（目标可用舌剑方式出闪）：即便不在持有人出牌阶段也算暴露
+    resolving = keep_state(grants=((0, SHEJIAN),), turn_seat=1)
+    resolving.player(0).shejian_slash_card = 7
+    assert director_profile.continuation_keep_prefix(resolving) == 1
+    # 询问自己带舌剑的预发动清单 / 就是舌剑那类问（只看询问，不看选了哪个动作）
+    plain = keep_state()
+    manifest_query = type("Q", (), {"preactivations": {SHEJIAN: ()}})()
+    assert director_profile.continuation_keep_prefix(plain, manifest_query) == 1
+    skill_query = type("Q", (), {"skill_id": SHEJIAN})()
+    assert director_profile.continuation_keep_prefix(plain, skill_query) == 1
+    # 【鹰视】的可见张数：1 级 1 张、3 级 2 张；与舌剑同时成立取最大；夹在牌堆张数以内
+    assert director_profile.continuation_keep_prefix(keep_state(grants=((0, YINGSHI),))) == 1
+    level3 = keep_state(grants=((0, YINGSHI),))
+    level3.player(0).skill_levels[YINGSHI] = 3
+    assert director_profile.continuation_keep_prefix(level3) == 2
+    both = keep_state(grants=((0, YINGSHI), (1, SHEJIAN)), turn_seat=1)
+    both.player(0).skill_levels[YINGSHI] = 3
+    assert director_profile.continuation_keep_prefix(both) == 2
+    short = keep_state(grants=((0, YINGSHI),), deck=deck_excluding(pack)[:1])
+    short.player(0).skill_levels[YINGSHI] = 3
+    assert director_profile.continuation_keep_prefix(short) == 1
+
+
+def test_continuation_resample_keeps_the_requested_prefix_and_shuffles_the_rest() -> None:
+    """``resample_deck(..., keep=k)``：保前 k 张、只洗后面；缺省 0 = 洗整副；非法 keep 拒收。"""
+    deck = tuple(range(60))
+    seed = continuation_seed(SEED, 28, 0)
+    whole = director_profile.resample_deck(deck, seed)
+    assert sorted(whole) == list(deck)
+    assert director_profile.resample_deck(deck, seed, keep=0) == whole
+    kept = director_profile.resample_deck(deck, seed, keep=2)
+    assert kept[:2] == deck[:2], "保住的牌堆顶必须原位不动"
+    assert sorted(kept[2:]) == list(deck[2:]), "只洗后面的部分，不增不减"
+    assert kept != whole, "保住前缀之后的洗法与洗整副不同"
+    assert kept == director_profile.resample_deck(deck, seed, keep=2)  # 确定性
+    with pytest.raises(AiEvalSpecError):
+        director_profile.resample_deck(deck, seed, keep=-1)
+    with pytest.raises(AiEvalSpecError):
+        director_profile.resample_deck(deck, seed, keep=len(deck) + 1)
+    with pytest.raises(AiEvalSpecError):
+        director_profile.resample_deck(deck, seed, keep=True)
+
+
+def test_continuation_keeps_the_deck_top_so_a_deck_top_manifest_accepts_the_injection() -> None:
+    """回归（2026-12-19）：【舌剑】的预发动代价池现算 ``state.deck[0]``。
+
+    分叉的续播重采样把牌堆顶洗掉 ⇒ 引擎提交时按**新**牌堆顶重验（``validate_activation``）
+    报「步骤 cost 的牌 101 不在可选范围内」（`seed 3935325596100679116 / seq 1518`、
+    ``r=104``）。保住牌堆顶之后同一条分支能打完。
+    """
+    seed, seq, r = 3935325596100679116, 1518, 104
+    point = next(p for p in reference_game(seed).points if p.seq == seq)
+    assert point.seat == 1 and point.kind == "PLAY_PHASE"
+    answer = ActivateSkill(
+        answers_seq=seq,
+        skill_id="hero.qunying_niheng.shejian",
+        picks=(101,),
+    )
+    result = directed_game(
+        seed,
+        seq=seq,
+        seat=point.seat,
+        answer=answer,
+        continuation_seed=continuation_seed(seed, seq, r),
+    )
+    assert result.finished and result.injected
+    assert result.winners and result.side in ("ally", "enemy")
+
+
+def _drawn_after_injection(seed: int, seq: int, seat: int, answer: str, r: int) -> list[int]:
+    """注入那一答之后**第一次**从牌堆摸进手牌的牌 id（读记录流；重铸 = 摸一张）。"""
+    engine = directed_engine(
+        seed, seq=seq, seat=seat, answer=answer, continuation_seed=continuation_seed(seed, seq, r)
+    )
+    records = engine.records
+    start = next(
+        index
+        for index, record in enumerate(records)
+        if getattr(record, "kind", None) == "action" and getattr(record, "answers_seq", None) == seq
+    )
+    for record in records[start + 1:]:
+        if getattr(record, "delta_type", None) != "card_move":
+            continue
+        source = getattr(record, "from_zone", None)
+        target = getattr(record, "to_zone", None)
+        if source is not None and target is not None and source.zone == Zone.DECK and target.zone == Zone.HAND:
+            return [int(card.card_id) for card in record.cards]
+    raise AssertionError("注入之后没有摸牌（铁索连环重铸应当摸一张）")
+
+
+def test_continuation_does_not_pin_the_deck_top_when_nobody_knows_it() -> None:
+    """验收 P1 反例（2026-12-19 第二轮）：普通局面必须**整副**重采样。
+
+    `seed 123456 / seq 21 / seat 0`：三名玩家都没有可见顶牌（场上没有舌剑、没有鹰视），
+    注入 **铁索连环重铸**（候选 6）后重铸摸到的那张牌在 8 条续播里应当就是原来的重采样结果
+    （[158, 157, 104, 36, 60, 66, 112, 30]）；旧「无条件保 1 张」版 8 条全都摸到 112。
+    """
+    seed, seq, seat = 123456, 21, 0
+    point = next(p for p in reference_game(seed).points if p.seq == seq)
+    assert point.seat == seat
+    answer = point.candidates[6]
+    assert '"kind":"Reforge"' in answer and "铁索连环" in answer
+    drawn = [_drawn_after_injection(seed, seq, seat, answer, r)[0] for r in range(100, 108)]
+    assert drawn == [158, 157, 104, 36, 60, 66, 112, 30], "普通局面要整副重采样（不是钉死 112）"
+    assert len(set(drawn)) > 1
 
 
 _GOLD_HEADER = {

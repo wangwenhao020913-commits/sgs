@@ -15,7 +15,12 @@
 **续播（金标 R=16 的「共同续播种子」；spec §2.5）**：引擎没有状态克隆、也不能中途换种子，
 故「续播」= 分叉那一刻重采样**还没摸到的未来**：
 
-1. 还没摸到的牌堆顺序用续播种子洗一遍（:data:`CONTINUATION_DECK_STREAM` 子流）；
+1. 还没摸到的牌堆顺序用续播种子洗一遍（:data:`CONTINUATION_DECK_STREAM` 子流）——
+   **保住已暴露的牌堆顶**（:func:`continuation_keep_prefix`：只有【舌剑】公开顶牌 / 询问依赖
+   顶牌合法性时才保 1 张、各座位 ``SkillDef.deck_top`` 的可见张数照算；**普通局面是 0 张**，
+   整副重采样）。牌堆顶是**当前状态的事实**，不是「还没摸到的未来」：有的技能现算它做候选
+   合法性（【舌剑】「点数大于牌堆顶的手牌」→ 提交时引擎按新牌堆顶重验会被拒），有的顶牌
+   本身就是「如手牌般使用」的候选来源（【鹰视】）；
 2. 三个座位的平分抽签流换成 ``ai_stream(continuation_seed, seat)``。
 
 同一次询问的 R 条分支共用**同一组**续播种子（共同随机数）：同一颗续播种子下，不同候选看的是
@@ -54,6 +59,7 @@ __all__ = [
     "DirectedResult",
     "ReferenceGame",
     "canonical_action",
+    "continuation_keep_prefix",
     "directed_engine",
     "directed_game",
     "match_injected_answer",
@@ -90,11 +96,94 @@ def canonical_action(action: Any) -> str:
     )
 
 
-def resample_deck(deck: Sequence[int], continuation_seed: int) -> tuple[int, ...]:
-    """续播种子下的「还没摸到的牌堆顺序」（同种子同顺序；不改入参）。"""
-    shuffled = list(deck)
+def _deck_top_is_public(state: Any) -> bool:
+    """牌堆顶此刻是否**已经对玩家公开**（不靠 ``SkillDef.deck_top`` 声明的那一路）。
+
+    目前唯一来源 = 【舌剑】（``hero.qunying_niheng.shejian``）：**持有者自己的出牌阶段**里
+    牌堆顶对所有人可见，且它的代价池现算 ``state.deck[0]``（主动发动 / 代价步 / 目标用
+    舌剑方式出闪都读）；舌剑之【杀】**正在结算**时（座位标记 ``shejian_slash_card``）目标
+    也能按那个点数出闪，一并算。技能失去或**失效** ⇒ ``resolve_instances`` 默认不返回失效
+    实例 ⇒ 不算公开。
+
+    将来再有「牌堆顶公开 / 候选合法性依赖顶牌」的技能 ⇒ 在这里登记（与技能侧的规则同改）。
+    """
+    from sgs.effects import is_own_play_phase
+    from sgs.skills import resolve_instances
+    from sgs.skills.active import SHEJIAN
+
+    for instance in resolve_instances(state):
+        if str(instance.skill_id) != SHEJIAN:
+            continue
+        owner = int(instance.owner)
+        if is_own_play_phase(state, owner):
+            return True
+        if getattr(state.player(owner), "shejian_slash_card", None) is not None:
+            return True
+    return False
+
+
+def _query_reads_deck_top(query: Any) -> bool:
+    """这一问的候选 / 清单里有没有**按牌堆顶算出来的**那份（当前 = 【舌剑】的预发动清单）。"""
+    if query is None:
+        return False
+    from sgs.skills.active import SHEJIAN
+
+    if str(getattr(query, "skill_id", None) or "") == SHEJIAN:
+        return True
+    for name in ("preactivations", "activation_preactivations", "transform_preactivations"):
+        manifest = getattr(query, name, None)
+        if isinstance(manifest, dict) and SHEJIAN in manifest:
+            return True
+    return False
+
+
+def continuation_keep_prefix(state: Any, query: Any = None) -> int:
+    """**续播重采样要保住的牌堆顶张数**（按**分叉前的状态 + 询问**算；与选哪个动作无关）。
+
+    | 场景 | keep |
+    |---|---:|
+    | 空牌堆 | 0 |
+    | 普通局面（没有任何人知道牌堆顶） | **0**（整副重采样——不能把下一张摸到的牌钉死） |
+    | 牌堆顶已公开 / 当前询问的合法性依赖它（【舌剑】） | ≥ 1 |
+    | ``SkillDef.deck_top`` 可见张数（【鹰视】等） | 实际可见张数 |
+    | 多条同时成立 | 取最大值，夹在牌堆张数以内 |
+
+    - 【舌剑】= 持有者自己的出牌阶段（牌堆顶对所有人可见 + 代价池现算 ``state.deck[0]``）或
+      舌剑之【杀】正在结算（目标按同一规则出闪）；失去 / **失效**的技能不算（
+      :func:`_deck_top_is_public`）；询问自带舌剑预发动清单 / 代价类询问也算
+      （:func:`_query_reads_deck_top`）；
+    - **可见顶牌**（``deck_top_cards``，如【鹰视】1 级 1 张、3 级 2 张）是「如手牌般使用 / 打出」
+      的候选来源（``deck_top_playable_cards``），洗了会换掉当前询问候选里的牌。
+
+    纯读（不搬牌、不消耗随机数）。``query`` 是分叉那一问（可缺省）。
+    """
+    if not state.deck:
+        return 0
+    from sgs.effects import deck_top_cards
+
+    keep = 0
+    for seat in range(len(state.players)):
+        keep = max(keep, len(deck_top_cards(state, seat)))
+    if keep == 0 and (_deck_top_is_public(state) or _query_reads_deck_top(query)):
+        keep = 1
+    return min(keep, len(state.deck))
+
+
+def resample_deck(
+    deck: Sequence[int], continuation_seed: int, *, keep: int = 0
+) -> tuple[int, ...]:
+    """续播种子下的「还没摸到的牌堆顺序」（同种子同顺序；不改入参）。
+
+    ``keep`` = **保住的前缀张数**（见 :func:`continuation_keep_prefix`）：只洗 ``deck[keep:]``，
+    顶牌原样留在原位。缺省 0 = 洗整副。
+    """
+    if isinstance(keep, bool) or not isinstance(keep, int) or keep < 0:
+        raise AiEvalSpecError(f"keep 必须是非负整数，得到 {keep!r}")
+    if keep > len(deck):
+        raise AiEvalSpecError(f"keep={keep} 超过牌堆张数 {len(deck)}")
+    shuffled = list(deck[keep:])
     RandomSource(continuation_seed).substream(CONTINUATION_DECK_STREAM).shuffle(shuffled)
-    return tuple(shuffled)
+    return (*deck[:keep], *shuffled)
 
 
 @dataclass(frozen=True)
@@ -326,8 +415,13 @@ class _DirectedPlayer:
                     )
                 action = match_injected_answer(query, self._answer)
                 if self._continuation_seed is not None:
+                    # 保住已经暴露的牌堆顶（当前询问的候选合法性 / 候选来源可能现算它：
+                    # 【舌剑】的代价门槛、【鹰视】的可当手牌顶牌）——只洗「还没摸到的未来」；
+                    # 普通局面（没人知道顶牌）keep = 0 ⇒ 整副重采样（2026-12-19 验收 P1）
                     self._engine.state.deck[:] = resample_deck(
-                        self._engine.state.deck, self._continuation_seed
+                        self._engine.state.deck,
+                        self._continuation_seed,
+                        keep=continuation_keep_prefix(self._engine.state, query),
                     )
                 self._state["injected"] = True
                 return action
