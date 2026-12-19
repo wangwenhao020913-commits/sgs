@@ -550,3 +550,284 @@ def test_yield_per_thousand_counts_distinguishable_switchable_review_positive_po
         "situations"
     ] == 1
     assert ddz_fit.yield_per_thousand(proto, 500)["situations"] == 0
+
+
+# ---------------------------------------------------------------------------
+# ai-v18-pilot2 票 01（S1）：新协议有序目标等价 + 全表首选证明
+# ---------------------------------------------------------------------------
+
+
+def test_pilot2_signatures_and_visible_classes_keep_raw_target_order():
+    """S1：新协议按 ``preserve_target_order`` 保留 targets 原序；铁索 ``[1,2]`` / ``[2,1]``
+    是两个竞争动作；旧函数 / 旧读数不改。"""
+    from sgs.effects import CARD_BEHAVIORS
+
+    assert ddz_fit.PILOT2_PROTOCOL == "pilot2-v1"
+    assert ddz_fit.PILOT2_PROOF_TIERS == (0.5, 1.0, 2.0, 4.0, 8.0)
+    # 有顺序语义的牌当前只有【铁索连环】——引擎变了两边一起改。
+    assert {
+        type_id
+        for type_id, behavior in CARD_BEHAVIORS.items()
+        if behavior.preserve_target_order
+    } == {"iron_chain"}
+
+    chain = {"type": "iron_chain", "name": "铁索连环", "suit": "spade", "rank": 12}
+    first = {"kind": "UseCard", "card": chain, "targets": [1, 2]}
+    second = {"kind": "UseCard", "card": chain, "targets": [2, 1]}
+    assert ddz_fit.pilot2_action_signature(first) != ddz_fit.pilot2_action_signature(second)
+    assert ddz_fit.pilot2_visible_class(first) != ddz_fit.pilot2_visible_class(second)
+    # 旧协议照旧合并（旧票 02 的完整表 / 门读数要原样可复算）。
+    assert ddz_fit.action_signature(first) == ddz_fit.action_signature(second)
+    assert ddz_fit.visible_class(first) == ddz_fit.visible_class(second)
+
+    # 无顺序语义的牌沿用原排序：普通【杀】换目标顺序仍是同一类。
+    slash = {"type": "slash", "name": "杀", "suit": "club", "rank": 8}
+    left = {"kind": "UseCard", "card": slash, "targets": [1, 2]}
+    right = {"kind": "UseCard", "card": slash, "targets": [2, 1]}
+    assert ddz_fit.pilot2_action_signature(left) == ddz_fit.pilot2_action_signature(right)
+    assert ddz_fit.pilot2_visible_class(left) == ddz_fit.pilot2_visible_class(right)
+
+    # 未知牌型：不猜顺序语义，沿用排序。
+    anonymous = {"kind": "UseCard", "card": {"type": "unknown_x", "name": "X"}, "targets": [2, 1]}
+    assert ddz_fit.pilot2_action_signature(anonymous) == ddz_fit.pilot2_action_signature(
+        {**anonymous, "targets": [1, 2]}
+    )
+
+    # ARRANGE：把**本次授予的 revealed 牌面**作为可见位置传进来（读点登记为读）时，
+    # 不同排列是不同的可见类；传隐藏槽（None）时才是同一类（暗槽只按张数合并）。
+    revealed = (("slash", "杀", "spade", 7), ("dodge", "闪", "heart", 2))
+    hidden = (None, None)
+    first_order = {"kind": "ArrangeCards", "order": [0, 1], "split": 1}
+    second_order = {"kind": "ArrangeCards", "order": [1, 0], "split": 1}
+    assert ddz_fit.pilot2_visible_class(
+        first_order, slots=revealed
+    ) != ddz_fit.pilot2_visible_class(second_order, slots=revealed)
+    assert ddz_fit.pilot2_visible_class(
+        first_order, slots=hidden
+    ) == ddz_fit.pilot2_visible_class(second_order, slots=hidden)
+
+    # 同面实体牌在不同可见区（手里 / 武将牌区）= 不同成本语义 ⇒ 不同可见类（S1 审计发现）。
+    in_hand = {"card_id": 157, "type": "dodge", "name": "闪", "suit": "diamond", "rank": 11}
+    in_zone = {"card_id": 74, "type": "dodge", "name": "闪", "suit": "diamond", "rank": 11}
+    zones = {157: "hand", 74: "hero_zone"}
+    use_card = lambda card: {"kind": "UseCard", "card": card, "targets": []}  # noqa: E731
+    assert ddz_fit.pilot2_visible_class(
+        use_card(in_hand), zones=zones
+    ) != ddz_fit.pilot2_visible_class(use_card(in_zone), zones=zones)
+    assert ddz_fit.pilot2_visible_class(
+        use_card(in_hand), zones={157: "hand", 74: "hand"}
+    ) == ddz_fit.pilot2_visible_class(use_card(in_zone), zones={157: "hand", 74: "hand"})
+
+
+def _proof_row(index, score, cls, features, signature=None, action=None):
+    return {
+        "index": index,
+        "action": action
+        or json.dumps(
+            {"kind": "UseCard", "card": {"type": "slash", "name": "杀"}, "targets": [0]},
+            sort_keys=True,
+            ensure_ascii=False,
+        ),
+        "class": cls,
+        "signature": signature or f"sig-{cls}",
+        "v16_score": score,
+        "features": dict(features),
+    }
+
+
+def _pair(result, alternative_class):
+    return next(
+        record
+        for record in result["alternatives"]
+        if record["alternative_class"] == alternative_class
+    )
+
+
+def test_pilot2_full_table_proof_finds_the_minimal_passing_tier_at_integer_scale():
+    """S1 §3.4：五档 ``t ∈ {0.5,1,2,4,8}``、1000 倍刻度过 CorrectionTable、对全部候选重打分；
+    记录最小通过档 / 最强竞争者 / 分差。"""
+    actual = _proof_row(0, 0.0, "actual", {})
+    b = _proof_row(1, -3.5, "b", {"g1_target_hp": 1.0})
+    rows = [actual, b]
+    result = ddz_fit.pilot2_first_choice_proof(rows, 0, identity="lord")
+    pair = _pair(result, "b")
+    assert pair["classification"] == "witness"
+    assert pair["passing_tier"] == 4.0  # −3.5 + 0.5 / 1 / 2 都不 > 0，4 分档才过
+    assert pair["v16_gap"] == pytest.approx(-3.5)
+    assert pair["strongest_competitor"]["class"] == "actual"
+    assert pair["strongest_competitor"]["index"] == 0
+    assert pair["margin"] == pytest.approx(0.5)
+    # 1000 倍整数刻度 + 只写当前身份块（共用 / 另一身份块为零）。
+    assert pair["correction_rows"] == [
+        (weights.correction_key("lord", "g1_target_hp"), 4000)
+    ]
+    table = weights.CorrectionTable(name="probe", rows=tuple(pair["correction_rows"]))
+    assert table.value(weights.correction_key("lord", "g1_target_hp")) == 4000
+    assert table.value(weights.correction_key("shared", "g1_target_hp")) is None
+    assert table.value(weights.correction_key("farmer", "g1_target_hp")) is None
+    assert result["classification"] == "witness"
+    assert result["counts"]["witness"] == 1
+
+
+def test_pilot2_full_table_proof_classifies_dominated_locked_tie_and_unresolved():
+    """四类分类各一例：严格受压 / 锁定并列 / 未证实；另钉**带外动作也进全表**。"""
+    # ① 严格受压：b 与 c 同特征、c 的 v16 分更高（任何权重都救不了 b）。
+    rows = [
+        _proof_row(0, 3.293, "actual", {"g2_dodge_left": 7.0, "g2_first_farmer": 1.0}),
+        _proof_row(1, 0.0, "b", {"g2_dodge_left": 7.0}),
+        _proof_row(2, 3.15, "blocker", {"g2_dodge_left": 7.0}),
+    ]
+    result = ddz_fit.pilot2_first_choice_proof(rows, 0, identity="farmer")
+    pair = _pair(result, "b")
+    assert pair["classification"] == "dominated"
+    assert pair["blocked_by"]["class"] == "blocker"
+    assert pair["passing_tier"] is None
+
+    # ② 锁定并列：b 与 c 同特征同分、类键不同（[1,2] / [2,1] 就是这一类）。
+    rows = [
+        _proof_row(0, 0.63, "actual", {"g1_reforge": 1.0}),
+        _proof_row(1, -2.1, "b", {"g1_target_hp": 1.0}),
+        _proof_row(2, -2.1, "twin", {"g1_target_hp": 1.0}),
+    ]
+    result = ddz_fit.pilot2_first_choice_proof(rows, 0, identity="lord")
+    pair = _pair(result, "b")
+    assert pair["classification"] == "locked_tie"
+    assert pair["blocked_by"]["class"] == "twin"
+    assert pair["passing_tier"] is None
+
+    # ③ 未证实：竞争者与 b 特征不同、却在每一档都压住 b（不是受压 / 不是并列）。
+    rows = [
+        _proof_row(0, 0.0, "actual", {}),
+        _proof_row(1, -1.0, "b", {"g1_target_hp": 1.0}),
+        _proof_row(2, 0.0, "blocker", {"g1_target_hp": 2.0}),
+    ]
+    result = ddz_fit.pilot2_first_choice_proof(rows, 0, identity="lord")
+    pair = _pair(result, "b")
+    assert pair["classification"] == "unresolved"
+    assert pair["passing_tier"] is None
+    assert pair["blocked_by"] is None
+    assert pair["best_tier"] is not None and pair["best_margin"] <= 1e-9
+
+    # ④ 带外动作也进全表：c 的 v16 分比实动低 10（带外），但特征更大 ⇒ 每档都压住 b。
+    rows = [
+        _proof_row(0, 0.0, "actual", {}),
+        _proof_row(1, -1.0, "b", {"g2_lord_hand": 1.0}),
+        _proof_row(2, -10.0, "out_of_band", {"g2_lord_hand": 20.0}),
+    ]
+    representatives = ddz_fit.pilot2_class_representatives(rows, 0)
+    assert [row["class"] for row in representatives] == ["b"]
+    result = ddz_fit.pilot2_first_choice_proof(rows, 0, identity="lord")
+    assert result["class_count"] == 3
+    assert _pair(result, "b")["classification"] == "unresolved"
+
+
+def test_pilot2_full_table_proof_audits_same_class_scores_and_features():
+    """同类的分数 / 特征不一致 ⇒ 先审计等价定义、不继续（响亮失败）。"""
+    rows = [
+        _proof_row(0, 0.0, "actual", {}),
+        _proof_row(1, 1.0, "b", {"g1_target_hp": 1.0}),
+        _proof_row(2, 1.5, "b", {"g1_target_hp": 1.0}),
+    ]
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_first_choice_proof(rows, 0, identity="lord")
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_class_representatives(rows, 0)
+    rows = [
+        _proof_row(0, 0.0, "actual", {}),
+        _proof_row(1, 1.0, "b", {"g1_target_hp": 1.0}),
+        _proof_row(2, 1.0, "b", {"g1_target_hp": 2.0}),
+    ]
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_first_choice_proof(rows, 0, identity="lord")
+    with pytest.raises(ValueError):
+        ddz_fit.pilot2_first_choice_proof(rows, 0, identity="peasant")
+
+
+def test_pilot2_proof_reproduces_the_two_counterexample_explanations():
+    """两个受压反例：改前改后的类间差 / 全表排名解释（spec §0.1 / §3.4）。
+
+    第一例 ``1413406038528470113 / 1627``：改前「结束出牌」与【辉逝】同特征（只有
+    ``g2_dodge_left=7``）⇒ 结束出牌被辉逝严格压住；加上 ``g4_end_play`` 后结束出牌在 4 分档
+    首次压过辉逝。
+    第二例 ``13196027930876530961 / 3271``：新协议把铁索 ``[1,2]`` / ``[2,1]`` 分开成两个
+    竞争类，但特征仍无法区分 ⇒ 锁定并列、不能通过首选证明。
+    """
+    actual = _proof_row(
+        1,
+        3.293,
+        "slash",
+        {
+            "g2_dodge_left": 7.0,
+            "g2_first_farmer": 1.0,
+            "g2_lord_hand": 6.0,
+            "g2_lord_hp": 4.0,
+            "g2_lord_public": 3.0,
+            "g2_self_hp": 6.0,
+        },
+    )
+    huishi = _proof_row(0, 3.15, "huishi", {"g2_dodge_left": 7.0})
+    end_phase_old = _proof_row(2, 0.0, "end_phase", {"g2_dodge_left": 7.0})
+    before = ddz_fit.pilot2_first_choice_proof(
+        [huishi, actual, end_phase_old], 1, identity="farmer"
+    )
+    assert _pair(before, "end_phase")["classification"] == "dominated"
+    assert _pair(before, "end_phase")["blocked_by"]["class"] == "huishi"
+
+    # 加 g4 之后：农民侧的普通【杀】得 g4_normal_slash；结束出牌得 g4_end_play。
+    actual_new = _proof_row(
+        1,
+        3.293,
+        "slash",
+        {
+            "g2_dodge_left": 7.0,
+            "g2_first_farmer": 1.0,
+            "g2_lord_hand": 6.0,
+            "g2_lord_hp": 4.0,
+            "g2_lord_public": 3.0,
+            "g2_self_hp": 6.0,
+            "g4_normal_slash": 1.0,
+        },
+    )
+    end_phase_new = _proof_row(
+        2, 0.0, "end_phase", {"g2_dodge_left": 7.0, "g4_end_play": 1.0}
+    )
+    after = ddz_fit.pilot2_first_choice_proof(
+        [huishi, actual_new, end_phase_new], 1, identity="farmer"
+    )
+    pair = _pair(after, "end_phase")
+    assert pair["classification"] == "witness"
+    assert pair["passing_tier"] == 4.0
+    assert pair["strongest_competitor"]["class"] == "huishi"
+    assert pair["margin"] == pytest.approx(4.0 - 3.15)
+
+    # 第二例：实际 = 重铸（0.63）；[1,2] 与 [2,1] 同特征同分（−2.1）但新协议是两个类。
+    reforge = _proof_row(0, 0.63, "reforge", {"g1_reforge": 1.0})
+    g1_targets = {
+        "g1_target_hand": 1.0,
+        "g1_target_hp": 2.0,
+        "g1_target_next": 1.0,
+        "g1_target_public": 3.0,
+    }
+    target_one = _proof_row(1, 0.0, "target_one", g1_targets)
+    both = _proof_row(2, -2.1, "both_12", {**g1_targets, "g4_self_becomes_chained": 1.0})
+    target_self = _proof_row(3, -2.1, "self_only", {"g4_self_becomes_chained": 1.0})
+    both_reversed = _proof_row(
+        4, -2.1, "both_21", {**g1_targets, "g4_self_becomes_chained": 1.0}
+    )
+    end_phase = _proof_row(5, 0.0, "end_phase", {"g4_end_play": 1.0})
+    rows = [reforge, target_one, both, target_self, both_reversed, end_phase]
+    result = ddz_fit.pilot2_first_choice_proof(rows, 0, identity="lord")
+    pair = _pair(result, "both_12")
+    assert pair["classification"] == "locked_tie"
+    assert pair["blocked_by"]["class"] == "both_21"
+    # 老特征下 [1] 与 [1,2] 同特征而 [1] 分更高 ⇒ 受压；新特征把两个目标集合分开。
+    old_rows = [
+        _proof_row(0, 0.63, "reforge", {"g1_reforge": 1.0}),
+        _proof_row(1, 0.0, "target_one", g1_targets),
+        _proof_row(2, -2.1, "both_12", g1_targets),
+        _proof_row(5, 0.0, "end_phase", {}),
+    ]
+    before_chain = ddz_fit.pilot2_first_choice_proof(old_rows, 0, identity="lord")
+    assert _pair(before_chain, "both_12")["classification"] == "dominated"
+    assert _pair(before_chain, "both_12")["blocked_by"]["class"] == "target_one"
+    assert _pair(result, "target_one")["classification"] == "witness"
