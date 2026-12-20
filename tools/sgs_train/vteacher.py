@@ -51,6 +51,9 @@ __all__ = [
     "VTEACHER_FALLBACK_REASONS",
     "VTEACHER_FALLBACK_REASON_LIMIT",
     "VTEACHER_FALLBACK_TOTAL_LIMIT",
+    "VTEACHER_H1_FALLBACK_REASONS",
+    "VTEACHER_H1_MAX_ASKS",
+    "VTEACHER_H1_MAX_STEPS",
     "VTEACHER_HASH_DOMAINS",
     "VTEACHER_HIDDEN_EXCLUSION_REASONS",
     "VTEACHER_MAX_ASKS",
@@ -82,6 +85,11 @@ __all__ = [
     "VTeacherTurnEndObserver",
     "vteacher_at_turn_end",
     "vteacher_boundary_flags",
+    "vteacher_h1_driver_boundary",
+    "vteacher_h1_layers",
+    "vteacher_h1_point_from_branches",
+    "vteacher_h1_short_rollout_point",
+    "VTeacherNextActorTurnEndObserver",
     "vteacher_terminal_outcome",
     "vteacher_view_snapshot",
     "vteacher_known_card_ids",
@@ -199,6 +207,12 @@ VTEACHER_MAX_STEPS = 16384
 VTEACHER_MAX_ASKS = 512
 """短推演单支询问上限（spec §2；票 02 实测旧批最坏值后只许上调一次）。"""
 
+VTEACHER_H1_MAX_STEPS = 32768
+"""H1 单支从注入到下一实际行动者回合收尾的 ``_step`` 上限（H1 spec §5.1）。"""
+
+VTEACHER_H1_MAX_ASKS = 1024
+"""H1 单支从注入到下一实际行动者回合收尾的询问上限（H1 spec §5.1）。"""
+
 VTEACHER_FALLBACK_REASONS: tuple[str, ...] = (
     "root_actor_dead",
     "legal_draw",
@@ -228,6 +242,17 @@ VTEACHER_FALLBACK_REASONS: tuple[str, ...] = (
 非法动作 / 泄漏 / 快照错位 / 丢失终局标签 / 分支未完成 / 缓存冲突）也不在本表，见
 :data:`VTEACHER_DATA_ERROR_REASONS`，必须立即停、不能用回退掩盖。
 """
+
+VTEACHER_H1_FALLBACK_REASONS: tuple[str, ...] = (
+    *VTEACHER_FALLBACK_REASONS,
+    "h0_boundary_dirty",
+    "h0_limit_exceeded",
+    "h0_observation_invalid",
+    "h1_boundary_dirty",
+    "h1_limit_exceeded",
+    "h1_target_missing",
+)
+"""H1 合法观测回退闭集（H1 spec §5.2；不包含数据错误）。"""
 
 VTEACHER_DATA_ERROR_REASONS: tuple[str, ...] = (
     "missing_terminal_label",
@@ -901,6 +926,214 @@ def vteacher_at_turn_end(engine: Any, *, root_turn_seq: int) -> bool:
     if int(engine.state.turn_seq) != _strict_int(root_turn_seq, "root_turn_seq"):
         return False
     return True
+
+
+class VTeacherNextActorTurnEndObserver:
+    """H1 观测器：从 H0 之后继续，停在下一名实际行动者的回合收尾（H1 spec §2）。
+
+    - 目标行动者 = H0 后**第一个实际开始**的回合的角色；以 ``turn_seq`` 递增为准，
+      翻面跳过 / 未真正开始的回合不计数；同座额外回合计入并标记 ``same_actor``；
+    - 与 H0 一样以 ``vteacher_idle_problems`` 判 clean；首次回卷即决断；
+    - ``steps`` 只记 H1 追加段；``prior_steps`` 用来执行 H1 总量上限。``ask_count`` 返回
+      注入后的总询问数（含 H0 段，不含前缀），不得再加 H0 询问；上限口径见 H1 spec §5.1。
+    """
+
+    def __init__(
+        self,
+        engine: Any,
+        *,
+        h0_turn_seq: int,
+        root_seat: int,
+        prior_steps: int = 0,
+        step_limit: int | None = VTEACHER_H1_MAX_STEPS,
+        ask_limit: int | None = VTEACHER_H1_MAX_ASKS,
+        ask_count: Any | None = None,
+    ) -> None:
+        self.engine = engine
+        self.h0_turn_seq = _strict_int(h0_turn_seq, "h0_turn_seq")
+        self.root_seat = _strict_int(root_seat, "root_seat")
+        self.prior_steps = _strict_int(prior_steps, "prior_steps")
+        if self.prior_steps < 0:
+            raise ValueError("prior_steps 不能为负")
+        if step_limit is not None:
+            step_limit = _strict_int(step_limit, "step_limit")
+            if step_limit <= 0:
+                raise ValueError(f"step_limit 必须为正：{step_limit}")
+        if ask_limit is not None:
+            ask_limit = _strict_int(ask_limit, "ask_limit")
+            if ask_limit < 0:
+                raise ValueError(f"ask_limit 不能为负：{ask_limit}")
+        self.step_limit = step_limit
+        self.ask_limit = ask_limit
+        self.ask_count = ask_count if ask_count is not None else (lambda: 0)
+        self.steps = 0
+        self.hit = False
+        self.dirty = False
+        self.dirty_problems: list[str] = []
+        self.limit_kind: str | None = None
+        self.decided = False
+        self.target_started = False
+        self.target_turn_seq: int | None = None
+        self.target_actor_seat: int | None = None
+        self.same_actor = False
+        self.target_missing = False
+
+    def __call__(self) -> bool:
+        engine = self.engine
+        self.steps += 1
+        if (
+            self.step_limit is not None
+            and self.prior_steps + self.steps > self.step_limit
+        ):
+            self.limit_kind = "steps"
+            return True
+        if engine.finished:
+            return False
+        if engine.pending is not None:
+            if (
+                self.ask_limit is not None
+                and int(self.ask_count()) >= self.ask_limit
+            ):
+                self.limit_kind = "asks"
+                return True
+            return False
+        state = engine.state
+        if self.decided:
+            return False
+        if not self.target_started:
+            if int(state.turn_seq) > self.h0_turn_seq:
+                actor = state.turn_seat
+                if type(actor) is not int or not 0 <= actor < len(state.players):
+                    self.decided = True
+                    self.target_missing = True
+                    self.target_turn_seq = int(state.turn_seq)
+                    return True
+                self.target_started = True
+                self.target_turn_seq = int(state.turn_seq)
+                self.target_actor_seat = actor
+                self.same_actor = actor == self.root_seat
+            return False
+        if int(state.turn_seq) > int(self.target_turn_seq or 0):
+            self.decided = True
+            self.dirty = True
+            self.dirty_problems = ["h1_turn_missed"]
+            return True
+        if (
+            int(state.turn_seq) == int(self.target_turn_seq or 0)
+            and int(getattr(engine, "_turn_pc", -1)) == 0
+        ):
+            self.decided = True
+            problems = vteacher_idle_problems(engine)
+            if problems:
+                self.dirty = True
+                self.dirty_problems = list(problems)
+            else:
+                self.hit = True
+            return True
+        return False
+
+
+def vteacher_h1_driver_boundary(
+    engine: Any,
+    *,
+    root_round: int,
+    h0_turn_seq: int,
+    root_turn_extra: bool,
+    root_seat: int,
+) -> dict[str, Any]:
+    """只给隔离驱动的 H1 边界诊断信息；不进入四层、不传给教师（H1 spec §3.5）。"""
+    state = engine.state
+    round_boundary = bool(
+        getattr(engine, "_round_end_pending", None) is not None
+        or getattr(engine, "_round_start_pending", False)
+        or int(state.round) != _strict_int(root_round, "root_round")
+    )
+    return {
+        "turn_seq": int(state.turn_seq),
+        "round": int(state.round),
+        "turn_extra": bool(state.turn_extra),
+        "extra_turns_pending": len(state.extra_turns),
+        "round_boundary": round_boundary,
+        "round_advanced": int(state.round) != int(root_round),
+    }
+
+
+def _vteacher_player_public_snapshot(player: Any) -> dict[str, Any]:
+    """完整 PlayerPublic 公开面；补齐 model_dump 漏掉的 exclude 字段（H1 spec §3.2）。"""
+    from sgs.state import PlayerPublic
+
+    snapshot = _jsonable(player.model_dump(mode="json"))
+    for name in PlayerPublic.model_fields:
+        if name not in snapshot:
+            snapshot[name] = _jsonable(getattr(player, name))
+    return snapshot
+
+
+def vteacher_h1_layers(view: Any, *, include_values: bool = False) -> dict[str, Any]:
+    """四层中的 L1-L3（H1 spec §3）；L4 由 ``vteacher_root_reading`` 另行读取。
+
+    - L1：当前合法可见状态；从完整 PlayerView 快照中删除历史（L2）、禁项和部分公开牌面；
+    - L2：``public_counts`` / ``public_history`` 的完整 canonical 摘要；
+    - L3：冻结 V 的 ``q_state_features(view)``，不重算第二份。
+    - ``turn_seq / round / turn_extra / extra_turns_pending / round_boundary / round_advanced``
+      不在 PlayerView，也不进入 L1-L3；它们是隔离驱动信息。
+    """
+    from ai_eval.qreadout import q_state_features
+
+    snapshot = vteacher_view_snapshot(view)
+    for key in (
+        "public_counts",
+        "public_history",
+        "processing_concealed",
+        "borrowed_hand",
+        "processing",
+    ):
+        snapshot.pop(key, None)
+    snapshot["processing_count"] = len(view.processing)
+    snapshot["players"] = [
+        _vteacher_player_public_snapshot(player) for player in view.players
+    ]
+    l1_groups = {
+        "view": {key: snapshot.get(key) for key in ("seat", "variant")},
+        "turn": {"turn_seat": snapshot.get("turn_seat"), "phase": snapshot.get("phase")},
+        "zones": {
+            "deck_count": snapshot.get("deck_count"),
+            "discard": snapshot.get("discard"),
+            "processing_count": snapshot.get("processing_count"),
+        },
+        "players": snapshot.get("players"),
+        "self_hand": snapshot.get("self_hand"),
+        "visible_cards": {
+            "hero_zone_cards": snapshot.get("hero_zone_cards"),
+            "deck_top": snapshot.get("deck_top"),
+        },
+    }
+    history = {
+        "public_counts": vteacher_view_snapshot(view).get("public_counts"),
+        "public_history": vteacher_view_snapshot(view).get("public_history"),
+    }
+    q_features = q_state_features(view)
+    result: dict[str, Any] = {
+        "schema": "vteacher-h1-layers-v1",
+        "L1": {
+            "sha256": _canonical_value_digest(snapshot, name="L1_state"),
+            "groups": {
+                name: _canonical_value_digest(value, name=f"L1_{name}")
+                for name, value in l1_groups.items()
+            },
+        },
+        "L2": {
+            "sha256": _canonical_value_digest(history, name="L2_history"),
+        },
+        "L3": {
+            "sha256": _canonical_value_digest(q_features, name="L3_q_state_features"),
+            "features": q_features,
+        },
+    }
+    if include_values:
+        result["L1"]["state"] = snapshot
+        result["L2"]["value"] = history
+    return result
 
 
 def vteacher_boundary_flags(
@@ -4938,6 +5171,33 @@ def _short_branch_classify(
     )
 
 
+def _vteacher_h1_l4(classification: Mapping[str, Any]) -> dict[str, Any]:
+    """L4：冻结 V 的最终读数；独立 canonical SHA-256；不可读记原因、不补 0。"""
+    readout = classification.get("readout")
+    v = classification.get("v")
+    kind = classification.get("kind")
+    readable = bool(kind == "boundary" and isinstance(readout, Mapping) and v is not None)
+    if readable:
+        reason = None
+    elif kind == "terminal":
+        reason = "direct_terminal"
+    else:
+        reason = classification.get("reason") or (
+            "v_readout_unavailable" if kind == "boundary" else "readout_unavailable"
+        )
+    payload = {
+        "schema": "vteacher-h1-l4-v1",
+        "readable": readable,
+        "v": v if readable else None,
+        "readout": readout if readable else None,
+        "reason": reason,
+    }
+    return {
+        **payload,
+        "sha256": _canonical_value_digest(payload, name="L4_v"),
+    }
+
+
 def vteacher_short_branch(
     *,
     seed: int | str,
@@ -4954,8 +5214,15 @@ def vteacher_short_branch(
     step_limit: int | None = VTEACHER_MAX_STEPS,
     ask_limit: int | None = VTEACHER_MAX_ASKS,
     pack_card_count: int | None = None,
+    observe_next_actor: bool = False,
+    h1_step_limit: int | None = VTEACHER_H1_MAX_STEPS,
+    h1_ask_limit: int | None = VTEACHER_H1_MAX_ASKS,
 ) -> dict[str, Any]:
     """跑一条短推演分支：前缀重放 →（可选）可能局面采样 / 写回 / 回证 → 注入 → 到回合收尾。
+
+    - ``observe_next_actor=True``（02a H1 扩展）：H0 干净后不重置任何流，继续到下一名
+      实际行动者回合收尾，并返回 ``h1`` 子对象；H0 的顶层结果保持兼容。H1 的步数/询问
+      上限是**注入后的 H0+H1 总量**，前缀重放不计入；H0 仍受原 16,384 / 512 约束。
 
     - ``sample_hidden=True``（票 03 短推演 / 成本试算）：要求 ``research_slot_no`` / ``j``；
       隐藏采样用 ``research_seed("hidden", slot_no, j)``，注入后三座位 AI 用
@@ -4992,6 +5259,15 @@ def vteacher_short_branch(
         ask_limit = _strict_int(ask_limit, "ask_limit")
         if ask_limit < 0:
             raise ValueError(f"ask_limit 不能为负：{ask_limit}")
+    if observe_next_actor:
+        if h1_step_limit is not None:
+            h1_step_limit = _strict_int(h1_step_limit, "h1_step_limit")
+            if h1_step_limit <= 0:
+                raise ValueError(f"h1_step_limit 必须为正：{h1_step_limit}")
+        if h1_ask_limit is not None:
+            h1_ask_limit = _strict_int(h1_ask_limit, "h1_ask_limit")
+            if h1_ask_limit < 0:
+                raise ValueError(f"h1_ask_limit 不能为负：{h1_ask_limit}")
 
     import time
 
@@ -5163,8 +5439,183 @@ def vteacher_short_branch(
         dirty_problems=observer.dirty_problems,
         limit_kind=observer.limit_kind,
     )
+    h0_asks = post_asks
+    h0_layers: dict[str, Any] | None = None
+    h0_driver: dict[str, Any] | None = None
+    h1_payload: dict[str, Any] | None = None
+    h1_rollout_seconds = 0.0
+    if observe_next_actor:
+        h0_driver = vteacher_h1_driver_boundary(
+            engine,
+            root_round=root_round,
+            h0_turn_seq=root_turn_seq,
+            root_turn_extra=root_turn_extra,
+            root_seat=seat,
+        )
+        if not classification["boundary_dirty"] and not classification["limit_exceeded"]:
+            h0_view = project(
+                engine.state, seat, concealed_processing=engine.processing_concealed
+            )
+            h0_layers = vteacher_h1_layers(h0_view)
+            h0_layers["L4"] = _vteacher_h1_l4(classification)
+        can_continue = bool(
+            not engine.finished
+            and classification["boundary_hit"] is True
+            and not classification["boundary_dirty"]
+            and not classification["limit_exceeded"]
+        )
+        if not can_continue:
+            if engine.finished:
+                # H0 direct terminal / legal draw；H1 直接等于 H0。
+                h1_payload = {
+                    **classification,
+                    "target_turn_seq": None,
+                    "target_actor_seat": None,
+                    "same_actor": False,
+                    "same_as_h0": True,
+                    "target_missing": False,
+                    "steps": observer.steps,
+                    "asks": h0_asks,
+                    "layers": h0_layers,
+                    "driver": h0_driver,
+                }
+            else:
+                reason = (
+                    "h0_boundary_dirty"
+                    if classification["boundary_dirty"]
+                    else "h0_limit_exceeded"
+                    if classification["limit_exceeded"]
+                    else "h0_observation_invalid"
+                )
+                h1_payload = {
+                    "kind": "fallback",
+                    "reason": reason,
+                    "u": None,
+                    "u0": None,
+                    "u0_reason": None,
+                    "v": None,
+                    "readout": None,
+                    "terminal": None,
+                    "direct_terminal": False,
+                    "boundary_hit": False,
+                    "boundary_dirty": False,
+                    "dirty_problems": [],
+                    "limit_exceeded": classification["limit_exceeded"],
+                    "root_actor_dead": bool(classification.get("root_actor_dead")),
+                    "camp_extinct_unfinished": False,
+                    "flags": {},
+                    "readout_failure": None,
+                    "target_turn_seq": None,
+                    "target_actor_seat": None,
+                    "same_actor": False,
+                    "same_as_h0": False,
+                    "target_missing": False,
+                    "steps": observer.steps,
+                    "asks": h0_asks,
+                    "layers": None,
+                    "driver": h0_driver,
+                }
+        else:
+            t_h1_start = time.perf_counter()
+            h1_observer = VTeacherNextActorTurnEndObserver(
+                engine,
+                h0_turn_seq=root_turn_seq,
+                root_seat=seat,
+                prior_steps=observer.steps,
+                step_limit=h1_step_limit,
+                ask_limit=h1_ask_limit,
+                ask_count=lambda: post_asks,
+            )
+            try:
+                engine.run(
+                    [_Post(inner_seat) for inner_seat in range(3)],
+                    stop_when=h1_observer,
+                )
+            except VTeacherDataError:
+                raise
+            except Exception as error:  # noqa: BLE001
+                raise VTeacherDataError(
+                    "branch_incomplete",
+                    f"H1 推演异常：{type(error).__name__}: {error}",
+                ) from error
+            h1_rollout_seconds = time.perf_counter() - t_h1_start
+            if h1_observer.target_missing:
+                h1_classification = {
+                    "kind": "fallback",
+                    "reason": "h1_target_missing",
+                    "u": None,
+                    "u0": None,
+                    "u0_reason": None,
+                    "v": None,
+                    "readout": None,
+                    "terminal": None,
+                    "direct_terminal": False,
+                    "boundary_hit": False,
+                    "boundary_dirty": False,
+                    "dirty_problems": [],
+                    "limit_exceeded": False,
+                    "root_actor_dead": bool(classification.get("root_actor_dead")),
+                    "camp_extinct_unfinished": False,
+                    "flags": {},
+                    "readout_failure": None,
+                }
+            else:
+                h1_classification = _short_branch_classify(
+                    engine=engine,
+                    root_seat=seat,
+                    root_side=root_side,
+                    root_v=root_v,
+                    root_failure_reason=root_failure_reason,
+                    seats_by_side=seats_by_side,
+                    root_turn_seq=root_turn_seq,
+                    root_round=root_round,
+                    root_turn_extra=root_turn_extra,
+                    hit=h1_observer.hit,
+                    dirty=h1_observer.dirty,
+                    dirty_problems=h1_observer.dirty_problems,
+                    limit_kind=h1_observer.limit_kind,
+                )
+            h1_reason = h1_classification.get("reason")
+            if h1_observer.limit_kind:
+                h1_reason = "h1_limit_exceeded"
+                h1_classification = {**h1_classification, "reason": h1_reason}
+            elif h1_observer.dirty:
+                h1_reason = "h1_boundary_dirty"
+                h1_classification = {**h1_classification, "reason": h1_reason}
+            h1_layers = None
+            if (
+                not h1_observer.limit_kind
+                and not h1_observer.dirty
+                and not h1_observer.target_missing
+            ):
+                h1_view = project(
+                    engine.state, seat, concealed_processing=engine.processing_concealed
+                )
+                h1_layers = vteacher_h1_layers(h1_view)
+                h1_layers["L4"] = _vteacher_h1_l4(h1_classification)
+            h1_driver = vteacher_h1_driver_boundary(
+                engine,
+                root_round=root_round,
+                h0_turn_seq=root_turn_seq,
+                root_turn_extra=root_turn_extra,
+                root_seat=seat,
+            )
+            h1_payload = {
+                **h1_classification,
+                "target_turn_seq": h1_observer.target_turn_seq,
+                "target_actor_seat": h1_observer.target_actor_seat,
+                "same_actor": h1_observer.same_actor,
+                "same_as_h0": False,
+                "target_missing": h1_observer.target_missing,
+                "steps": observer.steps + h1_observer.steps,
+                "asks": post_asks,
+                "layers": h1_layers,
+                "driver": h1_driver,
+            }
+            if h1_payload["target_missing"] and h1_payload.get("kind") == "fallback":
+                h1_payload["reason"] = "h1_target_missing"
     t_end = time.perf_counter()
-    return {
+    result = {
         **classification,
         "seed": vteacher_seed_int(seed),
         "seq": int(seq),
@@ -5191,8 +5642,17 @@ def vteacher_short_branch(
         "prefix_asks": prefix["prefix_asks"],
         "injected_ask": 1,
         "steps": observer.steps,
-        "asks": post_asks,
+        "asks": h0_asks,
     }
+    if observe_next_actor:
+        result["r"] = None
+        result["h0_asks"] = h0_asks
+        result["h0_layers"] = h0_layers
+        result["h0_driver"] = h0_driver
+        result["h1"] = h1_payload
+        result["timings"]["h1_rollout"] = round(h1_rollout_seconds, 6)
+        vteacher_h1_branch_contract(result)
+    return result
 
 
 def vteacher_short_point_from_branches(
@@ -5410,6 +5870,668 @@ def vteacher_short_point_from_branches(
     }
 
 
+_H1_DRIVER_KEYS = (
+    "turn_seq",
+    "round",
+    "turn_extra",
+    "extra_turns_pending",
+    "round_boundary",
+    "round_advanced",
+)
+
+
+def _h1_driver_ok(driver: Any) -> bool:
+    return bool(
+        isinstance(driver, Mapping)
+        and set(driver) == set(_H1_DRIVER_KEYS)
+        and type(driver.get("turn_seq")) is int
+        and type(driver.get("round")) is int
+        and type(driver.get("turn_extra")) is bool
+        and type(driver.get("extra_turns_pending")) is int
+        and type(driver.get("round_boundary")) is bool
+        and type(driver.get("round_advanced")) is bool
+    )
+
+
+_H1_READOUT_KEYS = {
+    "root_seat",
+    "camp",
+    "side",
+    "v",
+    "p_landlord",
+    "p_farmer",
+    "p_actor_side",
+}
+_H1_FEATURE_PREFIXES = (
+    "s|hp|",
+    "s|armor|",
+    "s|equip_count|",
+    "s|alive|",
+    "s|hand_count|",
+    "s|phase|",
+    "s|own_hand|",
+)
+_H1_FEATURE_RELATIONS = {"self", "known_ally", "known_enemy", "unknown"}
+_H1_FORBIDDEN_FEATURE_TOKENS = (
+    "public_history",
+    "public_counts",
+    "processing",
+    "borrowed_hand",
+    "turn_seq",
+    "turn_extra",
+    "extra_turns_pending",
+    "round_boundary",
+    "round_advanced",
+    "history",
+    "hidden",
+    "readout",
+    "p_landlord",
+    "p_farmer",
+    "p_actor_side",
+    "root_v",
+)
+
+
+def _h1_features_problem(features: Any) -> str | None:
+    if not isinstance(features, Mapping) or not features:
+        return "L3 features 为空或不是对象"
+    for key, value in features.items():
+        if not isinstance(key, str) or not key:
+            return "L3 feature 键非法"
+        if any(token in key for token in _H1_FORBIDDEN_FEATURE_TOKENS):
+            return f"L3 feature 含禁项：{key}"
+        if key not in ("s|actor_landlord", "s|deck_count") and not key.startswith(_H1_FEATURE_PREFIXES):
+            return f"L3 feature 结构非法：{key}"
+        if type(value) is bool or not isinstance(value, (int, float)):
+            return f"L3 feature 值非数字：{key}"
+        if not math.isfinite(float(value)) or float(value) <= 0.0:
+            return f"L3 feature 值非正/非有限：{key}"
+        if key.endswith("|") and key not in ("s|phase|",):
+            return f"L3 feature 缺后缀：{key}"
+        if key.startswith(("s|hp|", "s|armor|", "s|equip_count|", "s|alive|", "s|hand_count|")):
+            if key.rsplit("|", 1)[1] not in _H1_FEATURE_RELATIONS:
+                return f"L3 关系后缀非法：{key}"
+        if key.startswith("s|phase|") and not key[len("s|phase|") :]:
+            return "L3 phase 后缀为空"
+        if key.startswith("s|own_hand|") and not key[len("s|own_hand|") :]:
+            return "L3 own_hand 后缀为空"
+    return None
+
+
+def _h1_readout_problem(
+    readout: Any,
+    *,
+    seat: Any,
+    root_side: Any,
+    root_camp: Any,
+    u: Any,
+    v: Any,
+) -> str | None:
+    if not isinstance(readout, Mapping):
+        return "readout 不是对象"
+    if set(readout) != _H1_READOUT_KEYS:
+        return "readout 字段集合非法"
+    if readout.get("root_seat") != seat:
+        return "readout.root_seat 与根座位不一致"
+    if root_side not in ("ally", "enemy") or root_camp not in ("landlord", "farmer"):
+        return "root_side / root_camp 非法"
+    if root_camp == "landlord" and root_side != "enemy":
+        return "root_camp / root_side 不一致"
+    if root_camp == "farmer" and root_side != "ally":
+        return "root_camp / root_side 不一致"
+    if readout.get("camp") != root_camp or readout.get("side") != root_side:
+        return "readout camp/side 与根阵营不一致"
+    numbers = [
+        readout.get("v"),
+        readout.get("p_landlord"),
+        readout.get("p_farmer"),
+        readout.get("p_actor_side"),
+    ]
+    if any(
+        type(value) is bool
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or not 0.0 <= float(value) <= 1.0
+        for value in numbers
+    ):
+        return "readout 概率字段非法"
+    p_landlord = float(readout["p_landlord"])
+    p_farmer = float(readout["p_farmer"])
+    p_actor = float(readout["p_actor_side"])
+    if not math.isclose(p_landlord + p_farmer, 1.0, abs_tol=1e-9):
+        return "readout 概率不归一"
+    expected_actor = p_landlord if root_side == "enemy" else p_farmer
+    if not math.isclose(p_actor, expected_actor, abs_tol=1e-9):
+        return "readout p_actor_side 不一致"
+    if not math.isclose(float(readout["v"]), expected_actor, abs_tol=1e-9):
+        return "readout.v 不一致"
+    if u is None or v is None or float(u) != float(v) or not math.isclose(float(u), float(readout["v"]), abs_tol=1e-9):
+        return "boundary U/V/readout.v 不一致"
+    return None
+
+
+def _h1_layers_problem(layers: Any, *, kind: str) -> str | None:
+    if not isinstance(layers, Mapping):
+        return "四层摘要缺失"
+    if layers.get("schema") != "vteacher-h1-layers-v1":
+        return "四层摘要 schema 非法"
+    for name in ("L1", "L2", "L3", "L4"):
+        if not isinstance(layers.get(name), Mapping):
+            return f"缺 {name}"
+        sha = layers[name].get("sha256")
+        if not isinstance(sha, str) or len(sha) != 64:
+            return f"{name}.sha256 非法"
+    if set(layers["L1"].get("groups", {})) != {
+        "view", "turn", "zones", "players", "self_hand", "visible_cards",
+    }:
+        return "L1.groups 非法"
+    features = layers["L3"].get("features")
+    problem = _h1_features_problem(features)
+    if problem:
+        return problem
+    if layers["L3"]["sha256"] != _canonical_value_digest(features, name="L3_q_state_features"):
+        return "L3 摘要与 features 不一致"
+    l4 = layers["L4"]
+    if l4.get("schema") != "vteacher-h1-l4-v1":
+        return "L4 schema 非法"
+    if type(l4.get("readable")) is not bool:
+        return "L4.readable 非法"
+    if kind == "boundary":
+        if l4.get("readable") is not True:
+            return "boundary 的 L4 不可读"
+        if l4.get("reason") is not None:
+            return "boundary 的 L4 带不可读原因"
+    else:
+        if l4.get("readable") is not False:
+            return f"{kind} 的 L4 必须不可读"
+        if l4.get("v") is not None or l4.get("readout") is not None:
+            return "不可读 L4 却带 V/readout"
+        if l4.get("reason") is None:
+            return "不可读 L4 缺原因"
+    payload = {
+        "schema": "vteacher-h1-l4-v1",
+        "readable": l4.get("readable"),
+        "v": l4.get("v"),
+        "readout": l4.get("readout"),
+        "reason": l4.get("reason"),
+    }
+    if l4.get("sha256") != _canonical_value_digest(payload, name="L4_v"):
+        return "L4 摘要与内容不一致"
+    return None
+
+
+def _h1_terminal_problem(
+    terminal: Any,
+    *,
+    kind: str,
+    u: Any,
+    root_side: Any,
+) -> str | None:
+    if kind == "terminal":
+        if not isinstance(terminal, Mapping):
+            return "terminal 分支缺 terminal 标签"
+        if terminal.get("kind") != "terminal":
+            return "terminal.kind 不是 terminal"
+        if terminal.get("reason") is not None:
+            return "terminal.reason 非 None"
+        if terminal.get("outcome") != "winner":
+            return "terminal.outcome 不是 winner"
+        if type(terminal.get("won")) is not bool:
+            return "terminal.won 不是严格布尔"
+        winner_side = terminal.get("winner_side")
+        if winner_side not in ("ally", "enemy"):
+            return "terminal.winner_side 非法"
+        if root_side not in ("ally", "enemy"):
+            return "root_side 非法"
+        won = winner_side == root_side
+        if terminal.get("won") is not won:
+            return "terminal.won 与 root_side / winner_side 不一致"
+        if terminal.get("u") != u or type(u) is bool or not isinstance(u, (int, float)):
+            return "terminal.u 与 U 不一致"
+        expected_u = 1.0 if won else 0.0
+        if float(u) != expected_u:
+            return "U 与 root_side / winner_side 不一致"
+        if "u" not in terminal:
+            return "terminal 缺 u 键"
+        winners = terminal.get("winners")
+        if not isinstance(winners, (list, tuple)) or not winners:
+            return "terminal.winners 非法"
+        if any(type(seat) is not int or seat < 0 for seat in winners):
+            return "terminal.winners 座位非法"
+        if len(set(winners)) != len(winners):
+            return "terminal.winners 重复"
+        return None
+    if kind == "fallback":
+        if not isinstance(terminal, Mapping):
+            return "legal_draw 缺合法 terminal 对象"
+        if terminal.get("kind") != "fallback" or terminal.get("reason") != "legal_draw":
+            return "fallback terminal 标签非法"
+        for forbidden in ("winner_side", "winners", "won"):
+            if forbidden in terminal:
+                return f"legal_draw terminal 含胜方矛盾字段 {forbidden}"
+        if "u" not in terminal:
+            return "legal_draw terminal 缺 u 键"
+        if terminal.get("u") is not None:
+            return "legal_draw terminal.u 非 None"
+        if terminal.get("outcome") != "draw":
+            return "legal_draw terminal.outcome 不是 draw"
+        if "draw_reason" not in terminal:
+            return "legal_draw terminal 缺 draw_reason"
+        if terminal.get("draw_reason") is not None and not isinstance(terminal.get("draw_reason"), str):
+            return "legal_draw draw_reason 非法"
+        return None
+    return None
+
+
+def vteacher_h1_branch_contract(branch: Mapping[str, Any]) -> None:
+    """H1 分支完整契约：H0/H1 分类、U/V、原因、终局、四层摘要、目标与衔接。
+
+    任何矛盾载荷抛 :class:`VTeacherDataError`（数据错误）；合法观测回退不在此处吞掉。
+    """
+    if not isinstance(branch, Mapping):
+        raise VTeacherDataError("validation_failed", "H1 分支不是对象")
+    h1 = branch.get("h1")
+    if not isinstance(h1, Mapping):
+        raise VTeacherDataError("branch_incomplete", "H1 分支缺 h1 子对象")
+    for label, row in (("H0", branch), ("H1", h1)):
+        if row.get("kind") not in ("boundary", "terminal", "fallback"):
+            raise VTeacherDataError("validation_failed", f"{label}.kind 非法")
+        if type(row.get("root_actor_dead")) is not bool:
+            raise VTeacherDataError("validation_failed", f"{label}.root_actor_dead 非布尔")
+        if type(row.get("direct_terminal")) is not bool:
+            raise VTeacherDataError("validation_failed", f"{label}.direct_terminal 非布尔")
+        if type(row.get("boundary_hit")) is not bool:
+            raise VTeacherDataError("validation_failed", f"{label}.boundary_hit 非布尔")
+        if type(row.get("boundary_dirty")) is not bool:
+            raise VTeacherDataError("validation_failed", f"{label}.boundary_dirty 非布尔")
+        if type(row.get("limit_exceeded")) is not bool:
+            raise VTeacherDataError("validation_failed", f"{label}.limit_exceeded 非布尔")
+        if "u" not in row:
+            raise VTeacherDataError("validation_failed", f"{label} 缺 u 键")
+        if row.get("kind") in ("boundary", "terminal"):
+            if row.get("u") is None or isinstance(row.get("u"), bool) or not isinstance(row.get("u"), (int, float)):
+                raise VTeacherDataError("validation_failed", f"{label} 缺严格数字 U")
+            if not 0.0 <= float(row["u"]) <= 1.0:
+                raise VTeacherDataError("validation_failed", f"{label} U 越界")
+        if row.get("kind") == "fallback" and row.get("u") is not None:
+            raise VTeacherDataError("validation_failed", f"{label} 回退却带 U")
+    if branch.get("root_side") not in ("ally", "enemy"):
+        raise VTeacherDataError("validation_failed", "root_side 非法")
+    if branch.get("root_camp") not in ("landlord", "farmer"):
+        raise VTeacherDataError("validation_failed", "root_camp 非法")
+    if (branch.get("root_camp") == "landlord") != (branch.get("root_side") == "enemy"):
+        raise VTeacherDataError("validation_failed", "root_side / root_camp 不一致")
+    for label, row in (("H0", branch), ("H1", h1)):
+        kind = row["kind"]
+        if kind == "boundary":
+            if row.get("reason") is not None:
+                raise VTeacherDataError("validation_failed", f"{label} boundary 带 reason")
+            if row.get("boundary_hit") is not True:
+                raise VTeacherDataError("validation_failed", f"{label} boundary 未标记 boundary_hit")
+            if (
+                row.get("v") is None
+                or isinstance(row.get("v"), bool)
+                or not isinstance(row.get("v"), (int, float))
+                or not 0.0 <= float(row["v"]) <= 1.0
+                or not isinstance(row.get("readout"), Mapping)
+            ):
+                raise VTeacherDataError("validation_failed", f"{label} boundary 缺合法 V/readout")
+            problem = _h1_readout_problem(
+                row.get("readout"),
+                seat=branch.get("seat"),
+                root_side=branch.get("root_side"),
+                root_camp=branch.get("root_camp"),
+                u=row.get("u"),
+                v=row.get("v"),
+            )
+            if problem:
+                raise VTeacherDataError("validation_failed", f"{label} boundary {problem}")
+            if row.get("direct_terminal") or row.get("boundary_dirty") or row.get("limit_exceeded") or row.get("root_actor_dead"):
+                raise VTeacherDataError("validation_failed", f"{label} boundary 状态矛盾")
+        elif kind == "terminal":
+            if row.get("reason") is not None or row.get("v") is not None or row.get("readout") is not None:
+                raise VTeacherDataError("validation_failed", f"{label} terminal 带 V/reason")
+            if row.get("direct_terminal") is not True:
+                raise VTeacherDataError("validation_failed", f"{label} terminal 缺 direct_terminal")
+            if row.get("boundary_dirty") or row.get("limit_exceeded") or row.get("root_actor_dead"):
+                raise VTeacherDataError("validation_failed", f"{label} terminal 状态矛盾")
+            problem = _h1_terminal_problem(
+                row.get("terminal"),
+                kind=kind,
+                u=row.get("u"),
+                root_side=branch.get("root_side"),
+            )
+            if problem:
+                raise VTeacherDataError("validation_failed", f"{label} {problem}")
+        else:
+            if row.get("v") is not None or row.get("readout") is not None:
+                raise VTeacherDataError("validation_failed", f"{label} fallback 带 V/readout")
+            reason = row.get("reason")
+            allowed = VTEACHER_FALLBACK_REASONS if label == "H0" else VTEACHER_H1_FALLBACK_REASONS
+            if reason not in allowed:
+                raise VTeacherDataError("validation_failed", f"{label} 未知回退原因 {reason!r}")
+            if reason == "legal_draw":
+                if not row.get("direct_terminal"):
+                    raise VTeacherDataError("validation_failed", f"{label} legal_draw 缺 direct_terminal")
+                if "terminal" not in row:
+                    raise VTeacherDataError("validation_failed", f"{label} legal_draw 缺 terminal 键")
+                for forbidden in ("winner_side", "winners", "won"):
+                    if forbidden in row:
+                        raise VTeacherDataError(
+                            "validation_failed",
+                            f"{label} legal_draw 含胜方矛盾字段 {forbidden}",
+                        )
+                problem = _h1_terminal_problem(
+                    row.get("terminal"),
+                    kind="fallback",
+                    u=row.get("u"),
+                    root_side=branch.get("root_side"),
+                )
+                if problem:
+                    raise VTeacherDataError("validation_failed", f"{label} legal_draw {problem}")
+            elif row.get("direct_terminal"):
+                raise VTeacherDataError("validation_failed", f"{label} 非 legal_draw 回退却 direct_terminal")
+    if not isinstance(branch.get("flags"), Mapping) or type(branch["flags"].get("root_turn_seq")) is not int:
+        raise VTeacherDataError("validation_failed", "H0 flags.root_turn_seq 缺失")
+    h0_turn_seq = branch["flags"]["root_turn_seq"]
+    h0_layers_present = branch.get("h0_layers") is not None
+    if not (branch.get("boundary_dirty") or branch.get("limit_exceeded")) and not h0_layers_present:
+        raise VTeacherDataError("validation_failed", "可读 H0 缺四层摘要")
+    if h0_layers_present:
+        problem = _h1_layers_problem(branch.get("h0_layers"), kind=branch["kind"])
+        if problem:
+            raise VTeacherDataError("validation_failed", f"H0 四层摘要：{problem}")
+        l4 = branch["h0_layers"]["L4"]
+        if branch["kind"] == "boundary":
+            if l4.get("v") != branch.get("v") or l4.get("readout") != branch.get("readout"):
+                raise VTeacherDataError("validation_failed", "H0 L4 与 boundary 读数不一致")
+        else:
+            expected = (
+                "direct_terminal"
+                if branch["kind"] == "terminal"
+                else (branch.get("reason") or "readout_unavailable")
+            )
+            if l4.get("reason") != expected:
+                raise VTeacherDataError("validation_failed", "H0 L4 不可读原因与类别不一致")
+    # 驱动边界信息
+    if not _h1_driver_ok(branch.get("h0_driver")) or not _h1_driver_ok(h1.get("driver")):
+        raise VTeacherDataError("validation_failed", "H0/H1 驱动边界诊断不完整")
+    if type(h1.get("steps")) is not int or type(h1.get("asks")) is not int:
+        raise VTeacherDataError("validation_failed", "H1 steps/asks 非整数")
+    if branch.get("steps") is not None and type(branch.get("steps")) is not int:
+        raise VTeacherDataError("validation_failed", "H0 steps 非整数")
+    # H0/H1 衔接
+    h0_kind = branch["kind"]
+    h0_finished = h0_kind == "terminal" or branch.get("reason") == "legal_draw"
+    same_as_h0 = h1.get("same_as_h0")
+    if type(same_as_h0) is not bool:
+        raise VTeacherDataError("validation_failed", "H1 same_as_h0 非布尔")
+    if h0_finished:
+        if not same_as_h0:
+            raise VTeacherDataError("validation_failed", "H0 已终局但 H1 未标记 same_as_h0")
+        if h1.get("kind") != h0_kind or h1.get("u") != branch.get("u") or h1.get("reason") != branch.get("reason"):
+            raise VTeacherDataError("validation_failed", "H0 终局与 H1 读数不一致")
+    elif same_as_h0:
+        raise VTeacherDataError("validation_failed", "H0 未终局却 same_as_h0")
+    if not branch.get("boundary_hit") and branch.get("kind") != "terminal" and not h0_finished:
+        if h1.get("reason") != "h0_observation_invalid" and h1.get("reason") != "h0_limit_exceeded" and h1.get("reason") != "h0_boundary_dirty":
+            raise VTeacherDataError("validation_failed", "H0 无效但 H1 原因未标记 h0_*")
+    if branch.get("boundary_dirty") and h1.get("reason") != "h0_boundary_dirty":
+        raise VTeacherDataError("validation_failed", "H0 dirty 与 H1 原因不一致")
+    if branch.get("limit_exceeded") and h1.get("reason") != "h0_limit_exceeded":
+        raise VTeacherDataError("validation_failed", "H0 超限与 H1 原因不一致")
+    # target 信息
+    target_missing = h1.get("target_missing")
+    if type(target_missing) is not bool:
+        raise VTeacherDataError("validation_failed", "H1 target_missing 非布尔")
+    if h1.get("reason") == "h1_target_missing":
+        if not target_missing or h1.get("target_actor_seat") is not None:
+            raise VTeacherDataError("validation_failed", "target missing 字段矛盾")
+    elif target_missing:
+        raise VTeacherDataError("validation_failed", "target_missing 与原因不一致")
+    if same_as_h0 or h1.get("reason") in ("h0_boundary_dirty", "h0_limit_exceeded", "h0_observation_invalid"):
+        if h1.get("target_turn_seq") is not None or h1.get("target_actor_seat") is not None or h1.get("same_actor"):
+            raise VTeacherDataError("validation_failed", "无目标分支却带 target 信息")
+    elif h1["kind"] == "boundary":
+        if h1.get("target_turn_seq") != h0_turn_seq + 1:
+            raise VTeacherDataError("validation_failed", "H1 target_turn_seq 不是 H0 下一回合")
+        if type(h1.get("target_actor_seat")) is not int or not 0 <= h1["target_actor_seat"] < 3:
+            raise VTeacherDataError("validation_failed", "H1 target_actor_seat 非法")
+        if h1.get("same_actor") != (h1["target_actor_seat"] == branch.get("seat")):
+            raise VTeacherDataError("validation_failed", "H1 same_actor 与 actor 不一致")
+    elif h1.get("reason") == "h1_target_missing":
+        if h1.get("target_turn_seq") != h0_turn_seq + 1:
+            raise VTeacherDataError("validation_failed", "H1 target missing 的 target_turn_seq 不衔接")
+        if h1.get("target_actor_seat") is not None or h1.get("same_actor"):
+            raise VTeacherDataError("validation_failed", "H1 target missing 却带 actor")
+    elif h1.get("target_turn_seq") is not None and h1.get("target_turn_seq") != h0_turn_seq + 1:
+        raise VTeacherDataError("validation_failed", "H1 target_turn_seq 与 H0 不衔接")
+    # H1 四层摘要
+    h1_layers = h1.get("layers")
+    h1_layer_required = bool(
+        not (h1.get("limit_exceeded") or h1.get("boundary_dirty") or target_missing)
+        and h1.get("reason") not in ("h0_boundary_dirty", "h0_limit_exceeded", "h0_observation_invalid")
+    )
+    if h1_layer_required and h1_layers is None:
+        raise VTeacherDataError("validation_failed", "可读 H1 缺四层摘要")
+    if h1_layers is not None:
+        problem = _h1_layers_problem(h1_layers, kind=h1["kind"])
+        if problem:
+            raise VTeacherDataError("validation_failed", f"H1 四层摘要：{problem}")
+        l4 = h1_layers["L4"]
+        if h1["kind"] == "boundary":
+            if l4.get("v") != h1.get("v") or l4.get("readout") != h1.get("readout"):
+                raise VTeacherDataError("validation_failed", "H1 L4 与 boundary 读数不一致")
+        else:
+            expected = (
+                "direct_terminal"
+                if h1["kind"] == "terminal"
+                else (h1.get("reason") or "readout_unavailable")
+            )
+            if l4.get("reason") != expected:
+                raise VTeacherDataError("validation_failed", "L4 不可读原因与 H1 类别不一致")
+    if h0_layers_present and not (h1.get("limit_exceeded") or h1.get("boundary_dirty") or target_missing) and h1.get("reason") not in ("h0_boundary_dirty", "h0_limit_exceeded", "h0_observation_invalid"):
+        # 该边界需要两层同时可用于 H0/H1 收敛比较；层结构已在上面校验。
+        pass
+
+
+def vteacher_h1_point_from_branches(
+    *,
+    slot_no: int,
+    seed: int | str,
+    seq: int,
+    seat: int,
+    expected_candidates: Sequence[str],
+    action_a: str,
+    action_b: str,
+    branches: Sequence[Mapping[str, Any]],
+    role: str | None = None,
+) -> dict[str, Any]:
+    """将 16 条 H1 短支（8j × A/B）合成为 H1 点 / 选择；不算 C0（H1 spec §4.1）。
+
+    每条顶层 H0 分支必须带 ``h1`` 子对象（``vteacher_short_branch(observe_next_actor=True)``）。
+    合法观测回退（H0/H1 回退、阵亡、合法平局）进入该点；缺支 / 缺配对 / 非法动作 / 字段
+    类型错 / 未知回退原因 / 摘要/绑定错是数据错误，立即抛出。
+    """
+    slot = _bounded_int(slot_no, "slot_no", low=0, high=VTEACHER_SLOT_TOTAL - 1)
+    deal = vteacher_seed_int(seed)
+    target_seq = _strict_int(seq, "seq")
+    target_seat = _strict_int(seat, "seat")
+    a_text, b_text = str(action_a), str(action_b)
+    if a_text == b_text:
+        raise ValueError("A 与 B 必须不同（冻结清单要求 A != B）")
+    expected = [str(item) for item in expected_candidates]
+    if a_text not in expected or b_text not in expected:
+        raise ValueError("A / B 必须都在冻结候选表里")
+    if isinstance(branches, (str, bytes)) or not isinstance(branches, Sequence):
+        raise VTeacherDataError("pair_missing", f"点 {slot} 缺分支序列")
+    if len(branches) != VTEACHER_SHORT_SAMPLES * 2:
+        raise VTeacherDataError(
+            "pair_missing",
+            f"点 {slot} 需要 {VTEACHER_SHORT_SAMPLES * 2} 条 H1 分支：得到 {len(branches)}",
+        )
+    pairs: dict[int, dict[str, Mapping[str, Any]]] = {}
+    for branch_index, branch in enumerate(branches):
+        if not isinstance(branch, Mapping):
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} branches[{branch_index}] 不是对象"
+            )
+        label = branch.get("slot")
+        if label not in ("A", "B"):
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} branches[{branch_index}].slot 非法"
+            )
+        sample_j = branch.get("j")
+        if type(sample_j) is not int or not 0 <= sample_j < VTEACHER_SHORT_SAMPLES:
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 分支 j 非法：{sample_j!r}"
+            )
+        if label in pairs.get(sample_j, {}):
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} j={sample_j} 重复 {label} 分支"
+            )
+        expected_action = a_text if label == "A" else b_text
+        try:
+            if vteacher_seed_int(branch.get("seed")) != deal:
+                raise VTeacherDataError("validation_failed", f"点 {slot} 分支 seed 不一致")
+        except ValueError as error:
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 分支 seed 非法：{error}"
+            ) from error
+        for key, want in (("seq", target_seq), ("seat", target_seat)):
+            if type(branch.get(key)) is not int or branch.get(key) != want:
+                raise VTeacherDataError(
+                    "validation_failed", f"点 {slot} 分支 {key} 与点不一致"
+                )
+        if branch.get("action") != expected_action:
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 分支 action 与冻结 A/B 不一致"
+            )
+        if type(branch.get("action_index")) is not int or branch.get(
+            "action_index"
+        ) != expected.index(expected_action):
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 分支 action_index 与候选表不一致"
+            )
+        if branch.get("sample_hidden") is not True:
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} H1 分支必须 sample_hidden=True"
+            )
+        if role is not None and branch.get("role") != role:
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} 分支 role 与点不一致"
+            )
+        h1 = branch.get("h1")
+        if not isinstance(h1, Mapping):
+            raise VTeacherDataError("branch_incomplete", f"点 {slot} 分支缺 H1 结果")
+        vteacher_h1_branch_contract(branch)
+        if type(h1.get("root_actor_dead")) is not bool:
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} H1 root_actor_dead 不是严格布尔"
+            )
+        if h1.get("kind") not in ("boundary", "terminal", "fallback"):
+            raise VTeacherDataError(
+                "validation_failed", f"点 {slot} H1 kind 非法：{h1.get('kind')!r}"
+            )
+        if h1.get("u") is not None:
+            if not isinstance(h1.get("u"), (int, float)) or isinstance(h1.get("u"), bool):
+                raise VTeacherDataError(
+                    "validation_failed", f"点 {slot} H1 u 不是数字"
+                )
+            if not 0.0 <= float(h1["u"]) <= 1.0:
+                raise VTeacherDataError("validation_failed", f"点 {slot} H1 u 越界")
+        elif not h1.get("reason"):
+            raise VTeacherDataError(
+                "branch_incomplete", f"点 {slot} H1 分支缺 U 且无回退原因"
+            )
+        pairs.setdefault(sample_j, {})[str(label)] = branch
+    role_value = role
+    if role_value is None:
+        role_value = next(
+            (branch.get("role") for branch in branches if branch.get("role") is not None),
+            None,
+        )
+    if role_value is None or role_value not in VTEACHER_ROLES:
+        raise VTeacherDataError("state_mismatch", f"无法确定点 {slot} 的身份层")
+    deltas: list[float | None] = []
+    reasons: set[str] = set()
+    root_actor_dead = False
+    h1_direct = False
+    h0_direct = False
+    h1_targets: list[dict[str, Any]] = []
+    for sample_j in range(VTEACHER_SHORT_SAMPLES):
+        pair = pairs.get(sample_j, {})
+        a_branch = pair.get("A")
+        b_branch = pair.get("B")
+        if a_branch is None or b_branch is None:
+            raise VTeacherDataError("pair_missing", f"点 {slot} j={sample_j} 缺 A/B 配对")
+        h1_a = a_branch["h1"]
+        h1_b = b_branch["h1"]
+        if h1_a.get("u") is None or h1_b.get("u") is None:
+            deltas.append(None)
+        else:
+            deltas.append(float(h1_b["u"]) - float(h1_a["u"]))
+        for h1 in (h1_a, h1_b):
+            root_actor_dead = root_actor_dead or bool(h1.get("root_actor_dead"))
+            if h1.get("direct_terminal") is True:
+                h1_direct = True
+            if h1.get("u") is None:
+                reason = h1.get("reason")
+                if reason not in VTEACHER_H1_FALLBACK_REASONS:
+                    raise VTeacherDataError(
+                        "validation_failed", f"点 {slot} 未知 H1 回退原因：{reason!r}"
+                    )
+                reasons.add(str(reason))
+        if a_branch.get("direct_terminal") is True or b_branch.get("direct_terminal") is True:
+            h0_direct = True
+        h1_targets.append(
+            {
+                "j": sample_j,
+                "A_target": h1_a.get("target_actor_seat"),
+                "B_target": h1_b.get("target_actor_seat"),
+                "A_same_actor": h1_a.get("same_actor"),
+                "B_same_actor": h1_b.get("same_actor"),
+            }
+        )
+    if root_actor_dead:
+        reasons.add("root_actor_dead")
+    ordered = [reason for reason in VTEACHER_H1_FALLBACK_REASONS if reason in reasons]
+    choice = _short_choice_from_deltas(deltas, ordered, forced_a=root_actor_dead)
+    root_v = branches[0].get("root_v")
+    return {
+        "slot_no": slot,
+        "seed": deal,
+        "seq": target_seq,
+        "seat": target_seat,
+        "role": role_value,
+        "A": {"action": a_text, "index": expected.index(a_text)},
+        "B": {"action": b_text, "index": expected.index(b_text)},
+        "root_side": branches[0].get("root_side"),
+        "root_camp": branches[0].get("root_camp"),
+        "root_v": root_v,
+        "root_reading_failure": branches[0].get("root_reading_failure"),
+        "d": deltas,
+        "C": choice["choice"],
+        "C_raw": choice["raw"],
+        "m1": choice["m1"],
+        "m2": choice["m2"],
+        "z": 1 if choice["choice"] == "B" else 0,
+        "half_agree": choice["half_agree"],
+        "root_actor_dead": root_actor_dead,
+        "fallback_reasons": ordered,
+        "forced_a": root_actor_dead,
+        "h0_direct_terminal": h0_direct,
+        "h1_direct_terminal": h1_direct,
+        "h1_targets": h1_targets,
+        "branches": list(branches),
+        "branches_count": len(branches),
+        "max_steps": max(int(branch["h1"]["steps"]) for branch in branches),
+        "max_asks": max(int(branch["h1"]["asks"]) for branch in branches),
+        "max_prefix_steps": max(int(branch["prefix_steps"]) for branch in branches),
+        "max_prefix_asks": max(int(branch["prefix_asks"]) for branch in branches),
+    }
+
+
 def vteacher_short_rollout_point(
     *,
     slot_no: int,
@@ -5465,6 +6587,69 @@ def vteacher_short_rollout_point(
             )
             branches.append(branch)
     return vteacher_short_point_from_branches(
+        slot_no=slot,
+        seed=deal,
+        seq=target_seq,
+        seat=target_seat,
+        expected_candidates=expected,
+        action_a=a_text,
+        action_b=b_text,
+        branches=branches,
+        role=role,
+    )
+
+
+def vteacher_h1_short_rollout_point(
+    *,
+    slot_no: int,
+    seed: int | str,
+    seq: int,
+    seat: int,
+    expected_candidates: Sequence[str],
+    action_a: str,
+    action_b: str,
+    role: str | None = None,
+    player_class: Any | None = None,
+    step_limit: int | None = VTEACHER_MAX_STEPS,
+    ask_limit: int | None = VTEACHER_MAX_ASKS,
+    h1_step_limit: int | None = VTEACHER_H1_MAX_STEPS,
+    h1_ask_limit: int | None = VTEACHER_H1_MAX_ASKS,
+) -> dict[str, Any]:
+    """一个点的 H1 短推演：8j × A/B = 16 条 H1 分支，生成 H1 选择；不算 C0。"""
+    slot = _bounded_int(slot_no, "slot_no", low=0, high=VTEACHER_SLOT_TOTAL - 1)
+    deal = vteacher_seed_int(seed)
+    target_seq = _strict_int(seq, "seq")
+    target_seat = _strict_int(seat, "seat")
+    a_text, b_text = str(action_a), str(action_b)
+    if a_text == b_text:
+        raise ValueError("A 与 B 必须不同")
+    expected = [str(item) for item in expected_candidates]
+    if a_text not in expected or b_text not in expected:
+        raise ValueError("A / B 必须都在冻结候选表里")
+    branches: list[dict[str, Any]] = []
+    for sample_j in range(VTEACHER_SHORT_SAMPLES):
+        for label, text in (("A", a_text), ("B", b_text)):
+            branches.append(
+                vteacher_short_branch(
+                    seed=deal,
+                    seq=target_seq,
+                    seat=target_seat,
+                    action_text=text,
+                    expected_candidates=expected,
+                    action_label=label,
+                    role=role,
+                    research_slot_no=slot,
+                    j=sample_j,
+                    sample_hidden=True,
+                    player_class=player_class,
+                    step_limit=step_limit,
+                    ask_limit=ask_limit,
+                    observe_next_actor=True,
+                    h1_step_limit=h1_step_limit,
+                    h1_ask_limit=h1_ask_limit,
+                )
+            )
+    return vteacher_h1_point_from_branches(
         slot_no=slot,
         seed=deal,
         seq=target_seq,

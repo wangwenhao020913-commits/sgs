@@ -1,6 +1,7 @@
 """``ai-v18-v-teacher`` 票 02：``vteacher-v1`` 纯函数核 / 复现性 / 规则与统计测试。
 
-本文件覆盖 `ai-v18-v-teacher` spec §10 的**票 02 单文件测试**：
+本文件覆盖 `ai-v18-v-teacher` spec §10 的**票 02 单文件测试**，并追加 H1/02a 的 observer、四层摘要、
+驱动隔离与 H1 choices 测试：
 
 1. 协议常量与哈希域 / 研究随机流 / 复核续播派生（固定域、固定字段序、不从原局 seed 派生）；
 2. 选择规则 C / C0（8 个可能局面、前 4 / 后 4 两半各自严格 ``> 1e-9``、平局 / 强制回退保留 A）；
@@ -3949,3 +3950,1468 @@ def test_choices_reports_round_boundary_and_direct_terminal_shares() -> None:
     assert gate["point_rates"]["direct_terminal"]["points"] == 1
     assert gate["breakdowns"]["by_round_boundary"]["round_boundary"]["points"] == 1
     assert gate["breakdowns"]["by_direct_terminal"]["direct_terminal"]["points"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 10. H1 / 02a：观测点、四层摘要、驱动隔离、H1 选择（不跑正式 H1 批）
+# ---------------------------------------------------------------------------
+
+
+def _h1_observe(
+    engine: Engine,
+    players: list[object],
+    *,
+    h0_turn_seq: int,
+    root_seat: int = 0,
+    prior_steps: int = 0,
+    step_limit: int | None = None,
+) -> tuple[V.VTeacherNextActorTurnEndObserver, int]:
+    asks = [0]
+    wrapped = [_CountingPlayer(player, asks) for player in players]
+    observer = V.VTeacherNextActorTurnEndObserver(
+        engine,
+        h0_turn_seq=h0_turn_seq,
+        root_seat=root_seat,
+        prior_steps=prior_steps,
+        step_limit=step_limit,
+        ask_limit=None,
+        ask_count=lambda: asks[0],
+    )
+    engine.run(wrapped, stop_when=observer)
+    return observer, asks[0]
+
+
+def test_h1_observer_goes_to_next_actor_turn_end() -> None:
+    engine = _two_player_engine()
+    players: list[object] = [PassPlayer(), PassPlayer()]
+    _park_play(engine, players, 0)
+    end = _find_action(engine.pending, lambda action: isinstance(action, EndPhase))
+    assert end is not None
+    h0, hits, h0_turn_seq = _observe_injected(engine, end, players)
+    assert h0.hit and hits == 1
+    h1, _asks = _h1_observe(engine, players, h0_turn_seq=h0_turn_seq)
+    assert h1.hit and not h1.dirty and h1.limit_kind is None
+    assert h1.target_started is True
+    assert h1.target_turn_seq == h0_turn_seq + 1
+    assert h1.target_actor_seat == 1
+    assert h1.same_actor is False
+    assert V.vteacher_idle_problems(engine) == []
+
+
+def test_h1_observer_same_actor_extra_turn() -> None:
+    engine = _two_player_engine(extra_turns=(0,), seed=3)
+    players: list[object] = [PassPlayer(), PassPlayer()]
+    _park_play(engine, players, 0)
+    end = _find_action(engine.pending, lambda action: isinstance(action, EndPhase))
+    assert end is not None
+    h0, hits, h0_turn_seq = _observe_injected(engine, end, players)
+    assert h0.hit and hits == 1
+    h1, _asks = _h1_observe(engine, players, h0_turn_seq=h0_turn_seq)
+    assert h1.hit and not h1.dirty and h1.limit_kind is None
+    assert h1.target_started is True
+    assert h1.target_turn_seq == h0_turn_seq + 1
+    assert h1.target_actor_seat == 0
+    assert h1.same_actor is True
+
+
+def test_h1_observer_step_limit_uses_prior_steps() -> None:
+    engine = _two_player_engine()
+    players: list[object] = [PassPlayer(), PassPlayer()]
+    _park_play(engine, players, 0)
+    end = _find_action(engine.pending, lambda action: isinstance(action, EndPhase))
+    assert end is not None
+    h0, _hits, h0_turn_seq = _observe_injected(engine, end, players)
+    assert h0.hit
+    h1, _asks = _h1_observe(
+        engine, players, h0_turn_seq=h0_turn_seq, prior_steps=100, step_limit=101
+    )
+    assert h1.limit_kind == "steps"
+    assert h1.hit is False
+
+
+def test_h1_layers_split_history_state_v_input_and_driver() -> None:
+    from ai_eval.qreadout import q_state_features
+    from sgs.state import PlayerPublic
+
+    _prefix, view = _replay_fixture(**_POINT0)
+    layers = V.vteacher_h1_layers(view, include_values=True)
+    assert layers["schema"] == "vteacher-h1-layers-v1"
+    state = layers["L1"]["state"]
+    for forbidden in (
+        "public_counts",
+        "public_history",
+        "processing",
+        "processing_concealed",
+        "borrowed_hand",
+        "turn_seq",
+        "round",
+        "turn_extra",
+        "extra_turns_pending",
+        "round_boundary",
+        "round_advanced",
+    ):
+        assert forbidden not in state
+    assert state["processing_count"] == len(view.processing)
+    assert set(state["players"][0]) == set(PlayerPublic.model_fields)
+    assert set(layers["L2"]["value"]) == {"public_counts", "public_history"}
+    assert layers["L3"]["features"] == q_state_features(view)
+    assert set(layers["L1"]["groups"]) == {
+        "view",
+        "turn",
+        "zones",
+        "players",
+        "self_hand",
+        "visible_cards",
+    }
+    driver = V.vteacher_h1_driver_boundary(
+        _prefix["engine"],
+        root_round=int(_prefix["engine"].state.round),
+        h0_turn_seq=int(_prefix["engine"].state.turn_seq),
+        root_turn_extra=bool(_prefix["engine"].state.turn_extra),
+        root_seat=0,
+    )
+    assert set(driver) == {
+        "turn_seq",
+        "round",
+        "turn_extra",
+        "extra_turns_pending",
+        "round_boundary",
+        "round_advanced",
+    }
+
+
+def test_h1_single_branch_integration() -> None:
+    branch = V.vteacher_short_branch(
+        seed=_POINT0["seed"],
+        seq=_POINT0["seq"],
+        seat=_POINT0["seat"],
+        action_text=_POINT0["actual"],
+        expected_candidates=_POINT0["candidates"],
+        action_label="A",
+        role=_POINT0["role"],
+        research_slot_no=0,
+        j=0,
+        sample_hidden=True,
+        observe_next_actor=True,
+    )
+    assert "h1" in branch and isinstance(branch["h1"], dict)
+    assert branch["h1"]["kind"] in ("boundary", "terminal", "fallback")
+    assert branch["h1"]["steps"] >= branch["steps"]
+    assert branch["h0_layers"]["L1"]["sha256"]
+    assert set(branch["h0_driver"]) == {
+        "turn_seq",
+        "round",
+        "turn_extra",
+        "extra_turns_pending",
+        "round_boundary",
+        "round_advanced",
+    }
+    if branch["h1"]["kind"] == "boundary":
+        assert branch["h1"]["layers"]["L4"]["readable"] is True
+        assert branch["h1"]["target_actor_seat"] in (0, 1, 2)
+
+
+def _h1_readout_fixture(v: float = 0.5) -> dict[str, Any]:
+    return {
+        "root_seat": 0,
+        "camp": "landlord",
+        "side": "enemy",
+        "v": v,
+        "p_landlord": v,
+        "p_farmer": 1.0 - v,
+        "p_actor_side": v,
+    }
+
+
+def _h1_features_fixture() -> dict[str, float]:
+    return {"s|deck_count": 10.0}
+
+
+def _h1_layer_bundle(kind: str, *, reason: str | None = None, v: float = 0.5) -> dict[str, Any]:
+    features = _h1_features_fixture()
+    readout = _h1_readout_fixture(v) if kind == "boundary" else None
+    l4_payload = {
+        "schema": "vteacher-h1-l4-v1",
+        "readable": kind == "boundary",
+        "v": v if kind == "boundary" else None,
+        "readout": readout,
+        "reason": None if kind == "boundary" else (reason or ("direct_terminal" if kind == "terminal" else "readout_unavailable")),
+    }
+    return {
+        "schema": "vteacher-h1-layers-v1",
+        "L1": {
+            "sha256": "b" * 64,
+            "groups": {
+                "view": "c" * 64,
+                "turn": "c" * 64,
+                "zones": "c" * 64,
+                "players": "c" * 64,
+                "self_hand": "c" * 64,
+                "visible_cards": "c" * 64,
+            },
+        },
+        "L2": {"sha256": "d" * 64},
+        "L3": {
+            "sha256": V._canonical_value_digest(features, name="L3_q_state_features"),
+            "features": features,
+        },
+        "L4": {
+            **l4_payload,
+            "sha256": V._canonical_value_digest(l4_payload, name="L4_v"),
+        },
+    }
+
+
+def _h1_driver_fixture() -> dict[str, Any]:
+    return {
+        "turn_seq": 2,
+        "round": 1,
+        "turn_extra": False,
+        "extra_turns_pending": 0,
+        "round_boundary": False,
+        "round_advanced": False,
+    }
+
+
+def _h1_branch_for_point(point: Mapping[str, Any], label: str, j: int) -> dict[str, Any]:
+    action = point["actual"] if label == "A" else point["challenge"]
+    readout = _h1_readout_fixture(0.5)
+    return {
+        "seed": point["seed"],
+        "seq": point["seq"],
+        "seat": point["seat"],
+        "role": point["role"],
+        "r": None,
+        "slot": label,
+        "action": action,
+        "action_index": list(point["candidates"]).index(action),
+        "j": j,
+        "sample_hidden": True,
+        "kind": "boundary",
+        "reason": None,
+        "u": 0.5,
+        "u0": 0.5,
+        "u0_reason": None,
+        "v": 0.5,
+        "readout": readout,
+        "terminal": None,
+        "direct_terminal": False,
+        "boundary_hit": True,
+        "boundary_dirty": False,
+        "limit_exceeded": False,
+        "root_actor_dead": False,
+        "flags": {"root_turn_seq": 1},
+        "prefix_steps": 1,
+        "prefix_asks": 0,
+        "steps": 10,
+        "asks": 1,
+        "root_v": 0.5,
+        "root_side": "enemy",
+        "root_camp": "landlord",
+        "root_reading_failure": None,
+        "h0_layers": _h1_layer_bundle("boundary", v=0.5),
+        "h0_driver": _h1_driver_fixture(),
+        "h1": {
+            "kind": "boundary",
+            "u": 0.5,
+            "v": 0.5,
+            "readout": readout,
+            "terminal": None,
+            "reason": None,
+            "direct_terminal": False,
+            "boundary_hit": True,
+            "boundary_dirty": False,
+            "limit_exceeded": False,
+            "root_actor_dead": False,
+            "flags": {},
+            "steps": 20 + j,
+            "asks": 2,
+            "target_turn_seq": 2,
+            "target_actor_seat": 1,
+            "same_actor": False,
+            "same_as_h0": False,
+            "target_missing": False,
+            "layers": _h1_layer_bundle("boundary", v=0.5),
+            "driver": _h1_driver_fixture(),
+        },
+    }
+
+
+def _set_h1_boundary(branch: dict[str, Any], v: float) -> None:
+    branch["h1"].update(
+        u=v,
+        v=v,
+        readout=_h1_readout_fixture(v),
+        layers=_h1_layer_bundle("boundary", v=v),
+    )
+
+
+def test_h1_point_builder_uses_h1_u_and_no_c0() -> None:
+    point = _POINT0
+    branches = []
+    for j in range(8):
+        a = _h1_branch_for_point(point, "A", j)
+        b = _h1_branch_for_point(point, "B", j)
+        _set_h1_boundary(a, 0.4)
+        _set_h1_boundary(b, 0.6)
+        branches.extend((a, b))
+    result = V.vteacher_h1_point_from_branches(
+        slot_no=0,
+        seed=point["seed"],
+        seq=point["seq"],
+        seat=point["seat"],
+        expected_candidates=point["candidates"],
+        action_a=point["actual"],
+        action_b=point["challenge"],
+        branches=branches,
+        role=point["role"],
+    )
+    assert result["C"] == "B" and result["z"] == 1
+    assert result["d"] == [pytest.approx(0.2)] * 8
+    assert "C0" not in result and "C0_raw" not in result
+    assert result["h1_direct_terminal"] is False
+
+
+def test_h1_point_builder_requires_both_halves_and_keeps_fallback() -> None:
+    point = _POINT0
+    branches = []
+    for j in range(8):
+        a = _h1_branch_for_point(point, "A", j)
+        b = _h1_branch_for_point(point, "B", j)
+        _set_h1_boundary(a, 0.4)
+        _set_h1_boundary(b, 0.6 if j < 4 else 0.3)
+        branches.extend((a, b))
+    result = V.vteacher_h1_point_from_branches(
+        slot_no=0,
+        seed=point["seed"],
+        seq=point["seq"],
+        seat=point["seat"],
+        expected_candidates=point["candidates"],
+        action_a=point["actual"],
+        action_b=point["challenge"],
+        branches=branches,
+        role=point["role"],
+    )
+    assert result["C"] == "A" and result["z"] == 0
+    # fallback: H1 分支 u=None；H1 选择保留 A，回退原因保留在点内。
+    a = _h1_branch_for_point(point, "A", 0)
+    b = _h1_branch_for_point(point, "B", 0)
+    for branch in (a, b):
+        branch["h1"].update(
+            kind="fallback",
+            u=None,
+            v=None,
+            readout=None,
+            reason="h1_boundary_dirty",
+            boundary_hit=False,
+            boundary_dirty=True,
+            layers=None,
+            target_turn_seq=None,
+            target_actor_seat=None,
+            same_actor=False,
+        )
+    fallback_result = V.vteacher_h1_point_from_branches(
+        slot_no=0,
+        seed=point["seed"],
+        seq=point["seq"],
+        seat=point["seat"],
+        expected_candidates=point["candidates"],
+        action_a=point["actual"],
+        action_b=point["challenge"],
+        branches=[a, b] + branches[2:],
+        role=point["role"],
+    )
+    assert fallback_result["C"] == "A" and fallback_result["z"] == 0
+    assert "h1_boundary_dirty" in fallback_result["fallback_reasons"]
+
+
+def test_h1_point_builder_rejects_missing_pair() -> None:
+    point = _POINT0
+    branches = []
+    for j in range(8):
+        a = _h1_branch_for_point(point, "A", j)
+        b = _h1_branch_for_point(point, "B", j)
+        branches.extend((a, b))
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_point_from_branches(
+            slot_no=0,
+            seed=point["seed"],
+            seq=point["seq"],
+            seat=point["seat"],
+            expected_candidates=point["candidates"],
+            action_a=point["actual"],
+            action_b=point["challenge"],
+            branches=branches[:-1],
+            role=point["role"],
+        )
+
+
+def test_h1_l1_ignores_history_while_l2_changes() -> None:
+    _prefix, view = _replay_fixture(**_POINT0)
+    history_changed = view.model_copy(update={"public_history": ()})
+    before = V.vteacher_h1_layers(view, include_values=True)
+    after = V.vteacher_h1_layers(history_changed, include_values=True)
+    assert before["L1"]["sha256"] == after["L1"]["sha256"]
+    assert before["L1"]["groups"] == after["L1"]["groups"]
+    assert before["L2"]["sha256"] != after["L2"]["sha256"]
+    assert before["L3"]["sha256"] == after["L3"]["sha256"]
+
+
+def test_h1_point_builder_root_dead_and_direct_split() -> None:
+    point = _POINT0
+    branches = []
+    for j in range(8):
+        a = _h1_branch_for_point(point, "A", j)
+        b = _h1_branch_for_point(point, "B", j)
+        _set_h1_boundary(a, 0.4)
+        _set_h1_boundary(b, 0.8)
+        if j == 0:
+            b["h1"].update(
+                kind="terminal",
+                direct_terminal=True,
+                u=1.0,
+                v=None,
+                readout=None,
+                terminal={
+                    "kind": "terminal",
+                    "reason": None,
+                    "u": 1.0,
+                    "outcome": "winner",
+                    "winner_side": "enemy",
+                    "winners": [0],
+                    "won": True,
+                },
+                layers=_h1_layer_bundle("terminal"),
+            )
+        branches.extend((a, b))
+    direct = V.vteacher_h1_point_from_branches(
+        slot_no=0,
+        seed=point["seed"],
+        seq=point["seq"],
+        seat=point["seat"],
+        expected_candidates=point["candidates"],
+        action_a=point["actual"],
+        action_b=point["challenge"],
+        branches=branches,
+        role=point["role"],
+    )
+    assert direct["h1_direct_terminal"] is True
+    assert direct["C"] == "B"
+    # 阵亡点强制 A，不因 U 有利而换招。
+    dead = []
+    for j in range(8):
+        a = _h1_branch_for_point(point, "A", j)
+        b = _h1_branch_for_point(point, "B", j)
+        for branch in (a, b):
+            branch["h1"].update(
+                root_actor_dead=True,
+                u=None,
+                v=None,
+                readout=None,
+                reason="root_actor_dead",
+                kind="fallback",
+                layers=_h1_layer_bundle("fallback", reason="root_actor_dead"),
+            )
+        dead.extend((a, b))
+    dead_result = V.vteacher_h1_point_from_branches(
+        slot_no=0,
+        seed=point["seed"],
+        seq=point["seq"],
+        seat=point["seat"],
+        expected_candidates=point["candidates"],
+        action_a=point["actual"],
+        action_b=point["challenge"],
+        branches=dead,
+        role=point["role"],
+    )
+    assert dead_result["C"] == "A"
+    assert dead_result["z"] == 0
+    assert "root_actor_dead" in dead_result["fallback_reasons"]
+
+
+def test_h1_point_builder_rejects_unknown_fallback_reason() -> None:
+    point = _POINT0
+    branches = []
+    for j in range(8):
+        a = _h1_branch_for_point(point, "A", j)
+        b = _h1_branch_for_point(point, "B", j)
+        if j == 0:
+            for branch in (a, b):
+                branch["h1"].update(
+                    kind="fallback",
+                    u=None,
+                    v=None,
+                    readout=None,
+                    reason="not_a_reason",
+                    layers=None,
+                )
+        branches.extend((a, b))
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_point_from_branches(
+            slot_no=0,
+            seed=point["seed"],
+            seq=point["seq"],
+            seat=point["seat"],
+            expected_candidates=point["candidates"],
+            action_a=point["actual"],
+            action_b=point["challenge"],
+            branches=branches,
+            role=point["role"],
+        )
+
+
+def test_h1_l4_has_independent_digest_and_unreadable_reason() -> None:
+    readable = V._vteacher_h1_l4(
+        {"kind": "boundary", "v": 0.4, "readout": {"v": 0.4}, "reason": None}
+    )
+    assert readable["readable"] is True and readable["reason"] is None
+    assert len(readable["sha256"]) == 64
+    terminal = V._vteacher_h1_l4(
+        {"kind": "terminal", "v": None, "readout": None, "reason": None}
+    )
+    assert terminal["readable"] is False
+    assert terminal["reason"] == "direct_terminal"
+    assert len(terminal["sha256"]) == 64 and terminal["sha256"] != readable["sha256"]
+    fallback = V._vteacher_h1_l4(
+        {"kind": "fallback", "v": None, "readout": None, "reason": "root_actor_dead"}
+    )
+    assert fallback["readable"] is False and fallback["reason"] == "root_actor_dead"
+
+
+def test_h1_l1_captures_each_player_public_field_change() -> None:
+    from sgs.state import PlayerPublic
+
+    _prefix, view = _replay_fixture(**_POINT0)
+    missing = [
+        name
+        for name in PlayerPublic.model_fields
+        if name not in view.players[0].model_dump()
+    ]
+    assert len(missing) == 11
+    base = V.vteacher_h1_layers(view)["L1"]["sha256"]
+    for name in missing:
+        changed = 99 if name == "armor" else "changed"
+        player = view.players[0].model_copy(update={name: changed})
+        changed_view = view.model_copy(update={"players": (player,) + tuple(view.players[1:])})
+        assert V.vteacher_h1_layers(changed_view)["L1"]["sha256"] != base, name
+
+
+def test_h1_observer_target_missing_is_reachable() -> None:
+    from types import SimpleNamespace
+
+    class FakeEngine:
+        finished = False
+        pending = None
+
+        def __init__(self) -> None:
+            self.state = SimpleNamespace(turn_seq=2, turn_seat=None, players=())
+
+        _turn_pc = 1
+
+    observer = V.VTeacherNextActorTurnEndObserver(
+        FakeEngine(), h0_turn_seq=1, root_seat=0
+    )
+    assert observer() is True
+    assert observer.target_missing is True
+    assert observer.target_turn_seq == 2
+    assert observer.target_actor_seat is None
+
+
+def test_h1_observer_flip_skip() -> None:
+    engine = _two_player_engine()
+    engine.set_flipped(None, 1, True)
+    players: list[object] = [PassPlayer(), PassPlayer()]
+    _park_play(engine, players, 0)
+    end = _find_action(engine.pending, lambda action: isinstance(action, EndPhase))
+    assert end is not None
+    h0, _hits, h0_turn_seq = _observe_injected(engine, end, players)
+    assert h0.hit
+    h1, _asks = _h1_observe(engine, players, h0_turn_seq=h0_turn_seq)
+    assert h1.hit and h1.target_actor_seat == 0
+    assert h1.target_turn_seq == h0_turn_seq + 1
+
+
+def test_h1_observer_extra_turn_actor() -> None:
+    engine = _two_player_engine(extra_turns=(1,))
+    players: list[object] = [PassPlayer(), PassPlayer()]
+    _park_play(engine, players, 0)
+    end = _find_action(engine.pending, lambda action: isinstance(action, EndPhase))
+    assert end is not None
+    h0, _hits, h0_turn_seq = _observe_injected(engine, end, players)
+    assert h0.hit
+    h1, _asks = _h1_observe(engine, players, h0_turn_seq=h0_turn_seq)
+    assert h1.hit and h1.target_actor_seat == 1
+    assert h1.same_actor is False
+
+
+def test_h1_ask_limit_exact_over_and_prefix_isolation() -> None:
+    def run(limit: int | None) -> dict[str, object]:
+        return V.vteacher_short_branch(
+            seed=_POINT0["seed"],
+            seq=_POINT0["seq"],
+            seat=_POINT0["seat"],
+            action_text=_POINT0["actual"],
+            expected_candidates=_POINT0["candidates"],
+            action_label="A",
+            role=_POINT0["role"],
+            research_slot_no=0,
+            j=0,
+            sample_hidden=True,
+            observe_next_actor=True,
+            h1_ask_limit=limit,
+        )
+
+    base = run(None)
+    total_asks = int(base["h1"]["asks"])  # type: ignore[index]
+    assert base["h0_asks"] > 0 and base["prefix_asks"] > 0
+    exact = run(total_asks)
+    assert exact["h1"]["kind"] == "boundary"  # type: ignore[index]
+    over = run(total_asks - 1)
+    assert over["h1"]["kind"] == "fallback"  # type: ignore[index]
+    assert over["h1"]["reason"] in (  # type: ignore[index]
+        "h1_limit_exceeded",
+        "limit_exceeded",
+    )
+
+
+def test_h1_branch_contract_rejects_contradictions() -> None:
+    point = _POINT0
+    branch = _h1_branch_for_point(point, "A", 0)
+    broken = copy.deepcopy(branch)
+    broken["h1"]["v"] = None
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    broken = copy.deepcopy(branch)
+    broken["h1"].update(kind="terminal", direct_terminal=False)
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    broken = copy.deepcopy(branch)
+    broken["h1"].update(kind="fallback", u=None, reason="root_actor_dead")
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    broken = copy.deepcopy(branch)
+    broken["h1"]["layers"] = None
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    broken = copy.deepcopy(branch)
+    broken["h1"].update(kind="fallback", u=None, v=None, readout=None, reason="unknown", layers=None)
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+
+
+def test_h1_branch_contract_accepts_target_missing_fallback() -> None:
+    point = _POINT0
+    branch = _h1_branch_for_point(point, "A", 0)
+    branch["h1"].update(
+        kind="fallback",
+        u=None,
+        v=None,
+        readout=None,
+        reason="h1_target_missing",
+        target_missing=True,
+        target_turn_seq=2,
+        target_actor_seat=None,
+        same_actor=False,
+        layers=None,
+        boundary_hit=False,
+    )
+    V.vteacher_h1_branch_contract(branch)
+
+
+def test_h1_feature_schema_exception_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_args: object, **_kwargs: object) -> dict[str, object]:
+        raise ValueError("schema boom")
+
+    monkeypatch.setattr(V, "vteacher_h1_layers", boom)
+    with pytest.raises(ValueError, match="schema boom"):
+        V.vteacher_short_branch(
+            seed=_POINT0["seed"],
+            seq=_POINT0["seq"],
+            seat=_POINT0["seat"],
+            action_text=_POINT0["actual"],
+            expected_candidates=_POINT0["candidates"],
+            action_label="A",
+            role=_POINT0["role"],
+            research_slot_no=0,
+            j=0,
+            sample_hidden=True,
+            observe_next_actor=True,
+        )
+
+
+def test_h1_hidden_leak_two_worlds_and_consumed_streams(monkeypatch: pytest.MonkeyPatch) -> None:
+    _base_prefix, base_view = _replay_fixture(**_POINT0)
+    plan = V.vteacher_hidden_plan(base_view, pack_card_count=160)
+    unknown = list(plan["unknown"])
+    perm_a = list(reversed(unknown))
+    perm_b = unknown[1:] + unknown[:1]
+    world = {"name": "A"}
+    samples: dict[str, list[tuple[int, int, tuple[int, ...]]]] = {"A": [], "B": []}
+    fork_hidden: dict[str, set[tuple[int, ...]]] = {"A": set(), "B": set()}
+    original_replay = V.vteacher_replay_prefix
+    original_sample = V.vteacher_sample_hidden
+
+    def spy_sample(plan_obj: object, *, slot_no: int, j: int) -> tuple[int, ...]:
+        value = original_sample(plan_obj, slot_no=slot_no, j=j)  # type: ignore[arg-type]
+        samples[world["name"]].append((slot_no, j, value))
+        return value
+
+    def fake_replay_prefix(**kwargs: object) -> dict[str, object]:
+        name = world["name"]
+        prefix = original_replay(seed=_POINT0["seed"], seq=_POINT0["seq"], seat=_POINT0["seat"])
+        engine = prefix["engine"]
+        view = project(engine.state, _POINT0["seat"], concealed_processing=engine.processing_concealed)
+        V.vteacher_apply_hidden(
+            engine, plan, perm_a if name == "A" else perm_b, view=view
+        )
+        assert V.vteacher_view_snapshot(view) == V.vteacher_view_snapshot(base_view)
+        fork_hidden[name].add(tuple(V._slot_card_ids(engine, plan)))
+        for _ in range(7 if name == "A" else 23):
+            engine._shuffle.randbelow(997)
+            engine._select.randbelow(991)
+        engine._seed = 111111 if name == "A" else 222222
+        return {
+            "engine": engine,
+            "query": prefix["query"],
+            "inner_players": prefix["inner_players"],
+            "prior_arranged": prefix["prior_arranged"],
+            "prefix_steps": prefix["prefix_steps"],
+            "prefix_asks": prefix["prefix_asks"],
+        }
+
+    monkeypatch.setattr(V, "vteacher_replay_prefix", fake_replay_prefix)
+    monkeypatch.setattr(V, "vteacher_sample_hidden", spy_sample)
+
+    def run_world(name: str) -> dict[str, object]:
+        world["name"] = name
+        return V.vteacher_short_branch(
+            seed=_POINT0["seed"],
+            seq=_POINT0["seq"],
+            seat=_POINT0["seat"],
+            action_text=_POINT0["actual"],
+            expected_candidates=_POINT0["candidates"],
+            action_label="A",
+            role=_POINT0["role"],
+            research_slot_no=0,
+            j=0,
+            sample_hidden=True,
+            observe_next_actor=True,
+        )
+
+    a = run_world("A")
+    b = run_world("B")
+    assert fork_hidden["A"] == {tuple(perm_a)}
+    assert fork_hidden["B"] == {tuple(perm_b)}
+    assert fork_hidden["A"] != fork_hidden["B"]
+    assert len(samples["A"]) == len(samples["B"]) == 1
+    assert samples["A"] == samples["B"]
+    a_clean = {k: v for k, v in a.items() if k != "timings"}
+    b_clean = {k: v for k, v in b.items() if k != "timings"}
+    assert a_clean == b_clean
+    assert a["h1"]["layers"] == b["h1"]["layers"]  # type: ignore[index]
+
+
+def _load_h1_verify():
+    from sgs_train import vteacher_verify
+
+    return vteacher_verify
+
+
+def _h0_verify_point() -> dict[str, object]:
+    point = dict(_POINT0)
+    point["slot_no"] = 0
+    point["actual"] = {
+        "action": _POINT0["actual"],
+        "index": list(_POINT0["candidates"]).index(_POINT0["actual"]),
+    }
+    point["challenge"] = {
+        "action": _POINT0["challenge"],
+        "index": list(_POINT0["candidates"]).index(_POINT0["challenge"]),
+    }
+    return point
+
+
+def _h0_verify_entries() -> list[dict[str, object]]:
+    point = dict(_POINT0)
+    entries = []
+    for j in range(8):
+        for label in ("A", "B"):
+            branch = _h1_branch_for_point(point, label, j)
+            branch.pop("h1", None)
+            branch.pop("h0_layers", None)
+            branch.pop("h0_driver", None)
+            entries.append(
+                {
+                    "slot_no": 0,
+                    "action_slot": label,
+                    "j": j,
+                    "seed": point["seed"],
+                    "seq": point["seq"],
+                    "seat": point["seat"],
+                    "role": point["role"],
+                    "r": None,
+                    "error": None,
+                    "branch": branch,
+                }
+            )
+    return entries
+
+
+def test_h1_verify_entries_fault_injection() -> None:
+    module = _load_h1_verify()
+    manifest = {"points": [_h0_verify_point()]}
+    entries = _h0_verify_entries()
+    branches = module.validate_h0_entries(
+        entries, manifest, source="raw", expected_slots={0}
+    )
+    assert len(branches) == 16
+    bad = copy.deepcopy(entries)
+    bad[0]["error"] = "boom"
+    with pytest.raises(ValueError, match="带 error"):
+        module.validate_h0_entries(bad, manifest, source="raw", expected_slots={0})
+    bad = copy.deepcopy(entries)
+    bad[1]["slot_no"] = 0
+    bad[1]["action_slot"] = "A"
+    bad[1]["j"] = 0
+    with pytest.raises(ValueError, match="重复键"):
+        module.validate_h0_entries(bad, manifest, source="raw", expected_slots={0})
+    bad = copy.deepcopy(entries)
+    bad[0]["branch"]["action_index"] = 99
+    with pytest.raises(ValueError, match="任务绑定"):
+        module.validate_h0_entries(bad, manifest, source="raw", expected_slots={0})
+    with pytest.raises(ValueError, match="缺配对"):
+        module.validate_h0_entries(entries[:-1], manifest, source="raw", expected_slots={0})
+
+
+def test_h1_verify_h0_checkpoint_fault_injection() -> None:
+    module = _load_h1_verify()
+    manifest = {"points": [_h0_verify_point()]}
+    entries = _h0_verify_entries()
+    h0_branches = module.validate_h0_entries(
+        entries, manifest, source="raw", expected_slots={0}
+    )
+    expected = module.short_expected_keys({0})
+    h1_entries = []
+    for entry in entries:
+        branch = copy.deepcopy(entry["branch"])
+        branch["h1"] = {}
+        h1_entries.append({**entry, "branch": branch})
+    assert module.verify_h1_h0_checkpoints(
+        h1_entries, h0_branches, expected_keys=expected
+    )["checked"] == 16
+    with pytest.raises(ValueError, match="输入为空"):
+        module.verify_h1_h0_checkpoints([], h0_branches, expected_keys=expected)
+    with pytest.raises(ValueError, match="预期键集合"):
+        module.verify_h1_h0_checkpoints(h1_entries, h0_branches, expected_keys=set())
+    # 重复替缺：删掉一个键，再复制另一个键。
+    bad = [entry for entry in h1_entries if (entry["slot_no"], entry["action_slot"], entry["j"]) != (0, "B", 7)]
+    bad.append(copy.deepcopy(h1_entries[0]))
+    with pytest.raises(ValueError, match="重复键"):
+        module.verify_h1_h0_checkpoints(bad, h0_branches, expected_keys=expected)
+    # 缺支
+    with pytest.raises(ValueError, match="缺支"):
+        module.verify_h1_h0_checkpoints(h1_entries[:-1], h0_branches, expected_keys=expected)
+    # 任务错绑
+    bad = copy.deepcopy(h1_entries)
+    bad[0]["seed"] = bad[0]["seed"] + 1
+    with pytest.raises(ValueError, match="seed"):
+        module.verify_h1_h0_checkpoints(bad, h0_branches, expected_keys=expected)
+    # 字段缺失
+    bad = copy.deepcopy(h1_entries)
+    del bad[0]["branch"]["u"]
+    with pytest.raises(ValueError, match="缺字段"):
+        module.verify_h1_h0_checkpoints(bad, h0_branches, expected_keys=expected)
+    # 任务字段与 H0/外层错绑
+    for name, value in (
+        ("slot", "B"),
+        ("j", 7),
+        ("action", "tampered"),
+        ("action_index", 99),
+        ("sample_hidden", False),
+    ):
+        bad = copy.deepcopy(h1_entries)
+        bad[0]["branch"][name] = value
+        with pytest.raises(ValueError, match=f"任务 {name}"):
+            module.verify_h1_h0_checkpoints(bad, h0_branches, expected_keys=expected)
+    # U 回证失败
+    bad = copy.deepcopy(h1_entries)
+    bad[0]["branch"]["u"] = 0.9
+    with pytest.raises(ValueError, match="回证失败"):
+        module.verify_h1_h0_checkpoints(bad, h0_branches, expected_keys=expected)
+
+
+def test_h1_verify_pricing_links_fault_injection() -> None:
+    module = _load_h1_verify()
+    manifest = {
+        "manifest_sha256": "m",
+        "environment_sha256": "e",
+    }
+    choices = {
+        "choices_sha256": "c",
+        "manifest_sha256": "m",
+        "environment_sha256": "e",
+    }
+    pricing = {
+        "manifest_sha256": "m",
+        "choices_sha256": "c",
+        "environment_sha256": "e",
+    }
+    module.verify_pricing_links(manifest, choices, pricing)
+    pricing["choices_sha256"] = "other"
+    with pytest.raises(ValueError, match="摘要关联失败"):
+        module.verify_pricing_links(manifest, choices, pricing)
+
+
+def test_h1_observer_round_boundary() -> None:
+    state = build_state(
+        pack=_PACK_108,
+        seats=[SeatSpec(hand=(_DODGE[0],)), SeatSpec(hand=(_DODGE[1],))],
+        deck=deck_excluding(_PACK_108, _DODGE[0], _DODGE[1]),
+        turn_seat=1,
+        rule_config=_no_identity_rule(),
+    )
+    engine = Engine.from_state(state, seed=7)
+    players: list[object] = [PassPlayer(), PassPlayer()]
+    _park_play(engine, players, 1)
+    end = _find_action(engine.pending, lambda action: isinstance(action, EndPhase))
+    assert end is not None
+    h0, _hits, h0_turn_seq = _observe_injected(engine, end, players)
+    assert h0.hit
+    h1, _asks = _h1_observe(engine, players, h0_turn_seq=h0_turn_seq, root_seat=1)
+    assert h1.hit and h1.target_actor_seat == 0
+    assert h1.target_turn_seq == h0_turn_seq + 1
+
+
+def test_h1_observer_dead_target_skipped() -> None:
+    state = build_state(
+        pack=_PACK_108,
+        seats=[
+            SeatSpec(hand=(_DODGE[0],)),
+            SeatSpec(hand=(_DODGE[1],)),
+            SeatSpec(hand=(_DODGE[2],)),
+        ],
+        deck=deck_excluding(_PACK_108, _DODGE[0], _DODGE[1], _DODGE[2]),
+        turn_seat=0,
+        rule_config=_pve3_rule(),
+    )
+    state.player(1).alive = False
+    engine = Engine.from_state(state, seed=9)
+    players: list[object] = [PassPlayer(), PassPlayer(), PassPlayer()]
+    _park_play(engine, players, 0)
+    end = _find_action(engine.pending, lambda action: isinstance(action, EndPhase))
+    assert end is not None
+    h0, _hits, h0_turn_seq = _observe_injected(engine, end, players)
+    assert h0.hit
+    h1, _asks = _h1_observe(engine, players, h0_turn_seq=h0_turn_seq)
+    assert h1.hit and h1.target_actor_seat == 2
+
+
+def test_h1_point_builder_keeps_a_on_legal_draw() -> None:
+    point = _POINT0
+    branches = []
+    for j in range(8):
+        for label in ("A", "B"):
+            branch = _h1_branch_for_point(point, label, j)
+            branch["h1"].update(
+                kind="fallback",
+                u=None,
+                v=None,
+                readout=None,
+                reason="legal_draw",
+                direct_terminal=True,
+                boundary_hit=False,
+                boundary_dirty=False,
+                limit_exceeded=False,
+                root_actor_dead=False,
+                layers=_h1_layer_bundle("fallback", reason="legal_draw"),
+                terminal={
+                    "kind": "fallback",
+                    "reason": "legal_draw",
+                    "u": None,
+                    "outcome": "draw",
+                    "draw_reason": "round_limit",
+                },
+                target_turn_seq=None,
+                target_actor_seat=None,
+                same_actor=False,
+                same_as_h0=False,
+                target_missing=False,
+            )
+            branches.append(branch)
+    result = V.vteacher_h1_point_from_branches(
+        slot_no=0,
+        seed=point["seed"],
+        seq=point["seq"],
+        seat=point["seat"],
+        expected_candidates=point["candidates"],
+        action_a=point["actual"],
+        action_b=point["challenge"],
+        branches=branches,
+        role=point["role"],
+    )
+    assert result["C"] == "A" and result["z"] == 0
+    assert "legal_draw" in result["fallback_reasons"]
+
+
+def test_h1_branch_contract_rejects_u_v_out_of_range() -> None:
+    point = _POINT0
+    branch = _h1_branch_for_point(point, "A", 0)
+    broken = copy.deepcopy(branch)
+    broken["h1"]["u"] = 1.5
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    broken = copy.deepcopy(branch)
+    broken["h1"]["v"] = -0.1
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+
+
+def test_h1_verify_outer_task_binding_faults() -> None:
+    module = _load_h1_verify()
+    manifest = {"points": [_h0_verify_point()]}
+    entries = _h0_verify_entries()
+    for name in ("seed", "seq", "seat", "role", "r"):
+        bad = copy.deepcopy(entries)
+        bad[0][name] = "bad" if name == "role" else (1 if name == "seat" else 0)
+        with pytest.raises(ValueError, match=name):
+            module.validate_h0_entries(bad, manifest, source="raw", expected_slots={0})
+    bad = copy.deepcopy(entries)
+    bad[0]["branch"]["r"] = 7
+    with pytest.raises(ValueError, match="任务绑定"):
+        module.validate_h0_entries(bad, manifest, source="raw", expected_slots={0})
+
+
+def test_h1_verify_stage_expected_keys_and_full_3072() -> None:
+    module = _load_h1_verify()
+    timing_keys = module.short_expected_keys({0, 64, 128})
+    formal_keys = module.short_expected_keys(set(range(192)) - {0, 64, 128})
+    assert len(timing_keys) == 48 and len(formal_keys) == 3024
+    assert not (timing_keys & formal_keys)
+    assert len(timing_keys | formal_keys) == 3072
+    point = _POINT0
+    h0_branches: dict[tuple[int, str, int], dict[str, object]] = {}
+    h1_entries: list[dict[str, object]] = []
+    for key in sorted(timing_keys | formal_keys):
+        slot, label, j = key
+        branch = _h1_branch_for_point(point, label, j)
+        h0_branches[key] = copy.deepcopy(branch)
+        h1_entries.append(
+            {
+                "slot_no": slot,
+                "action_slot": label,
+                "j": j,
+                "seed": branch["seed"],
+                "seq": branch["seq"],
+                "seat": branch["seat"],
+                "role": branch["role"],
+                "r": None,
+                "error": None,
+                "branch": branch,
+            }
+        )
+    timing = [entry for entry in h1_entries if (entry["slot_no"], entry["action_slot"], entry["j"]) in timing_keys]
+    formal = [entry for entry in h1_entries if (entry["slot_no"], entry["action_slot"], entry["j"]) in formal_keys]
+    report = module.verify_h1_h0_stages(
+        timing_entries=timing, formal_entries=formal, h0_branches=h0_branches
+    )
+    assert report["timing"]["checked"] == 48
+    assert report["formal"]["checked"] == 3024
+    assert report["covered"] == report["expected_total"] == 3072
+
+
+def test_h1_h0_fallback_pipeline_synthetic_slot71(monkeypatch: pytest.MonkeyPatch) -> None:
+    """生成器 → 契约 → H1 点选择：合成槽 71 的 dirty / limit / legal_draw（不跑正式槽 71）。"""
+    point = _POINT0
+
+    def make_branch(case: str, label: str, j: int) -> dict[str, Any]:
+        action = point["actual"] if label == "A" else point["challenge"]
+        kwargs: dict[str, Any] = {}
+        if case == "limit":
+            kwargs.update(step_limit=1)
+        if case == "legal_draw":
+            original = V._short_branch_classify
+
+            def force(**classify_kwargs: Any) -> dict[str, Any]:
+                result = original(**classify_kwargs)
+                engine = classify_kwargs.get("engine")
+                if engine is not None and not getattr(engine, "finished", False):
+                    engine.finished = True
+                    result = {
+                        **result,
+                        "kind": "fallback",
+                        "reason": "legal_draw",
+                        "u": None,
+                        "u0": None,
+                        "u0_reason": "legal_draw",
+                        "v": None,
+                        "readout": None,
+                        "terminal": {
+                            "kind": "fallback",
+                            "reason": "legal_draw",
+                            "u": None,
+                            "outcome": "draw",
+                            "draw_reason": "round_limit",
+                        },
+                        "direct_terminal": True,
+                        "boundary_hit": False,
+                        "boundary_dirty": False,
+                        "dirty_problems": [],
+                        "limit_exceeded": False,
+                        "root_actor_dead": False,
+                        "camp_extinct_unfinished": False,
+                    }
+                return result
+
+            monkeypatch.setattr(V, "_short_branch_classify", force)
+        branch = V.vteacher_short_branch(
+            seed=point["seed"],
+            seq=point["seq"],
+            seat=point["seat"],
+            action_text=action,
+            expected_candidates=point["candidates"],
+            action_label=label,
+            role=point["role"],
+            research_slot_no=71,
+            j=j,
+            sample_hidden=True,
+            observe_next_actor=True,
+            **kwargs,
+        )
+        if case == "legal_draw":
+            monkeypatch.undo()
+        return branch
+
+    def run_case(case: str) -> dict[str, Any]:
+        if case == "dirty":
+            monkeypatch.setattr(V, "vteacher_idle_problems", lambda engine: ["move_pending=3"])
+        branches = [
+            make_branch(case, label, j)
+            for j in range(8)
+            for label in ("A", "B")
+        ]
+        for branch in branches:
+            assert branch["h1"]["target_missing"] is False  # type: ignore[index]
+            V.vteacher_h1_branch_contract(branch)
+        result = V.vteacher_h1_point_from_branches(
+            slot_no=71,
+            seed=point["seed"],
+            seq=point["seq"],
+            seat=point["seat"],
+            expected_candidates=point["candidates"],
+            action_a=point["actual"],
+            action_b=point["challenge"],
+            branches=branches,
+            role=point["role"],
+        )
+        assert result["C"] == "A"
+        return result
+
+    for case in ("dirty", "limit", "legal_draw"):
+        result = run_case(case)
+        assert result["forced_a"] is True or result["C"] == "A"
+        if case == "dirty":
+            assert "h0_boundary_dirty" in result["fallback_reasons"]
+            monkeypatch.undo()
+        elif case == "limit":
+            assert "h0_limit_exceeded" in result["fallback_reasons"]
+        else:
+            assert "legal_draw" in result["fallback_reasons"]
+
+
+def _h1_terminal_branch(*, won: bool, winner_side: str, u: float | None = None) -> dict[str, Any]:
+    branch = _h1_branch_for_point(_POINT0, "A", 0)
+    if u is None:
+        u = 1.0 if won else 0.0
+    branch["h1"].update(
+        kind="terminal",
+        u=u,
+        v=None,
+        readout=None,
+        reason=None,
+        direct_terminal=True,
+        boundary_hit=False,
+        layers=_h1_layer_bundle("terminal"),
+        terminal={
+            "kind": "terminal",
+            "reason": None,
+            "u": u,
+            "outcome": "winner",
+            "winner_side": winner_side,
+            "winners": [0 if winner_side == "enemy" else 1],
+            "won": won,
+        },
+        target_turn_seq=None,
+        target_actor_seat=None,
+        same_actor=False,
+        same_as_h0=False,
+        target_missing=False,
+    )
+    return branch
+
+
+def _h1_legal_draw_branch() -> dict[str, Any]:
+    branch = _h1_branch_for_point(_POINT0, "A", 0)
+    branch["h1"].update(
+        kind="fallback",
+        u=None,
+        v=None,
+        readout=None,
+        reason="legal_draw",
+        direct_terminal=True,
+        boundary_hit=False,
+        layers=_h1_layer_bundle("fallback", reason="legal_draw"),
+        terminal={
+            "kind": "fallback",
+            "reason": "legal_draw",
+            "u": None,
+            "outcome": "draw",
+            "draw_reason": "round_limit",
+        },
+        target_turn_seq=None,
+        target_actor_seat=None,
+        same_actor=False,
+        same_as_h0=False,
+        target_missing=False,
+    )
+    return branch
+
+
+def test_h1_contract_boundary_cross_field_rejections() -> None:
+    branch = _h1_branch_for_point(_POINT0, "A", 0)
+    V.vteacher_h1_branch_contract(branch)
+    broken = copy.deepcopy(branch)
+    broken["h1"]["boundary_hit"] = False
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    broken = copy.deepcopy(branch)
+    broken["h1"]["u"] = 0.6
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    broken = copy.deepcopy(branch)
+    broken["u"] = 0.6
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    broken = copy.deepcopy(branch)
+    broken["h1"]["readout"]["p_farmer"] = 0.6
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    broken = copy.deepcopy(branch)
+    broken["h1"]["readout"]["p_actor_side"] = 0.4
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+
+
+def test_h1_contract_terminal_and_legal_draw_labels() -> None:
+    good = _h1_terminal_branch(won=True, winner_side="enemy", u=1.0)
+    V.vteacher_h1_branch_contract(good)
+    loss = _h1_terminal_branch(won=False, winner_side="ally", u=0.0)
+    V.vteacher_h1_branch_contract(loss)
+    broken = _h1_terminal_branch(won=False, winner_side="enemy", u=1.0)
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    broken = _h1_terminal_branch(won=True, winner_side="ally", u=1.0)
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    missing_u = copy.deepcopy(good)
+    del missing_u["h1"]["terminal"]["u"]
+    with pytest.raises(V.VTeacherDataError, match="u"):
+        V.vteacher_h1_branch_contract(missing_u)
+    draw = _h1_legal_draw_branch()
+    V.vteacher_h1_branch_contract(draw)
+    missing_terminal = copy.deepcopy(draw)
+    del missing_terminal["h1"]["terminal"]
+    with pytest.raises(V.VTeacherDataError, match="terminal"):
+        V.vteacher_h1_branch_contract(missing_terminal)
+    missing_u = copy.deepcopy(draw)
+    del missing_u["h1"]["terminal"]["u"]
+    with pytest.raises(V.VTeacherDataError, match="u"):
+        V.vteacher_h1_branch_contract(missing_u)
+    missing_row_u = copy.deepcopy(draw)
+    del missing_row_u["h1"]["u"]
+    with pytest.raises(V.VTeacherDataError, match="u 键"):
+        V.vteacher_h1_branch_contract(missing_row_u)
+    null_terminal = copy.deepcopy(draw)
+    null_terminal["h1"]["terminal"] = None
+    with pytest.raises(V.VTeacherDataError, match="terminal"):
+        V.vteacher_h1_branch_contract(null_terminal)
+    for field, value in (("winner_side", "enemy"), ("winners", [0]), ("won", True), ("won", False)):
+        contradictory = copy.deepcopy(draw)
+        contradictory["h1"]["terminal"][field] = value
+        with pytest.raises(V.VTeacherDataError, match="胜方"):
+            V.vteacher_h1_branch_contract(contradictory)
+    row_winner = copy.deepcopy(draw)
+    row_winner["h1"]["winner_side"] = "enemy"
+    with pytest.raises(V.VTeacherDataError, match="胜方"):
+        V.vteacher_h1_branch_contract(row_winner)
+
+
+def test_h1_contract_l3_l4_structure_and_digest_rejections() -> None:
+    branch = _h1_branch_for_point(_POINT0, "A", 0)
+    layers = branch["h1"]["layers"]
+    broken = copy.deepcopy(branch)
+    broken["h1"]["layers"]["L3"]["features"] = {}
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    broken = copy.deepcopy(branch)
+    broken["h1"]["layers"]["L3"]["features"]["s|public_history"] = 1.0
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    broken = copy.deepcopy(branch)
+    broken["h1"]["layers"]["L3"]["features"]["s|deck_count"] = 11.0
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    broken = copy.deepcopy(branch)
+    broken["h1"]["layers"]["L4"]["sha256"] = "f" * 64
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    broken = copy.deepcopy(branch)
+    l4 = broken["h1"]["layers"]["L4"]
+    l4["readout"] = {**l4["readout"], "v": 0.6}
+    payload = {
+        "schema": l4["schema"],
+        "readable": l4["readable"],
+        "v": l4["v"],
+        "readout": l4["readout"],
+        "reason": l4["reason"],
+    }
+    l4["sha256"] = V._canonical_value_digest(payload, name="L4_v")
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    assert layers["L3"]["features"]
+
+
+def test_h1_point_builder_rejects_u_only_change_that_would_switch() -> None:
+    point = _POINT0
+    branches = []
+    for j in range(8):
+        a = _h1_branch_for_point(point, "A", j)
+        b = _h1_branch_for_point(point, "B", j)
+        _set_h1_boundary(a, 0.4)
+        _set_h1_boundary(b, 0.6)
+        branches.extend((a, b))
+    base = V.vteacher_h1_point_from_branches(
+        slot_no=0,
+        seed=point["seed"],
+        seq=point["seq"],
+        seat=point["seat"],
+        expected_candidates=point["candidates"],
+        action_a=point["actual"],
+        action_b=point["challenge"],
+        branches=branches,
+        role=point["role"],
+    )
+    assert base["C"] == "B"
+    # 只改 U（V/readout/L4 不动）会让 A 的 d 变正、可能错误换招；契约必须拒绝。
+    branches[0]["h1"]["u"] = 0.9
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_point_from_branches(
+            slot_no=0,
+            seed=point["seed"],
+            seq=point["seq"],
+            seat=point["seat"],
+            expected_candidates=point["candidates"],
+            action_a=point["actual"],
+            action_b=point["challenge"],
+            branches=branches,
+            role=point["role"],
+        )
+
+
+def test_h1_contract_v_and_l4_v_consistency() -> None:
+    branch = _h1_branch_for_point(_POINT0, "A", 0)
+    broken = copy.deepcopy(branch)
+    broken["h1"]["v"] = 0.6
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+    broken = copy.deepcopy(branch)
+    l4 = broken["h1"]["layers"]["L4"]
+    l4["v"] = 0.6
+    payload = {
+        "schema": l4["schema"],
+        "readable": l4["readable"],
+        "v": l4["v"],
+        "readout": l4["readout"],
+        "reason": l4["reason"],
+    }
+    l4["sha256"] = V._canonical_value_digest(payload, name="L4_v")
+    with pytest.raises(V.VTeacherDataError):
+        V.vteacher_h1_branch_contract(broken)
+
+
+def test_h1_generator_r_only_for_h1() -> None:
+    h0 = V.vteacher_short_branch(
+        seed=_POINT0["seed"],
+        seq=_POINT0["seq"],
+        seat=_POINT0["seat"],
+        action_text=_POINT0["actual"],
+        expected_candidates=_POINT0["candidates"],
+        action_label="A",
+        role=_POINT0["role"],
+        research_slot_no=0,
+        j=0,
+        sample_hidden=True,
+    )
+    assert "r" not in h0
+    h1 = V.vteacher_short_branch(
+        seed=_POINT0["seed"],
+        seq=_POINT0["seq"],
+        seat=_POINT0["seat"],
+        action_text=_POINT0["actual"],
+        expected_candidates=_POINT0["candidates"],
+        action_label="A",
+        role=_POINT0["role"],
+        research_slot_no=0,
+        j=0,
+        sample_hidden=True,
+        observe_next_actor=True,
+    )
+    assert h1["r"] is None
+    assert h1["h1"]["target_turn_seq"] is not None  # type: ignore[index]
+
+
+def test_h1_generator_directly_enters_h0_checkpoint() -> None:
+    module = _load_h1_verify()
+    point = _POINT0
+    branches: list[dict[str, object]] = []
+    for j in range(8):
+        for label in ("A", "B"):
+            action = point["actual"] if label == "A" else point["challenge"]
+            branches.append(
+                V.vteacher_short_branch(
+                    seed=point["seed"],
+                    seq=point["seq"],
+                    seat=point["seat"],
+                    action_text=action,
+                    expected_candidates=point["candidates"],
+                    action_label=label,
+                    role=point["role"],
+                    research_slot_no=0,
+                    j=j,
+                    sample_hidden=True,
+                    observe_next_actor=True,
+                )
+            )
+    entries = []
+    h0_branches = {}
+    for branch in branches:
+        key = (0, str(branch["slot"]), int(branch["j"]))
+        assert branch["r"] is None  # 生成器自己给出，不手工补
+        h0_branches[key] = branch
+        entries.append(
+            {
+                "slot_no": 0,
+                "action_slot": branch["slot"],
+                "j": branch["j"],
+                "seed": branch["seed"],
+                "seq": branch["seq"],
+                "seat": branch["seat"],
+                "role": branch["role"],
+                "r": branch["r"],
+                "error": None,
+                "branch": branch,
+            }
+        )
+    report = module.verify_h1_h0_checkpoints(
+        entries, h0_branches, expected_keys=module.short_expected_keys({0})
+    )
+    assert report == {"checked": 16, "matches": True, "expected": 16}
