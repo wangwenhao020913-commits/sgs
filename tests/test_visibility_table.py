@@ -26,7 +26,7 @@ from sgs.skills import CATALOG, StepVisibility
 from sgs.skills.catalog import CARD_RESOLUTION_VISIBILITY, STEP_VISIBILITY
 from sgs.skills.flow import Arrange, flow_steps
 from sgs.skills.preactivation import FLOWS
-from sgs.state import ActivateSkill, QueryKind, SelectCards, Zone
+from sgs.state import ActivateSkill, QueryKind, SelectCards, Zone, project
 from sgs.timing import Timing
 
 from support import SeatSpec, build_state, deck_excluding
@@ -121,6 +121,20 @@ def test_the_three_values_are_a_closed_set():
 # ---------------------------------------------------------------------------
 # 2) 键 = 步骤名（不是步序）
 # ---------------------------------------------------------------------------
+
+
+def test_gender_is_public_in_projection_and_excluded_from_records():
+    """01a：性别属于公开面（对所有观察者可见），但 exclude=True 不进记录流。"""
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(gender=Gender.FEMALE), SeatSpec(gender=Gender.MALE)],
+        deck=(),
+        turn_seat=0,
+    )
+    view = project(state, 1)
+    assert view.players[0].gender is Gender.FEMALE
+    assert view.players[1].gender is Gender.MALE
+    assert "gender" not in view.players[0].model_dump(mode="json")
 
 
 def test_lijian_keeps_its_step_keys_when_the_pick_order_flips():

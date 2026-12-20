@@ -437,6 +437,9 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
       开闸读点（只有 ``"doudizhu"`` 才算『共用修正 + 身份修正』）；身份仍读
       ``PlayerPublic.identity``，变体**不按人数推**。改 ``PlayerView.turn_seat`` 那行的读标记
       也是同一张票：斗地主修正特征读它算行动顺序（零修正时 v16 一个数都不动）。
+    - ``PlayerPublic.gender`` / ``PlayerView.self_card_use_counts``（ai-neural-pilot 01a）：
+      白板公开的性别与当前行动座位原始计数；均 ``exclude=True``、登记为**不读**，现有 v16
+      的行为/记录流不变。它们在 01a 的 H1 兼容里另有旧测试/摘要版本适配。
     """
     table = heuristic._AI_READ_POINTS
     shape = {bucket: tuple(sorted(entries)) for bucket, entries in table.items()}
@@ -455,6 +458,7 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
             "public_counts",
             "public_history",
             "seat",
+            "self_card_use_counts",
             "self_hand",
             "turn_seat",
             "variant",
@@ -466,6 +470,7 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
             "charge_points",
             "equip",
             "flipped",
+            "gender",
             "hand_count",
             "hero",
             "hero_zone_count",
@@ -569,7 +574,9 @@ def test_the_battle_display_fields_added_no_ai_read_point() -> None:
     # `_OPTION_VALUES`（与 ``option_texts`` 同一条口径）。
     # 87 = 86 + ai-v18 票 01 的 ``PlayerView.variant``：建局变体（``rule_config.pve.variant``
     # 的投影、``exclude=True``）登记为**读**——斗地主修正表唯一的开闸读点（spec §2.2）。
-    assert sum(len(entries) for entries in table.values()) == 87, (
+    # 89 = 87 + ai-neural-pilot 01a 的 PlayerPublic.gender / PlayerView.self_card_use_counts：
+    # 两个研究试点公开字段（均 exclude=True）登记为**不读**，现有 v16 行为不变。
+    assert sum(len(entries) for entries in table.values()) == 89, (
         "读点总行数变了：新增询问字段要先登记读点（读 / 不读都要一句理由），"
         "网页载荷字段不许进 AI 读点表"
     )

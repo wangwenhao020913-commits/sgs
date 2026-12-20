@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from enum import Enum
 
-from sgs.data import CardTagType, Identity
+from sgs.data import CardTagType, Gender, Identity, Kingdom
 
 from .deltas import CardMoveDelta
 from .models import (
@@ -58,6 +58,24 @@ def _visible_identity(player: Player, *, viewer: int) -> Identity | None:
     ):
         return player.identity
     return None
+
+
+def _visible_public_identity(
+    player: Player, *, hero_visible: bool = True
+) -> dict[str, str | Kingdom | Gender | None]:
+    """公开的武将三件套：``hero`` / ``kingdom`` / ``gender``（ai-neural-pilot 01a）。
+
+    当前没有武将暗置/可见性状态，标准局与 PvE 三者都公开；本 helper 只把三者收成一扇门，
+    便于将来暗置时一起遮挡。``hero_visible=False`` 是纯合成接口（当前没有调用方传入），
+    不会绕过 ``PlayerPublic`` 的投影。``exclude=True`` 的记录流纪律由字段本身承担。
+    """
+    if not hero_visible:
+        return {"hero": None, "kingdom": None, "gender": None}
+    return {
+        "hero": player.hero,
+        "kingdom": player.kingdom,
+        "gender": player.gender,
+    }
 
 
 def _variant_of(state: GameState) -> str | None:
@@ -472,8 +490,7 @@ def project(
             wine_active=player.wine_active,
             zhichi_active=player.zhichi_active,
             identity=_visible_identity(player, viewer=seat),
-            hero=player.hero,
-            kingdom=player.kingdom,
+            **_visible_public_identity(player),
         )
         for player in state.players
     )
@@ -544,5 +561,14 @@ def project(
                 )
                 for fact in surface.recent
             ]
+        ),
+        # ai-neural-pilot 01a：当前行动座位的原始计数键；按 key 排序、只列非零。不是
+        # 统一的“本回合”标量；作用域按 count_key（slash 按出牌阶段、其余按各自复位点）。
+        self_card_use_counts=tuple(
+            sorted(
+                (str(key), int(count))
+                for key, count in state.player(seat).card_use_counts.items()
+                if int(count) != 0
+            )
         ),
     )

@@ -26,7 +26,7 @@ import pytest
 from pydantic import BaseModel
 
 from sgs.agents import HeuristicPlayer, TapePlayer, tape_from_journal
-from sgs.data import Identity, RuleConfig, load_content_pack
+from sgs.data import Gender, Identity, RuleConfig, load_content_pack
 from sgs.engine import Engine, ai_stream
 from sgs.state import (
     PUBLIC_SURFACE_RECENT_LIMIT,
@@ -38,11 +38,14 @@ from sgs.state import (
     FactKind,
     IdentityDealDelta,
     MoveReason,
+    Pass,
     Phase,
     PlayerView,
     PublicFact,
     PublicSurface,
+    QueryKind,
     SelectOption,
+    UseCard,
     Zone,
     ZoneRef,
     fact_class,
@@ -51,7 +54,15 @@ from sgs.state import (
 from sgs.state.models import ENGINE_LEVEL_FACT_CLASSES
 from sgs.skills.virtual import transformed_card
 
-from support import PassPlayer, SeatSpec, build_state, deck_excluding, run_queries, run_turns
+from support import (
+    PassPlayer,
+    SeatSpec,
+    build_state,
+    cards_of_type,
+    deck_excluding,
+    run_queries,
+    run_turns,
+)
 from test_hero_feng import GuohuoScript
 
 PACK = load_content_pack(deck_profile="basic_53")
@@ -160,6 +171,158 @@ def test_the_public_surface_stays_out_of_the_record_stream():
     assert "public_history" not in dumped and "public_counts" not in dumped
     assert "public_history" not in engine.journal()
     assert "public_counts" not in engine.journal()
+
+
+def _minimal(query):
+    if query.kind == QueryKind.PLAY_PHASE:
+        return next(action for action in query.legal_actions if isinstance(action, EndPhase))
+    for action in query.legal_actions:
+        if isinstance(action, Pass):
+            return action
+    return query.legal_actions[0]
+
+
+class _Scripted:
+    def respond(self, query):
+        return _minimal(query)
+
+
+def _at_play_phase(seat: int):
+    return lambda engine: (
+        engine.pending is not None
+        and engine.pending.kind == QueryKind.PLAY_PHASE
+        and engine.pending.actor == seat
+    )
+
+
+def test_real_engine_wine_and_slash_counts_project_and_reset_next_turn():
+    """01a：真实引擎用【酒】/【杀】后投影计数，跨回合清零，旧视角保持冻结。"""
+    pack = load_content_pack(deck_profile="standard_ex_160")
+    wine = cards_of_type(pack, "wine")[0]
+    slash = cards_of_type(pack, "slash")[0]
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(hand=(wine, slash)), SeatSpec()],
+        deck=deck_excluding(pack, wine, slash),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    players = [_Scripted(), _Scripted()]
+
+    run_queries(engine, players, _at_play_phase(0))
+    wine_action = next(
+        action
+        for action in engine.pending.legal_actions
+        if isinstance(action, UseCard) and action.card.card_id == wine
+    )
+    engine.submit(wine_action)
+    run_queries(engine, players, _at_play_phase(0))
+    after_wine = project(engine.state, 0)
+    assert dict(after_wine.self_card_use_counts) == {"wine": 1}
+
+    slash_action = next(
+        action
+        for action in engine.pending.legal_actions
+        if isinstance(action, UseCard)
+        and action.card.card_id == slash
+        and action.targets == (1,)
+    )
+    engine.submit(slash_action)
+    run_queries(engine, players, _at_play_phase(0))
+    after_slash = project(engine.state, 0)
+    assert dict(after_slash.self_card_use_counts) == {"slash": 1, "wine": 1}
+    assert dict(after_wine.self_card_use_counts) == {"wine": 1}, "旧视角必须保持冻结"
+
+    turn_seq = engine.state.turn_seq
+    run_queries(
+        engine,
+        players,
+        lambda e: e.pending is not None
+        and e.pending.kind == QueryKind.PLAY_PHASE
+        and e.pending.actor == 0
+        and e.state.turn_seq > turn_seq,
+    )
+    after_next_turn = project(engine.state, 0)
+    assert after_next_turn.self_card_use_counts == ()
+    assert dict(after_slash.self_card_use_counts) == {"slash": 1, "wine": 1}
+
+
+def test_self_card_use_counts_is_actor_snapshot_and_excluded():
+    """01a：当前行动座位的原始 per-key 计数，按 key 排序、只给本人、不进记录流。"""
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hand=()), SeatSpec(hand=())],
+        deck=(),
+        turn_seat=0,
+    )
+    state.player(0).card_use_counts["wine"] = 1
+    state.player(0).card_use_counts["slash"] = 2
+
+    view0 = project(state, 0)
+    view1 = project(state, 1)
+
+    assert view0.self_card_use_counts == (("slash", 2), ("wine", 1))
+    assert view1.self_card_use_counts == ()
+    assert "self_card_use_counts" not in view0.model_dump(mode="json")
+
+
+def test_self_card_use_counts_slash_is_per_play_phase_not_a_uniform_turn_counter():
+    """01a：slash 在出牌阶段起点被 pop；wine 等其它键不被这个复位点清。"""
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hand=()), SeatSpec(hand=())],
+        deck=(),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.state.player(0).card_use_counts["slash"] = 2
+    engine.state.player(0).card_use_counts["wine"] = 1
+
+    engine._phase_play_start()  # noqa: SLF001 - 与既有复位点断言同一手法
+    view = project(engine.state, 0)
+
+    assert dict(view.self_card_use_counts) == {"wine": 1}
+    assert "slash" not in dict(view.self_card_use_counts)
+
+
+def test_gender_is_public_and_stays_out_of_the_record_stream():
+    """01a：白板/无将时性别仍按公开面投影，且 exclude=True。"""
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=None, gender=Gender.FEMALE),
+            SeatSpec(hero=None, gender=Gender.MALE),
+        ],
+        deck=(),
+        turn_seat=0,
+    )
+    view = project(state, 1)
+
+    assert [player.gender for player in view.players] == [Gender.FEMALE, Gender.MALE]
+    dumped = view.model_dump(mode="json")
+    assert "gender" not in dumped["players"][0]
+    assert "gender" not in dumped["players"][1]
+
+
+def test_public_identity_helper_is_the_single_visibility_gate():
+    """01a：当前没有暗置状态；helper 的可见性接口只作未来兼容，不冒充真实状态。"""
+    from sgs.state.projection import _visible_public_identity
+
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="diaochan", kingdom=None, gender=Gender.FEMALE)],
+        deck=(),
+        turn_seat=0,
+    )
+    player = state.player(0)
+
+    assert _visible_public_identity(player)["gender"] is Gender.FEMALE
+    assert _visible_public_identity(player, hero_visible=False) == {
+        "hero": None,
+        "kingdom": None,
+        "gender": None,
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -5152,6 +5152,12 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                     "（不按人数推断），非斗地主局这一格恒 ``None`` ⇒ 零修正 = v16 原路径。"
                     "身份不读这里，读 ``PlayerPublic.identity``",
                 ),
+                "self_card_use_counts": (
+                    False,
+                    "ai-neural-pilot 01a 的研究试点字段：当前行动座位的原始 per-key 计数"
+                    "（slash 按出牌阶段、wine 等按各自复位点）；**现有 v16 不读**。当前合法性"
+                    "以候选掩码为准，研究侧不据此手算身份/装备上限余量",
+                ),
             }
         ),
         "PlayerPublic": MappingProxyType(
@@ -5250,6 +5256,11 @@ _AI_READ_POINTS: Mapping[str, Mapping[str, tuple[bool, str]]] = MappingProxyType
                 ),
                 "hero": (False, "武将 id 不参与打分：技能语义走 ``SKILL_VALUES``，不按武将近路"),
                 "kingdom": (False, "势力不参与打分：敌友只按 identity，不看势力同异"),
+                "gender": (
+                    False,
+                    "ai-neural-pilot 01a 的研究试点字段：白板 hero=None 时保留性别；**现有"
+                    " v16 不读**（雌雄剑等规则由引擎结算，不由启发式读性别）",
+                ),
             }
         ),
         # 每个询问子类都有的公共面（``_QueryBase`` 的字段 + 各自声明的 ``kind``）：

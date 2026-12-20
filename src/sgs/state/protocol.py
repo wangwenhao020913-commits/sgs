@@ -27,7 +27,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, TypeAdapter, model_serializer
 
-from sgs.data import Color, Identity, Kingdom
+from sgs.data import Color, Gender, Identity, Kingdom
 from sgs.timing import Timing
 
 from .models import (
@@ -904,11 +904,13 @@ class PlayerPublic(_FrozenModel):
     默认——与"暗置武将"（国战：发了牌但别人看不见）**不是一回事**：前者是"这张座位上没有
     武将牌"，后者是"有牌但不公开"，将来做国战时两者必须能同时存在。
 
-    ``hero`` / ``kingdom`` / ``chained`` / ``wine_active`` **不进记录流**（``exclude``）：
-    记录流里的询问视角不带这些字段，故标准 47 条金录像逐字节不变。``hero`` / ``kingdom``
-    由 ``sgs_web.display.seat_display`` 翻成 ``hero_name`` / ``kingdom`` / ``kingdom_label``
-    补进**网页载荷**（U1-02 的座位卡读这三个键）；``chained`` / ``wine_active`` 同样由
-    ``decorate_snapshot`` 补。会话顶层的 ``heroes`` 名单仍是逐座位武将 id 的真源。
+    ``hero`` / ``kingdom`` / ``gender`` / ``chained`` / ``wine_active`` **不进记录流**
+    （``exclude``）：记录流里的询问视角不带这些字段，故标准 47 条金录像逐字节不变。
+    ``hero`` / ``kingdom`` 由 ``sgs_web.display.seat_display`` 翻成 ``hero_name`` /
+    ``kingdom`` / ``kingdom_label`` 补进**网页载荷**（U1-02 的座位卡读这三个键）；
+    ``chained`` / ``wine_active`` 同样由 ``decorate_snapshot`` 补。会话顶层的 ``heroes``
+    名单仍是逐座位武将 id 的真源。性别与 hero/kingdom 同一公开面、同一投影 helper；
+    当前没有可见性开关。
 
     ``hero_zone_count``（票 27）是**武将牌上的牌**的**公开张数**：与 ``hand_count`` /
     牌堆数同级的公开信息，恒 =
@@ -1001,6 +1003,13 @@ class PlayerPublic(_FrozenModel):
     identity: Identity | None = None
     hero: str | None = Field(default=None, exclude=True)
     kingdom: Kingdom | None = Field(default=None, exclude=True)
+    gender: Gender | None = Field(default=None, exclude=True)
+    """**性别**（公开信息；白板 `hero=None` 时仍保留）。
+
+    与 ``hero`` / ``kingdom`` 同一公开面、同一投影 helper；``exclude=True`` 不进记录流
+    （标准 47 条金录像逐字节不变）。当前没有武将暗置/可见性开关，helper 恒公开；
+    将来若引入暗置武将可见性，须让三者一起遮挡并另签状态字段。
+    """
 
 
 class PlayerView(_FrozenModel):
@@ -1108,6 +1117,19 @@ class PlayerView(_FrozenModel):
 
     ``exclude`` 与 ``public_counts`` 同一条纪律（不进记录流）；读点登记为**不读**（用是
     票 07）。空元组 = 本局还没有公开事实。
+    """
+    self_card_use_counts: tuple[tuple[str, int], ...] = Field(
+        default=(), exclude=True
+    )
+    """**当前行动座位**的原始计数键快照（ai-neural-pilot 01a；研究试点用）。
+
+    每个 ``(count_key, count)`` 来自 :attr:`Player.card_use_counts`，按 key 排序、只列非零。
+    它不是统一的“本回合”标量：``slash`` 在本人每次出牌阶段开始时被 ``pop``，所以本人
+    出牌阶段读到的是本次出牌阶段计数；出牌阶段结束后可能保留上一次的陈旧值，直到下次
+    本人 ``TURN_START``。``wine`` 等其它键按引擎各自复位点（例如 ``wine`` 在游戏回合末
+    对所有座位清除）。其它窗口是引擎当前值，可能是陈旧值。
+    ``exclude=True``：不进记录流；当前 v16 不读它。当前合法性以候选掩码为准，不在此
+    手算“计数+身份/装备上限”的杀余量。
     """
 
 
