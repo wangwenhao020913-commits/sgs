@@ -165,6 +165,8 @@ tier_patterns() {
       # 分层配额 / 可见等价类 / 软标签 / 放大门判词；重活不进票档，只在 .scratch 跑）。
       # ai-neural-pilot 票 01：标准白板 / 可见查询快照 / 完整候选与 v16 代答
       # （tools/sgs_neural/；纯 Python，老师用冻结副本）。
+      # ai-neural-pilot 票 02：命名批 / 特征编码 / 共享 MLP 推理边界
+      # （纯 Python，不 import numpy；数值梯度与早测由 verify_numeric.py 在训练 venv 跑）。
       printf '%s\n' \
         'tests/test_web.py' \
         'tests/test_doudizhu_web.py' \
@@ -176,6 +178,9 @@ tier_patterns() {
         'tests/test_sgs_neural_whiteboard.py' \
         'tests/test_sgs_neural_snapshot.py' \
         'tests/test_sgs_neural_queries.py' \
+        'tests/test_sgs_neural_seeds.py' \
+        'tests/test_sgs_neural_features.py' \
+        'tests/test_sgs_neural_model.py' \
         'tests/test_exchange_visibility.py' \
         'tests/test_web_card_events.py' \
         'tests/test_web_damage_events.py' \
