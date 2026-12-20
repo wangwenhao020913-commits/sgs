@@ -49,10 +49,13 @@ from sgs_neural import storage  # noqa: E402
 from sgs_neural.features import FEATURE_ENCODER_SHA, FEATURE_SCHEMA_SHA  # noqa: E402
 from sgs_neural.participants import outcome_label  # noqa: E402
 from sgs_neural.queries import (  # noqa: E402
+    SAME_FACE_POLICY_SEMANTIC_V1,
+    SAME_FACE_POLICY_STRICT,
     CandidateError,
     build_candidate_pool,
     ensure_no_play_phase_preactivations,
     resolve_teacher_action,
+    validate_same_face_policy,
 )
 from sgs_neural.seeds import (  # noqa: E402
     BC_SPLIT_DEALS,
@@ -87,6 +90,7 @@ __all__ = [
     "build_game_record",
     "collect_dataset",
     "collect_game",
+    "collection_same_face_policy",
     "collect_shard",
     "data_sha256",
     "load_collection_manifest",
@@ -656,9 +660,16 @@ def build_game_record(
 
 
 def validate_decision_record(
-    record: Mapping[str, Any], *, check_snapshot: bool = True
+    record: Mapping[str, Any],
+    *,
+    check_snapshot: bool = True,
+    expected_same_face_policy: str | None = None,
 ) -> DecisionInfo:
-    """校验 ``bc_decision`` 的封闭字段、快照绑定与老师标签映射；返回轻量视图。"""
+    """校验 ``bc_decision`` 的封闭字段、快照绑定与老师标签映射；返回轻量视图。
+
+    传入 ``expected_same_face_policy`` 时，还要求快照 header 的 environment 记录了同一
+    策略版本，防止采集 / 缓存 / 质量读到跨策略记录。
+    """
     record = _require_fields(record, _DECISION_RECORD_FIELDS, "bc_decision")
     if record["kind"] != "bc_decision":
         raise RecordError(f"不是 bc_decision：{record['kind']!r}")
@@ -693,6 +704,17 @@ def validate_decision_record(
     body = snapshot["body"]
     if not isinstance(header, Mapping) or not isinstance(body, Mapping):
         raise RecordError("snapshot.header / body 必须是对象")
+    if expected_same_face_policy is not None:
+        expected_policy = validate_same_face_policy(expected_same_face_policy)
+        environment = header.get("environment")
+        if not isinstance(environment, Mapping):
+            raise RecordError("snapshot.header.environment 必须是对象")
+        actual_policy = environment.get("same_face_policy")
+        if actual_policy != expected_policy:
+            raise RecordError(
+                "决策快照的 same_face_policy 与 collection manifest 不一致："
+                f"{actual_policy!r} != {expected_policy!r}"
+            )
     if header.get("game_seed") != game_seed:
         raise RecordError("snapshot.header.game_seed 与记录不一致")
     if header.get("learning_seat") != learning_seat:
@@ -866,6 +888,7 @@ def collect_game(
     feature_encoder_sha: str = FEATURE_ENCODER_SHA,
     feature_schema_sha: str = FEATURE_SCHEMA_SHA,
     policy_version: str = TEACHER_POLICY_VERSION,
+    same_face_policy: str = SAME_FACE_POLICY_STRICT,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """跑一局三席 v16 的白板局，返回（仅学习座位 PLAY_PHASE 的决策记录, 局记录）。
 
@@ -876,6 +899,15 @@ def collect_game(
         raise CollectionError(
             f"学习座位与 game_index % 3 不一致：{spec.learning_seat} / {spec.game_index}"
         )
+    same_face_policy = validate_same_face_policy(same_face_policy)
+    decision_environment = dict(environment or {})
+    declared_policy = decision_environment.get("same_face_policy")
+    if declared_policy is not None and declared_policy != same_face_policy:
+        raise CollectionError(
+            f"environment.same_face_policy={declared_policy!r} 与采集参数 "
+            f"{same_face_policy!r} 不一致"
+        )
+    decision_environment["same_face_policy"] = same_face_policy
     facts = whiteboard_facts(spec.seed)
     seat_roles = facts["seat_roles"]
     seat_positions = facts["seat_positions"]
@@ -909,6 +941,7 @@ def collect_game(
                 seed=spec.seed,
                 learning_seat=spec.learning_seat,
                 engine=engine,
+                same_face_policy=same_face_policy,
             )
             action = teacher.respond(query)
             mapping = resolve_teacher_action(pool, query, action, engine=engine)
@@ -926,7 +959,7 @@ def collect_game(
                 teacher_version=teacher_ref,
                 policy_version=policy_version,
                 code_commit=code_commit,
-                environment=environment,
+                environment=decision_environment,
                 feature_encoder_sha=feature_encoder_sha,
                 feature_schema_sha=feature_schema_sha,
             )
@@ -942,7 +975,11 @@ def collect_game(
                 role=role,
                 position=position,
             )
-            validate_decision_record(decision, check_snapshot=False)
+            validate_decision_record(
+                decision,
+                check_snapshot=False,
+                expected_same_face_policy=same_face_policy,
+            )
             decisions.append(decision)
             decision_index += 1
             engine.submit(action)
@@ -1070,6 +1107,9 @@ def collect_shard(task: Mapping[str, Any]) -> dict[str, Any]:
             )
         version = _teacher_version_for(str(task["teacher_ref"]))
         environment = task["environment"]
+        same_face_policy = validate_same_face_policy(
+            str(task.get("same_face_policy", SAME_FACE_POLICY_STRICT))
+        )
         fd, temp_name = tempfile.mkstemp(
             prefix=f".{output_path.name}.", suffix=".tmp", dir=output_path.parent
         )
@@ -1097,6 +1137,7 @@ def collect_shard(task: Mapping[str, Any]) -> dict[str, Any]:
                         feature_encoder_sha=task["feature_encoder_sha"],
                         feature_schema_sha=task["feature_schema_sha"],
                         policy_version=task["policy_version"],
+                        same_face_policy=same_face_policy,
                     )
                 except Exception as error:  # noqa: BLE001 - 记录已完成局数后停机
                     status = "failed"
@@ -1443,8 +1484,14 @@ def collect_dataset(
     allow_rerun: bool = False,
     rerun_reason: str | None = None,
     ledger_root: str | os.PathLike[str] | None = None,
+    same_face_policy: str = SAME_FACE_POLICY_SEMANTIC_V1,
 ) -> dict[str, Any]:
-    """跑完整 12,000 局并落盘 manifest；首个错误立即停止派发并保留执行记录。"""
+    """跑完整 12,000 局并落盘 manifest；首个错误立即停止派发并保留执行记录。
+
+    采集批显式使用签收的 ``semantic-v1``（默认记录在 manifest / environment）；
+    候选池与 LearningSession 的底层缺省仍是 ``strict``，需要显式选择。
+    """
+    same_face_policy = validate_same_face_policy(same_face_policy)
     if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
         raise CollectionError(f"workers 必须是正整数：{workers!r}")
     if workers > storage.MAX_WORKERS:
@@ -1474,7 +1521,12 @@ def collect_dataset(
         cap_seconds=cap_seconds,
         allow_rerun=allow_rerun,
         rerun_reason=rerun_reason,
-        metadata={"batch": plan.batch_name, "games": plan.batch_deals, "teacher": TEACHER_REF},
+        metadata={
+            "batch": plan.batch_name,
+            "games": plan.batch_deals,
+            "teacher": TEACHER_REF,
+            "same_face_policy": same_face_policy,
+        },
     )
     progress_state: dict[str, Any] = {
         "games_started": 0,
@@ -1515,6 +1567,7 @@ def collect_dataset(
             "schema_version": COLLECTION_SCHEMA_VERSION,
             "status": "failed",
             "run_name": run_name,
+            "same_face_policy": same_face_policy,
             "error": error,
             "errors": errors,
             "task_results": results,
@@ -1567,7 +1620,11 @@ def collect_dataset(
             raise CollectionError(f"教师版本 {TEACHER_REF} 没有 commit 摘要")
         git = storage.git_state()
         environment = storage.environment_summary(
-            {"mode": "collect_v16", "workers_requested": workers}
+            {
+                "mode": "collect_v16",
+                "workers_requested": workers,
+                "same_face_policy": same_face_policy,
+            }
         )
         run_dir.mkdir(parents=True, exist_ok=True)
         for split in BC_SPLIT_NAMES:
@@ -1585,6 +1642,7 @@ def collect_dataset(
                 "feature_encoder_sha": FEATURE_ENCODER_SHA,
                 "feature_schema_sha": FEATURE_SCHEMA_SHA,
                 "policy_version": TEACHER_POLICY_VERSION,
+                "same_face_policy": same_face_policy,
                 "stop_file": str(stop_path),
                 "work_units": len(shard.games),
             }
@@ -1738,6 +1796,7 @@ def collect_dataset(
             "data_sha256": data_sha,
             "teacher": {"ref": TEACHER_REF, "commit": teacher_version.commit},
             "student_policy_version": TEACHER_POLICY_VERSION,
+            "same_face_policy": same_face_policy,
             "feature": {
                 "snapshot_schema_version": SNAPSHOT_SCHEMA_VERSION,
                 "encoder_sha256": FEATURE_ENCODER_SHA,
@@ -1831,6 +1890,34 @@ def collect_dataset(
 # ---------------------------------------------------------------------------
 
 
+def collection_same_face_policy(manifest: Mapping[str, Any]) -> str:
+    """读取并校验 collection manifest 的同面策略版本（下游阶段共用）。
+
+    顶层 ``same_face_policy`` 与 ``environment.same_face_policy`` 必须同时存在且一致；
+    缺失 / 未知 / 冲突均 fail-closed。
+    """
+    policy = manifest.get("same_face_policy")
+    if policy not in (SAME_FACE_POLICY_STRICT, SAME_FACE_POLICY_SEMANTIC_V1):
+        raise CollectionError(f"manifest.same_face_policy 未登记：{policy!r}")
+    environment = manifest.get("environment")
+    if not isinstance(environment, Mapping):
+        raise CollectionError("manifest.environment 缺失或不是对象")
+    environment_policy = environment.get("same_face_policy")
+    if environment_policy not in (
+        SAME_FACE_POLICY_STRICT,
+        SAME_FACE_POLICY_SEMANTIC_V1,
+    ):
+        raise CollectionError(
+            f"manifest.environment.same_face_policy 未登记 / 缺失：{environment_policy!r}"
+        )
+    if environment_policy != policy:
+        raise CollectionError(
+            "manifest.same_face_policy 与 environment.same_face_policy 不一致："
+            f"{policy!r} != {environment_policy!r}"
+        )
+    return str(policy)
+
+
 def validate_collection_manifest(manifest: Mapping[str, Any]) -> None:
     """校验 12k manifest 的批次 / split / seeds / 分片清单；不读大文件。"""
     if not isinstance(manifest, Mapping):
@@ -1839,6 +1926,7 @@ def validate_collection_manifest(manifest: Mapping[str, Any]) -> None:
         raise CollectionError(f"manifest.kind 不是 bc_collection：{manifest.get('kind')!r}")
     if manifest.get("schema_version") != COLLECTION_SCHEMA_VERSION:
         raise CollectionError("manifest schema 版本不符")
+    collection_same_face_policy(manifest)
     if manifest.get("status") != _MANIFEST_STATUS_COMPLETE:
         raise CollectionError(f"manifest 不是完成态：{manifest.get('status')!r}")
     if manifest.get("failures") not in ([], 0):
@@ -2010,6 +2098,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="已获单独授权的重跑；不给出则已有执行记录即停",
     )
     parser.add_argument("--rerun-reason", default=None)
+    parser.add_argument(
+        "--same-face-policy",
+        default=SAME_FACE_POLICY_SEMANTIC_V1,
+        choices=(SAME_FACE_POLICY_STRICT, SAME_FACE_POLICY_SEMANTIC_V1),
+        help="同面动作空间版本；默认 semantic-v1，strict 为原口径",
+    )
     args = parser.parse_args(argv)
     try:
         root = storage.require_run_root(storage.resolve_run_root(args.run_root))
@@ -2026,6 +2120,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "collection_dir": str(run_dir / "collection"),
                 "shard_games": args.shard_games,
                 "workers": args.workers,
+                "same_face_policy": args.same_face_policy,
                 "splits": {
                     name: {
                         "games": len(plan.splits[name].games),
@@ -2048,6 +2143,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             progress=_print_progress,
             allow_rerun=args.allow_rerun,
             rerun_reason=args.rerun_reason,
+            same_face_policy=args.same_face_policy,
         )
         print(
             f"collection complete: {run_dir / 'collection' / 'manifest.json'}\n"

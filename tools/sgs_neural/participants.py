@@ -25,9 +25,11 @@ from sgs.engine import Engine, Outcome, ai_stream
 from sgs.state import ActivateSkill, Action, EndPhase, Query
 
 from .queries import (
+    SAME_FACE_POLICY_STRICT,
     CandidatePool,
     build_candidate_pool,
     ensure_no_play_phase_preactivations,
+    validate_same_face_policy,
 )
 from .whiteboard import whiteboard_engine
 
@@ -76,6 +78,7 @@ class LearningReport:
     learning_seat: int
     teacher_ref: str
     teacher_commit: str
+    same_face_policy: str = SAME_FACE_POLICY_STRICT
     queries_by_kind: dict[str, int] = field(default_factory=dict)
     delegated_by_kind: dict[str, int] = field(default_factory=dict)
     learning_queries: int = 0
@@ -110,6 +113,7 @@ class LearningSession:
         repo_root: Path | None = None,
         versions_dir: Path | None = None,
         engine: Engine | None = None,
+        same_face_policy: str = SAME_FACE_POLICY_STRICT,
     ) -> None:
         _validate_seed(seed)
         if (
@@ -123,6 +127,7 @@ class LearningSession:
         self.seed = seed
         self.learning_seat = learning_seat
         self.policy = policy
+        self.same_face_policy = validate_same_face_policy(same_face_policy)
         self.engine = (
             engine if engine is not None else whiteboard_engine(seed, pack=pack)
         )
@@ -147,6 +152,7 @@ class LearningSession:
             learning_seat=learning_seat,
             teacher_ref=teacher_ref,
             teacher_commit=self.teacher_version.commit,
+            same_face_policy=self.same_face_policy,
         )
 
     # -- 账本 ---------------------------------------------------------------
@@ -190,6 +196,7 @@ class LearningSession:
             seed=self.seed,
             learning_seat=self.learning_seat,
             engine=self.engine,
+            same_face_policy=self.same_face_policy,
         )
         self.report.same_face_merged += pool.merged_same_face
         self.report.max_candidates = max(self.report.max_candidates, len(pool))

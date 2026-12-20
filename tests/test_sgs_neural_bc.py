@@ -36,6 +36,7 @@ from sgs_neural.collect import (  # noqa: E402
     DecisionInfo,
     GameRecordInfo,
     GameSpec,
+    RecordError,
     ShardSpec,
     SplitSpec,
     build_collection_plan,
@@ -53,7 +54,7 @@ from sgs_neural.features import (  # noqa: E402
     encode_action_features,
     encode_state_features,
 )
-from sgs_neural.queries import build_candidate_pool  # noqa: E402
+from sgs_neural.queries import CandidateError, build_candidate_pool  # noqa: E402
 from sgs_neural.seeds import bc_ref_run, bc_split, derive_neural_batch  # noqa: E402
 from sgs_neural.snapshot import build_visible_snapshot, load_snapshot  # noqa: E402
 from sgs_neural.whiteboard import whiteboard_deal  # noqa: E402
@@ -224,6 +225,8 @@ def test_collection_manifest_binds_batch_split_seeds_and_data_sha() -> None:
         "total_candidates": 0,
         "data_sha256": collect.data_sha256(all_shards),
         "teacher": {"ref": "ai-v16", "commit": "x"},
+        "same_face_policy": "semantic-v1",
+        "environment": {"same_face_policy": "semantic-v1"},
         "feature": {
             "encoder_sha256": FEATURE_ENCODER_SHA,
             "schema_sha256": FEATURE_SCHEMA_SHA,
@@ -232,6 +235,14 @@ def test_collection_manifest_binds_batch_split_seeds_and_data_sha() -> None:
         "retries": 0,
     }
     collect.validate_collection_manifest(manifest)
+    bad_environment = copy.deepcopy(manifest)
+    bad_environment.pop("environment")
+    with pytest.raises(collect.CollectionError, match="environment"):
+        collect.validate_collection_manifest(bad_environment)
+    bad_environment = copy.deepcopy(manifest)
+    bad_environment["environment"] = {"same_face_policy": "strict"}
+    with pytest.raises(collect.CollectionError, match="不一致"):
+        collect.validate_collection_manifest(bad_environment)
     bad = copy.deepcopy(manifest)
     bad["splits"]["quality"]["seeds"][0] += 1
     with pytest.raises(collect.CollectionError, match="种子"):
@@ -327,7 +338,7 @@ def _snapshot(
         candidate_pool=pool,
         teacher_version="ai-v16",
         policy_version="v16-teacher",
-        environment={"mode": "test"},
+        environment={"mode": "test", "same_face_policy": "strict"},
         feature_encoder_sha="x",
         feature_schema_sha="y",
     )
@@ -740,6 +751,107 @@ def test_collect_game_records_valid_teacher_mappings_on_one_v16_game() -> None:
     validate_game_record(game)
 
 
+def test_decision_record_policy_must_match_collection_policy() -> None:
+    slash = cards_of_type(PACK, "slash")[0]
+    snapshot, pool = _snapshot(0, hands=((slash,), (), ()))
+    spec = GameSpec(seed=0, game_index=0, split="train", split_index=0, learning_seat=0)
+    candidate = snapshot["body"]["candidates"][0]
+    decision = build_decision_record(
+        spec=spec,
+        decision_index=0,
+        snapshot=snapshot,
+        teacher_index=0,
+        teacher_key=canonical_candidate_key(candidate),
+        teacher_action=candidate,
+        mapping_via="direct",
+        candidate_count=len(pool),
+        role=whiteboard_facts(0)["seat_roles"][0],
+        position=whiteboard_facts(0)["seat_positions"][0],
+    )
+    validate_decision_record(decision, expected_same_face_policy="strict")
+    with pytest.raises(RecordError, match="same_face_policy"):
+        validate_decision_record(decision, expected_same_face_policy="semantic-v1")
+
+
+def test_model_side_stages_reject_strict_collection_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_path = tmp_path / "run"
+    collection = run_path / "collection"
+    collection.mkdir(parents=True)
+    (collection / "manifest.json").write_text("{}", encoding="utf-8")
+    manifest = {
+        "same_face_policy": "strict",
+        "environment": {"same_face_policy": "strict"},
+    }
+    monkeypatch.setattr(bc, "load_collection_manifest", lambda _collection: manifest)
+    monkeypatch.setattr(bc, "validate_collection_manifest", lambda _manifest: None)
+    ledger_root = tmp_path / "ledger"
+    for call in (
+        lambda: bc.build_feature_caches(
+            run_path, ledger_root=ledger_root, collection_manifest=manifest
+        ),
+        lambda: bc.train_bc_and_bc_plus(run_path, ledger_root=ledger_root),
+        lambda: bc.evaluate_quality(run_path, ledger_root=ledger_root),
+        lambda: bc.evaluate_reference(run_path, ledger_root=ledger_root),
+    ):
+        with pytest.raises(bc.BCError, match="semantic-v1"):
+            call()
+    assert not list(tmp_path.glob("**/attempt-*.json")), "策略不匹配必须在开账前拒绝"
+
+
+def test_quality_report_policy_must_match_collection_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = _quality_chain_fixture(tmp_path, monkeypatch)
+    bad = copy.deepcopy(fixture["report"])
+    bad["same_face_policy"] = "strict"
+    _write_quality_report(fixture, bad)
+    with pytest.raises(bc.BCError, match="same_face_policy"):
+        bc.validate_quality_report(
+            fixture["run_path"], ledger_root=fixture["ledger"].root
+        )
+
+
+def test_reference_worker_requires_semantic_policy(tmp_path: Path) -> None:
+    task = {
+        "task_id": "reference/00000",
+        "seeds": [900_001],
+        "models": {
+            "bc": {"dir": "synthetic", "sha256": "b" * 64},
+            "bc_plus": {"dir": "synthetic", "sha256": "p" * 64},
+        },
+        "code_commit": "synthetic",
+        "environment": {},
+        "same_face_policy": "strict",
+        "stop_file": str(tmp_path / "stop.flag"),
+    }
+    result = bc.reference_chunk_task(task)
+    assert result["status"] == "failed"
+    assert "semantic-v1" in str(result["error"])
+    missing = copy.deepcopy(task)
+    missing.pop("same_face_policy")
+    with pytest.raises(CandidateError, match="same_face_policy"):
+        bc.reference_chunk_task(missing)
+
+
+def test_quality_execution_identity_does_not_add_policy_key() -> None:
+    identity = bc._quality_execution_identity(
+        {
+            "collection_sha": "c" * 64,
+            "quality_split": {"seed_sha256": "s" * 64},
+            "bc_weights_sha256": "b" * 64,
+            "bc_plus_weights_sha256": "p" * 64,
+            "bc_training_sha256": "x" * 64,
+            "bc_plus_training_sha256": "y" * 64,
+            "train_cache_sha": "t" * 64,
+            "val_cache_sha": "v" * 64,
+            "schedule_sha": "q" * 64,
+        }
+    )
+    assert "same_face_policy" not in identity
+
+
 # ---------------------------------------------------------------------------
 # 采集片事件流（用小型假计划验证顺序 / 计数；不读 12k）
 # ---------------------------------------------------------------------------
@@ -811,6 +923,8 @@ def test_iter_split_events_validates_record_order_and_shard_counts(
     monkeypatch.setattr(bc, "build_collection_plan", lambda **_kwargs: tiny_plan)
     manifest = {
         "shard_games": 250,
+        "same_face_policy": "strict",
+        "environment": {"same_face_policy": "strict"},
         "splits": {
             "train": {
                 "shards": [
@@ -1516,6 +1630,8 @@ def test_reference_fault_injection_stops_dispatch(tmp_path: Path, monkeypatch: p
     seeds = tuple(range(900_000, 900_400))
     manifest = {
         "batch": {"name": "synthetic-ref-fault"},
+        "same_face_policy": "semantic-v1",
+        "environment": {"same_face_policy": "semantic-v1"},
         "splits": {
             "quality": {
                 "seeds": list(seeds),
@@ -1608,6 +1724,8 @@ def test_reference_success_report_includes_strict_outcomes(
     seeds = tuple(range(900_000, 900_040))
     manifest = {
         "batch": {"name": "synthetic-ref-success"},
+        "same_face_policy": "semantic-v1",
+        "environment": {"same_face_policy": "semantic-v1"},
         "splits": {
             "quality": {
                 "seeds": list(seeds),
@@ -1823,6 +1941,7 @@ def test_reference_worker_stops_between_arms_and_reports_partial(tmp_path: Path,
         },
         "code_commit": "synthetic",
         "environment": {},
+        "same_face_policy": "semantic-v1",
         "stop_file": str(stop_file),
     }
     result = bc.reference_chunk_task(task)
@@ -1882,6 +2001,7 @@ def test_reference_worker_rejects_malformed_terminal_outcomes(
         },
         "code_commit": "synthetic",
         "environment": {},
+        "same_face_policy": "semantic-v1",
         "stop_file": str(tmp_path / "stop.flag"),
     }
     for outcome, message in malformed:
@@ -1919,6 +2039,7 @@ def _quality_chain_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> d
         "bc_training_sha256": "x" * 64,
         "bc_plus_training_sha256": "y" * 64,
         "labels": {"schema_version": 1, "global_label": "SLASH_1"},
+        "same_face_policy": "semantic-v1",
     }
     baseline_rows = [
         {
@@ -2015,6 +2136,7 @@ def _quality_chain_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> d
         "bc_plus": readout["bc_plus"],
         "gates": readout["gates"],
         "quality_passed": readout["quality_passed"],
+        "same_face_policy": "semantic-v1",
         "baseline_file": {"path": "baseline.json", "sha256": baseline_sha},
         "execution": {
             "key": handle.execution_key,

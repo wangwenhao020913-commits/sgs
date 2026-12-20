@@ -25,9 +25,10 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from sgs.effects import locate
@@ -60,7 +61,11 @@ __all__ = [
     "SameFaceConflictError",
     "SameFaceGroup",
     "SameFaceReport",
+    "SAME_FACE_POLICY_SEMANTIC_V1",
+    "SAME_FACE_POLICY_STRICT",
+    "SAME_FACE_POLICY_VERSIONS",
     "TeacherMapping",
+    "validate_same_face_policy",
     "TeacherMappingError",
     "build_candidate_pool",
     "canonical_action_key",
@@ -73,6 +78,32 @@ __all__ = [
 
 _ACTION_SOURCE_ORDER: tuple[str, ...] = ("legal", "transform", "designation")
 """同一语义候选的来源标签次序（去重时按这一序合并）。"""
+
+SAME_FACE_POLICY_STRICT = "strict"
+"""默认同面校验：换一张实体牌后，下一问 / 终局 / 状态指纹必须完全相同。"""
+
+SAME_FACE_POLICY_SEMANTIC_V1 = "semantic-v1"
+"""研究侧受限抽象版本（票 03 签收修订）：
+
+只对“无虚拟来源、无多牌组合、无特殊状态差异”的单张主牌同面组放宽为
+“仅自身手牌排列不同”；仍要求其它合法可见内容（含公开历史的实际规范化内容）、
+规范化候选、模型状态/动作特征完全相同。该模式不宣称普遍策略等价或固定随机轨迹等价；
+采集阶段仍原样提交 v16 实际动作，仅模型 / 参照动作空间使用最小 card_id 代表牌。
+"""
+
+SAME_FACE_POLICY_VERSIONS: tuple[str, ...] = (
+    SAME_FACE_POLICY_STRICT,
+    SAME_FACE_POLICY_SEMANTIC_V1,
+)
+"""已登记的同面策略版本；未知版本 fail-closed。"""
+
+
+def validate_same_face_policy(policy: str) -> str:
+    if policy not in SAME_FACE_POLICY_VERSIONS:
+        raise CandidateError(
+            f"未知 same_face_policy：{policy!r}；允许 {SAME_FACE_POLICY_VERSIONS}"
+        )
+    return policy
 
 _KIND_ORDER: Mapping[str, int] = {
     "UseCard": 0,
@@ -116,6 +147,15 @@ class SameFaceGroup:
     actions: tuple[Action, ...]
     equivalent: bool
     reason: str | None = None
+    policy: str = SAME_FACE_POLICY_STRICT
+    semantic_only: bool = False
+    strict_equivalent: bool | None = None
+    representative_card_id: int | None = None
+    card_signatures: Mapping[str, Any] = field(default_factory=dict)
+    role_signatures: tuple[Any, ...] = field(default_factory=tuple)
+    transition_signatures: tuple[str, ...] = field(default_factory=tuple)
+    transition_details: tuple[Mapping[str, Any], ...] = field(default_factory=tuple)
+    differences: tuple[Mapping[str, Any], ...] = field(default_factory=tuple)
 
     @property
     def card_ids(self) -> tuple[int, ...]:
@@ -135,6 +175,7 @@ class SameFaceReport:
     """同面组的完整报告（不等价组仍在 ``actions`` 里，未丢任何物理候选）。"""
 
     groups: tuple[SameFaceGroup, ...]
+    policy: str = SAME_FACE_POLICY_STRICT
 
     @property
     def equivalent(self) -> bool:
@@ -169,6 +210,7 @@ class CandidatePool:
     activate_skill_candidates: int
     same_face_groups: tuple[SameFaceGroup, ...]
     merged_same_face: int
+    same_face_policy: str = SAME_FACE_POLICY_STRICT
 
     @property
     def keys(self) -> tuple[str, ...]:
@@ -469,13 +511,19 @@ def build_candidate_pool(
     seed: int,
     learning_seat: int,
     engine: Engine | None = None,
+    same_face_policy: str = SAME_FACE_POLICY_STRICT,
 ) -> CandidatePool:
     """构建 ``PLAY_PHASE`` 的完整候选池（fail-closed）。
 
     ``engine`` 只在出现同面不同物理牌时需要（真实引擎验证等价）；没有引擎时若发现
     同面重复就抛 :class:`CandidateError`，**不**静默按牌面合并。
+
+    ``same_face_policy`` 默认 ``strict``（原签收口径）；研究侧 ``semantic-v1`` 仅放宽
+    签收范围内的单张主牌同面组，模型动作面用同组最小 card_id 作固定代表。采集提交
+    老师原始动作的路径不在这里替换。
     """
     _validate_seed(seed)
+    same_face_policy = validate_same_face_policy(same_face_policy)
     context = _pool_context(seed, query)
     players = len(query.view.players)
     _validate_learning_seat(learning_seat, players)
@@ -517,17 +565,22 @@ def build_candidate_pool(
                     f"{context.text()}：候选 {key} 有 {len(distinct)} 条同面不同实体牌，"
                     "但没有引擎可用于等价验证（不静默合并）"
                 )
-            report = _verify_same_face_against_engine(engine, query, distinct)
+            report = _verify_same_face_against_engine(
+                engine, query, distinct, policy=same_face_policy
+            )
             verified_groups.extend(report.groups)
             if not report.equivalent:
                 conflict = next(group for group in report.groups if not group.equivalent)
+                detail = _conflict_detail_text(conflict)
                 raise SameFaceConflictError(
-                    f"{context.text()}：同面实体牌在真实引擎上不等价（{conflict.reason}）："
-                    f"{key}；已保留全部物理候选并停止",
+                    f"{context.text()}：同面实体牌在真实引擎上不等价"
+                    f"（policy={same_face_policy}；{conflict.reason}）：{key}"
+                    + (f"；{detail}" if detail else "")
+                    + "；已保留全部物理候选并停止",
                     report=report,
                 )
             merged_same_face += len(distinct) - 1
-            representative = distinct[0]
+            representative = _representative_action(distinct, same_face_policy)
         else:
             representative = distinct[0]
         source_set = {
@@ -563,6 +616,7 @@ def build_candidate_pool(
         ),
         same_face_groups=tuple(verified_groups),
         merged_same_face=merged_same_face,
+        same_face_policy=same_face_policy,
     )
 
 
@@ -645,7 +699,10 @@ def _card_engine_signature(engine: Engine, card_id: int) -> tuple[Any, ...]:
 
 
 def _view_fingerprint(view: PlayerView) -> str:
-    """可见视图的语义指纹（不读隐藏牌 / 不使用 ``model_dump`` 的 exclude 面）。"""
+    """兼容旧诊断脚本的视图指纹；生产等价路径已改用完整快照可见面。"""
+    from .snapshot import _jsonable_public
+
+    resolver = visible_card_resolver(view)
     players = []
     for player in view.players:
         players.append(
@@ -706,7 +763,9 @@ def _view_fingerprint(view: PlayerView) -> str:
                 [count.owner, count.seat, count.kind, count.count]
                 for count in view.public_counts
             ],
-            "public_history": len(view.public_history),
+            "public_history": [
+                _jsonable_public(event, resolver) for event in view.public_history
+            ],
             "self_card_use_counts": [
                 [key, count] for key, count in view.self_card_use_counts
             ],
@@ -714,8 +773,24 @@ def _view_fingerprint(view: PlayerView) -> str:
     )
 
 
+def _full_view_body(query: Query) -> dict[str, Any]:
+    """可见询问的完整规范化视图（含公开历史的实际内容，不用长度代替内容）。"""
+    from .snapshot import _view_body
+
+    return _view_body(query)
+
+
+def _preactivations_public(query: Query) -> Any:
+    from .snapshot import _preactivations_body
+
+    return _preactivations_body(getattr(query, "preactivations", {}) or {})
+
+
 def _query_semantic_signature(query: Query) -> str:
-    """下一问的公开语义指纹（用于同面牌换牌后的结果比较）。"""
+    """下一问的公开语义指纹（用于同面牌换牌后的结果比较）。
+
+    ``view`` 直接使用快照的完整可见面（含公开历史实际规范化内容）；不再只比历史长度。
+    """
     union = (
         tuple(query.legal_actions)
         + tuple(getattr(query, "transform_actions", ()) or ())
@@ -730,8 +805,9 @@ def _query_semantic_signature(query: Query) -> str:
             "kind": query.kind,
             "actor": query.actor,
             "seq": query.seq,
-            "view": _view_fingerprint(query.view),
+            "view": _full_view_body(query),
             "actions": action_keys,
+            "preactivations": _preactivations_public(query),
         }
     )
 
@@ -760,6 +836,113 @@ def _transition_signature(engine: Engine) -> str:
     return _canonical_json({"state": "idle"})
 
 
+def _semantic_view_body(body: Mapping[str, Any]) -> dict[str, Any]:
+    """semantic-v1 的可见面比较：仅把 ``self_hand`` 按规范化牌面排序。
+
+    其余字段（含公开历史实际内容、装备/判定顺序、公开计数、revealed 等）逐字段比较；
+    因此只有自身手牌排列可以不同。
+    """
+    out = dict(body)
+    hand = list(body.get("self_hand", ()) or ())
+    out["self_hand"] = sorted(hand, key=_canonical_json)
+    return out
+
+
+def _semantic_candidate_keys(
+    query: Query,
+) -> tuple[list[str], dict[str, list[str]]]:
+    """下一问的规范化候选：并集去重 + 三类来源各自的去重键（模型动作面）。"""
+    pools = (
+        ("legal", tuple(query.legal_actions)),
+        ("transform", tuple(getattr(query, "transform_actions", ()) or ())),
+        ("designation", tuple(getattr(query, "designation_actions", ()) or ())),
+    )
+    per_source: dict[str, list[str]] = {}
+    all_keys: set[str] = set()
+    for label, actions in pools:
+        keys = sorted(
+            [
+                canonical_action_key(
+                    action, view=query.view, revealed=query.revealed
+                )
+                for action in actions
+            ],
+            key=CandidatePool.sort_key,
+        )
+        per_source[label] = keys
+        all_keys.update(keys)
+    return sorted(all_keys, key=CandidatePool.sort_key), per_source
+
+
+def _feature_digest(payload: Any) -> str:
+    return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
+
+
+def _semantic_model_detail(
+    query: Query, candidate_keys: Sequence[str]
+) -> Mapping[str, Any] | None:
+    """下一问的模型输入摘要；只有 PLAY_PHASE 才有模型决策动作面。"""
+    if query.kind != "PLAY_PHASE":
+        return None
+    from .features import encode_action_features, encode_state_features
+    from .snapshot import SNAPSHOT_SCHEMA_VERSION
+
+    state = encode_state_features(
+        {
+            "header": {"schema_version": SNAPSHOT_SCHEMA_VERSION},
+            "body": {
+                "query_kind": "PLAY_PHASE",
+                "view": _full_view_body(query),
+            },
+        }
+    )
+    action_features = [
+        encode_action_features(json.loads(key)) for key in candidate_keys
+    ]
+    return {
+        "state_features_sha256": _feature_digest(list(state)),
+        "action_features_sha256": _feature_digest(
+            [list(item) for item in action_features]
+        ),
+        "candidate_count": len(candidate_keys),
+    }
+
+
+def _semantic_next_detail(engine: Engine) -> dict[str, Any]:
+    """semantic-v1 评审的下一询问 / 终局面（公开面 + 候选 + 模型特征摘要）。"""
+    if engine.pending is not None:
+        query = engine.pending
+        candidate_keys, per_source = _semantic_candidate_keys(query)
+        return {
+            "state": "pending",
+            "query": {
+                "kind": query.kind,
+                "actor": int(query.actor),
+                "seq": int(query.seq),
+                "view": _semantic_view_body(_full_view_body(query)),
+                "preactivations": _preactivations_public(query),
+                "candidate_keys": candidate_keys,
+                "source_candidate_keys": per_source,
+                "model": _semantic_model_detail(query, candidate_keys),
+            },
+        }
+    if engine.finished:
+        outcome = engine.pending_outcome
+        return {
+            "state": "finished",
+            "outcome": None
+            if outcome is None
+            else {
+                "result": outcome.result,
+                "winner": outcome.winner,
+                "side": _enum_value(outcome.side),
+                "winners": list(outcome.winners),
+                "reason": outcome.reason,
+            },
+        }
+    return {"state": "idle"}
+
+
 def _drive_one_action(engine: Engine, action: Action) -> Engine:
     clone = copy.deepcopy(engine)
     if clone.pending is None:
@@ -778,8 +961,140 @@ def _drive_one_action(engine: Engine, action: Action) -> Engine:
     return clone
 
 
-def _verify_same_face_against_engine(
-    engine: Engine, query: Query, actions: Sequence[Action]
+def _json_differences(left: Any, right: Any, path: str = "") -> list[dict[str, Any]]:
+    """递归列出两个 JSON 值之间的叶级差异（诊断用，不参与等价判定）。"""
+    if type(left) is not type(right):
+        return [{"path": path or "<root>", "left": left, "right": right}]
+    if isinstance(left, dict):
+        out: list[dict[str, Any]] = []
+        for key in sorted(set(left) | set(right)):
+            child = f"{path}.{key}" if path else str(key)
+            if key not in left:
+                out.append({"path": child, "left": "<missing>", "right": right[key]})
+            elif key not in right:
+                out.append({"path": child, "left": left[key], "right": "<missing>"})
+            else:
+                out.extend(_json_differences(left[key], right[key], child))
+        return out
+    if isinstance(left, list):
+        if len(left) != len(right):
+            return [{"path": path or "<root>", "left": left, "right": right}]
+        out = []
+        for index, (a, b) in enumerate(zip(left, right, strict=True)):
+            out.extend(_json_differences(a, b, f"{path}[{index}]"))
+        return out
+    if left != right:
+        return [{"path": path or "<root>", "left": left, "right": right}]
+    return []
+
+
+def _transition_detail(engine: Engine) -> dict[str, Any]:
+    """下一询问 / 终局的可分解诊断面（比单串指纹多保留字段路径）。"""
+    if engine.pending is not None:
+        query = engine.pending
+        semantic = json.loads(_query_semantic_signature(query))
+        return {
+            "state": "pending",
+            "query": {
+                "kind": query.kind,
+                "actor": int(query.actor),
+                "seq": int(query.seq),
+                "view": _full_view_body(query),
+                "preactivations": _preactivations_public(query),
+            },
+            "actions": semantic["actions"],
+        }
+    if engine.finished:
+        outcome = engine.pending_outcome
+        return {
+            "state": "finished",
+            "outcome": None
+            if outcome is None
+            else {
+                "result": outcome.result,
+                "winner": outcome.winner,
+                "side": _enum_value(outcome.side),
+                "winners": list(outcome.winners),
+                "reason": outcome.reason,
+            },
+        }
+    return {"state": "idle"}
+
+
+def _conflict_detail_text(group: SameFaceGroup) -> str:
+    parts: list[str] = []
+    if group.card_ids:
+        parts.append("牌id=" + ",".join(str(card_id) for card_id in group.card_ids))
+    paths: list[str] = []
+    for item in group.differences:
+        path = str(item.get("path", ""))
+        if path and path not in paths:
+            paths.append(path)
+    if paths:
+        shown = paths[:24]
+        suffix = f" ...共{len(paths)}项" if len(paths) > len(shown) else ""
+        parts.append("差异字段=" + ",".join(shown) + suffix)
+    elif group.reason and ("角色 / 引擎状态 / 标签 / 区域" in group.reason):
+        parts.append("差异字段=card_signatures")
+    return "；".join(parts)
+
+
+def _semantic_scope_action(action: Action) -> bool:
+    """签收的 semantic-v1 放宽范围：无虚拟来源 / 无多牌 / 无特殊状态差异的单张主牌。"""
+    if not isinstance(action, (UseCard, PlayCard)):
+        return False
+    card = getattr(action, "card", None)
+    if not isinstance(card, CardRef):
+        return False
+    if card.is_virtual or card.virtual_sources:
+        return False
+    if getattr(action, "cards", ()):
+        return False
+    return len(_action_card_ids(action)) == 1
+
+
+def _semantic_representative_key(action: Action) -> tuple[Any, ...]:
+    """固定代表牌的稳定键：按主牌 / 来源 / 额外牌的角色顺序取物理牌号。"""
+    card = getattr(action, "card", None)
+    main = (
+        (int(card.card_id),)
+        if isinstance(card, CardRef) and not card.is_virtual
+        else ()
+    )
+    sources = (
+        tuple(int(source) for source in card.virtual_sources)
+        if isinstance(card, CardRef)
+        else ()
+    )
+    extra = tuple(
+        int(item.card_id)
+        for item in getattr(action, "cards", ())
+        if isinstance(item, CardRef) and not item.is_virtual
+    )
+    return (main, sources, extra)
+
+
+def _representative_action(
+    actions: Sequence[Action], policy: str
+) -> Action:
+    validate_same_face_policy(policy)
+    if policy == SAME_FACE_POLICY_STRICT:
+        return actions[0]
+    return min(actions, key=_semantic_representative_key)
+
+
+def _representative_card_id(actions: Sequence[Action], policy: str) -> int | None:
+    action = _representative_action(actions, policy)
+    card_ids = _action_card_ids(action)
+    return min(card_ids) if card_ids else None
+
+
+def _verify_same_face_strict(
+    engine: Engine,
+    query: Query,
+    actions: Sequence[Action],
+    *,
+    policy: str = SAME_FACE_POLICY_STRICT,
 ) -> SameFaceReport:
     if engine.pending is None or (
         engine.pending is not query and engine.pending != query
@@ -800,19 +1115,24 @@ def _verify_same_face_against_engine(
             for card_id in _action_card_ids(action)
         }
     )
-    signatures = {
+    raw_signatures = {
         card_id: _card_engine_signature(engine, card_id) for card_id in card_ids
+    }
+    parsed_signatures = {
+        str(card_id): json.loads(raw_signatures[card_id])
+        for card_id in card_ids
     }
     # 只比较**各动作用到的角色牌签名**，不要求整组牌面都相同：丈八蛇矛的
     # {同面 A1 + 异面 B} 与 {同面 A2 + 异面 B} 是合法同语义来源对，B 本身可以
     # 与 A 不同面。主动作 / 转化来源的角色位置分开比较（不按物理牌号）。
-    role_maps = {
-        _action_role_signature(action, signatures) for action in actions
-    }
-    if len(role_maps) > 1:
+    role_maps = tuple(
+        _action_role_signature(action, raw_signatures) for action in actions
+    )
+    role_signatures = role_maps
+    if len(set(role_maps)) > 1:
         reasons.append("同面实体牌在所提交动作里的角色 / 引擎状态 / 标签 / 区域不同")
-
     transition_signatures: list[str] = []
+    transition_details: list[Mapping[str, Any]] = []
     if not reasons:
         for action in actions:
             try:
@@ -821,24 +1141,198 @@ def _verify_same_face_against_engine(
                 reasons.append(f"引擎拒绝其中一条提交：{type(error).__name__}: {error}")
                 break
             transition_signatures.append(_transition_signature(clone))
+            transition_details.append(_transition_detail(clone))
     if not reasons and len(set(transition_signatures)) > 1:
         reasons.append("换一张同面实体牌后，下一问 / 终局与状态指纹不同")
+    differences: list[Mapping[str, Any]] = []
+    if reasons:
+        if len(set(role_maps)) > 1:
+            for card_id in card_ids[1:]:
+                differences.extend(
+                    _json_differences(
+                        parsed_signatures[str(card_ids[0])],
+                        parsed_signatures[str(card_id)],
+                        f"card_signatures[{card_id}]",
+                    )
+                )
+        if len(set(transition_signatures)) > 1:
+            for index in range(1, len(transition_signatures)):
+                if transition_signatures[0] != transition_signatures[index]:
+                    differences.extend(
+                        _json_differences(
+                            transition_details[0],
+                            transition_details[index],
+                            "",
+                        )
+                    )
+                    break
     groups.append(
         SameFaceGroup(
             key=key,
             actions=tuple(actions),
             equivalent=not reasons,
             reason="；".join(reasons) if reasons else None,
+            policy=policy,
+            semantic_only=False,
+            strict_equivalent=not reasons,
+            representative_card_id=_representative_card_id(actions, policy),
+            card_signatures=parsed_signatures if reasons else {},
+            role_signatures=role_signatures if reasons else (),
+            transition_signatures=tuple(transition_signatures) if reasons else (),
+            transition_details=tuple(transition_details) if reasons else (),
+            differences=tuple(differences) if reasons else (),
         )
     )
-    return SameFaceReport(groups=tuple(groups))
+    return SameFaceReport(groups=tuple(groups), policy=policy)
+
+
+def _verify_same_face_semantic(
+    engine: Engine,
+    query: Query,
+    actions: Sequence[Action],
+) -> SameFaceReport:
+    """semantic-v1：只允许下一询问的自身手牌排列不同；其它公开内容/候选/模型特征须全同。"""
+    if engine.pending is None or (
+        engine.pending is not query and engine.pending != query
+    ):
+        raise CandidateError(
+            f"同面牌语义验证要求引擎停在本次询问上（seq={query.seq}）："
+            f"引擎 pending={None if engine.pending is None else engine.pending.seq}"
+        )
+    key = canonical_action_key(
+        actions[0], view=query.view, revealed=query.revealed
+    )
+    card_ids = sorted(
+        {
+            card_id
+            for action in actions
+            for card_id in _action_card_ids(action)
+        }
+    )
+    raw_signatures = {
+        card_id: _card_engine_signature(engine, card_id) for card_id in card_ids
+    }
+    parsed_signatures = {
+        str(card_id): json.loads(raw_signatures[card_id])
+        for card_id in card_ids
+    }
+    role_maps = tuple(
+        _action_role_signature(action, raw_signatures) for action in actions
+    )
+    reasons: list[str] = []
+    if len(set(role_maps)) > 1:
+        reasons.append("同面实体牌在动作角色 / 引擎状态 / 标签 / 区域上不同")
+    transition_signatures: list[str] = []
+    transition_details: list[Mapping[str, Any]] = []
+    strict_transition_signatures: list[str] = []
+    if not reasons:
+        for action in actions:
+            try:
+                clone = _drive_one_action(engine, action)
+            except Exception as error:  # noqa: BLE001
+                reasons.append(f"引擎拒绝其中一条提交：{type(error).__name__}: {error}")
+                break
+            try:
+                detail = _semantic_next_detail(clone)
+            except Exception as error:  # noqa: BLE001 - 特征/规范化不可比就不合并
+                reasons.append(
+                    f"下一询问的可见内容 / 候选 / 模型特征无法规范化："
+                    f"{type(error).__name__}: {error}"
+                )
+                break
+            transition_signatures.append(_canonical_json(detail))
+            transition_details.append(detail)
+            strict_transition_signatures.append(_transition_signature(clone))
+    if not reasons and len(set(transition_signatures)) > 1:
+        reasons.append(
+            "semantic-v1：换一张同面实体牌后，除自身手牌排列外的可见内容 / "
+            "规范化候选 / 模型特征不同"
+        )
+    differences: list[Mapping[str, Any]] = []
+    if reasons:
+        if len(set(role_maps)) > 1:
+            for card_id in card_ids[1:]:
+                differences.extend(
+                    _json_differences(
+                        parsed_signatures[str(card_ids[0])],
+                        parsed_signatures[str(card_id)],
+                        f"card_signatures[{card_id}]",
+                    )
+                )
+        if len(set(transition_signatures)) > 1:
+            for index in range(1, len(transition_signatures)):
+                if transition_signatures[0] != transition_signatures[index]:
+                    differences.extend(
+                        _json_differences(
+                            transition_details[0],
+                            transition_details[index],
+                            "",
+                        )
+                    )
+                    break
+    strict_equivalent = (
+        not reasons and len(set(strict_transition_signatures)) == 1
+    )
+    if not reasons:
+        reason = (
+            "semantic-v1：下一询问仅自身手牌排列不同，其它可见内容 / 规范化候选 / "
+            "模型特征一致"
+            + ("（该组也满足 strict）" if strict_equivalent else "")
+        )
+    else:
+        reason = "；".join(reasons)
+    groups = [
+        SameFaceGroup(
+            key=key,
+            actions=tuple(actions),
+            equivalent=not reasons,
+            reason=reason,
+            policy=SAME_FACE_POLICY_SEMANTIC_V1,
+            semantic_only=not reasons and not strict_equivalent,
+            strict_equivalent=strict_equivalent,
+            representative_card_id=_representative_card_id(
+                actions, SAME_FACE_POLICY_SEMANTIC_V1
+            ),
+            card_signatures=parsed_signatures if reasons else {},
+            role_signatures=role_maps if reasons else (),
+            transition_signatures=tuple(transition_signatures) if reasons else (),
+            transition_details=tuple(transition_details) if reasons else (),
+            differences=tuple(differences) if reasons else (),
+        )
+    ]
+    return SameFaceReport(
+        groups=tuple(groups), policy=SAME_FACE_POLICY_SEMANTIC_V1
+    )
+
+
+def _verify_same_face_against_engine(
+    engine: Engine,
+    query: Query,
+    actions: Sequence[Action],
+    *,
+    policy: str = SAME_FACE_POLICY_STRICT,
+) -> SameFaceReport:
+    policy = validate_same_face_policy(policy)
+    if policy == SAME_FACE_POLICY_SEMANTIC_V1 and all(
+        _semantic_scope_action(action) for action in actions
+    ):
+        return _verify_same_face_semantic(engine, query, actions)
+    # 默认严格模式；semantic-v1 也只对签署范围内的组放宽。来源 / 多牌 / 标签等
+    # 仍走原来的严格验证，不放宽。
+    return _verify_same_face_strict(engine, query, actions, policy=policy)
 
 
 def same_face_equivalence_report(
-    engine: Engine, query: Query, actions: Sequence[Action]
+    engine: Engine,
+    query: Query,
+    actions: Sequence[Action],
+    *,
+    policy: str = SAME_FACE_POLICY_STRICT,
 ) -> SameFaceReport:
     """对外暴露的等价验证（测试与调用方查报告用；不修改引擎）。"""
-    return _verify_same_face_against_engine(engine, query, actions)
+    return _verify_same_face_against_engine(
+        engine, query, actions, policy=validate_same_face_policy(policy)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -857,6 +1351,7 @@ def _candidate_pool_binding_problem(
     )
     raw_actions: list[Action] = []
     expected_source_sets: dict[str, set[str]] = {}
+    expected_actions_by_key: dict[str, list[Action]] = {}
     try:
         for label, actions in raw_pools:
             for action in actions:
@@ -867,6 +1362,7 @@ def _candidate_pool_binding_problem(
                     context=_pool_context(pool.seed, query),
                 )
                 expected_source_sets.setdefault(key, set()).add(label)
+                expected_actions_by_key.setdefault(key, []).append(action)
                 raw_actions.append(action)
     except CandidateError as error:
         return f"无法重建这一问的合法并集：{error}"
@@ -904,8 +1400,63 @@ def _candidate_pool_binding_problem(
         1 for candidate in pool.candidates if isinstance(candidate.action, ActivateSkill)
     ):
         return "候选池的 ActivateSkill 骨架计数不一致"
-    if any(not group.equivalent for group in pool.same_face_groups):
-        return "候选池带着未通过真实引擎验证的同面组"
+    if pool.same_face_policy not in SAME_FACE_POLICY_VERSIONS:
+        return f"候选池同面策略未登记：{pool.same_face_policy!r}"
+    if (
+        isinstance(pool.merged_same_face, bool)
+        or not isinstance(pool.merged_same_face, int)
+        or pool.merged_same_face < 0
+    ):
+        return f"候选重复次数非法：{pool.merged_same_face!r}"
+    expected_distinct: dict[str, tuple[Action, ...]] = {}
+    for key, actions in expected_actions_by_key.items():
+        distinct: list[Action] = []
+        for action in actions:
+            if not any(action == existing for existing in distinct):
+                distinct.append(action)
+        expected_distinct[key] = tuple(distinct)
+    expected_same_face = {
+        key: actions
+        for key, actions in expected_distinct.items()
+        if len(actions) > 1
+    }
+    expected_merged = sum(len(actions) - 1 for actions in expected_same_face.values())
+    if int(pool.merged_same_face) != expected_merged:
+        return (
+            "候选重复次数与原始并集不符："
+            f"pool={pool.merged_same_face} expected={expected_merged}"
+        )
+    if len(pool.same_face_groups) != len(expected_same_face):
+        return (
+            "同面组数量与原始并集不符："
+            f"pool={len(pool.same_face_groups)} expected={len(expected_same_face)}"
+        )
+    seen_group_keys: set[str] = set()
+    for group in pool.same_face_groups:
+        if group.key in seen_group_keys:
+            return f"同面组 key 重复：{group.key}"
+        seen_group_keys.add(group.key)
+        expected_actions = expected_same_face.get(group.key)
+        if expected_actions is None:
+            return f"同面组不在原始并集里：{group.key}"
+        if tuple(group.actions) != expected_actions:
+            return (
+                f"同面组动作与原始同牌面组不一致：{group.key} "
+                f"pool={len(group.actions)} expected={len(expected_actions)}"
+            )
+        if not group.equivalent:
+            return f"候选池带着未通过真实引擎验证的同面组：{group.key}"
+        if group.policy != pool.same_face_policy:
+            return (
+                f"同面组策略与候选池不一致：{group.policy!r} / "
+                f"{pool.same_face_policy!r}"
+            )
+        expected_rep_id = _representative_card_id(group.actions, pool.same_face_policy)
+        if int(group.representative_card_id or -1) != int(expected_rep_id or -1):
+            return (
+                f"同面组代表牌与固定代表牌不一致：{group.representative_card_id!r} / "
+                f"{expected_rep_id!r}"
+            )
     for candidate in pool.candidates:
         if candidate.action not in raw_actions:
             return "候选代表动作不是当前询问原始候选池的成员"
@@ -919,6 +1470,15 @@ def _candidate_pool_binding_problem(
             != candidate.key
         ):
             return "候选代表动作与规范化键不一致"
+        expected_actions = expected_distinct.get(candidate.key)
+        if expected_actions is None:
+            return "候选不在原始并集的规范化键里"
+        expected_rep = _representative_action(expected_actions, pool.same_face_policy)
+        if candidate.action != expected_rep:
+            return (
+                "候选代表动作不符合当前同面策略的固定代表牌规则："
+                f"key={candidate.key}"
+            )
         if candidate.sources != expected_sources.get(candidate.key):
             return "候选来源标签与当前询问的三类来源不一致"
         if candidate.normalized != json.loads(candidate.key):

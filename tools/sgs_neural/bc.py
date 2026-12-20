@@ -68,6 +68,7 @@ from sgs_neural.collect import (  # noqa: E402
     DecisionInfo,
     GameRecordInfo,
     build_collection_plan,
+    collection_same_face_policy,
     load_collection_manifest,
     new_stop_file,
     outcome_record,
@@ -96,6 +97,10 @@ from sgs_neural.model import (  # noqa: E402
     save_model,
 )
 from sgs_neural.participants import LearningSession  # noqa: E402
+from sgs_neural.queries import (  # noqa: E402
+    SAME_FACE_POLICY_SEMANTIC_V1,
+    validate_same_face_policy,
+)
 from sgs_neural.seeds import bc_ref_run, bc_split  # noqa: E402
 from sgs_neural.snapshot import build_visible_snapshot  # noqa: E402
 
@@ -177,6 +182,19 @@ class GuardrailError(BCError):
 # ---------------------------------------------------------------------------
 # 纯 Python：种子 / 批表
 # ---------------------------------------------------------------------------
+
+
+def _model_side_same_face_policy(
+    manifest: Mapping[str, Any], *, stage: str
+) -> str:
+    """模型侧（缓存 / 训练 / 质量 / 参照）只接受已签收的 semantic-v1 采集。"""
+    policy = collection_same_face_policy(manifest)
+    if policy != SAME_FACE_POLICY_SEMANTIC_V1:
+        raise BCError(
+            f"{stage} 的模型动作面要求 collection same_face_policy="
+            f"{SAME_FACE_POLICY_SEMANTIC_V1!r}，实得 {policy!r}"
+        )
+    return policy
 
 
 def deterministic_seed(text: str) -> int:
@@ -1099,6 +1117,7 @@ def iter_split_events(
     if split not in BC_SPLIT_NAMES:
         raise BCError(f"未知 split：{split!r}")
     base = Path(collection_dir)
+    policy = collection_same_face_policy(manifest)
     plan = build_collection_plan(shard_games=int(manifest["shard_games"]))
     split_plan = plan.splits[split]
     manifest_split = manifest["splits"][split]
@@ -1156,7 +1175,9 @@ def iter_split_events(
                 elif kind == "bc_decision":
                     if current_game is None:
                         raise BCError(f"{path}:{line_number} 决策出现在局记录之前")
-                    info = validate_decision_record(record)
+                    info = validate_decision_record(
+                        record, expected_same_face_policy=policy
+                    )
                     if (
                         info.game_seed != current_game.game_seed
                         or info.game_index != current_game.game_index
@@ -1768,6 +1789,7 @@ def build_feature_caches(
         else load_collection_manifest(collection)
     )
     validate_collection_manifest(manifest)
+    policy = _model_side_same_face_policy(manifest, stage="build-cache")
     targets = [run_path / "cache" / split for split in ("train", "val")]
     for target in targets:
         if target.exists():
@@ -1791,7 +1813,7 @@ def build_feature_caches(
         cap_seconds=cap_seconds,
         allow_rerun=allow_rerun,
         rerun_reason=rerun_reason,
-        metadata={"splits": ["train", "val"]},
+        metadata={"splits": ["train", "val"], "same_face_policy": policy},
     )
     guard: storage.RuntimeGuard | None = None
     started = time.perf_counter()
@@ -2330,6 +2352,7 @@ def _load_quality_bindings(run_path: Path) -> dict[str, Any]:
     collection = run_path / "collection"
     manifest = load_collection_manifest(collection)
     collection_sha = storage.sha256_file(collection / "manifest.json")
+    policy = _model_side_same_face_policy(manifest, stage="quality")
     labels = _load_train_majority(run_path, manifest)
     quality_split = manifest["splits"]["quality"]
     quality_seeds = tuple(quality_split["seeds"])
@@ -2389,6 +2412,7 @@ def _load_quality_bindings(run_path: Path) -> dict[str, Any]:
         "labels": labels,
         "quality_split": quality_split,
         "quality_seeds": quality_seeds,
+        "same_face_policy": policy,
         "bc_dir": bc_dir,
         "bc_plus_dir": bc_plus_dir,
         "bc_model": bc_model,
@@ -2510,6 +2534,7 @@ def evaluate_quality(
     """在 1,000 副质量测试上算 BC / BC+ 读数、硬门与质量门；受账本 / guard 保护。"""
     run_path = Path(run_dir)
     bindings = _load_quality_bindings(run_path)
+    policy = str(bindings["same_face_policy"])
     quality_dir = run_path / "quality"
     if quality_dir.exists():
         raise BCError(f"质量目录已存在，拒绝覆盖：{quality_dir}")
@@ -2526,7 +2551,10 @@ def evaluate_quality(
         cap_seconds=cap_seconds,
         allow_rerun=allow_rerun,
         rerun_reason=rerun_reason,
-        metadata={"quality_seeds": len(bindings["quality_seeds"])},
+        metadata={
+            "quality_seeds": len(bindings["quality_seeds"]),
+            "same_face_policy": policy,
+        },
     )
     guard: storage.RuntimeGuard | None = None
     started = time.perf_counter()
@@ -2631,6 +2659,7 @@ def evaluate_quality(
             "bc_plus": readout["bc_plus"],
             "gates": readout["gates"],
             "quality_passed": readout["quality_passed"],
+            "same_face_policy": policy,
             "baseline_file": {"path": "baseline.json", "sha256": baseline_sha},
             "execution": execution,
             "retries": int(handle.attempt - 1),
@@ -2709,6 +2738,11 @@ def validate_quality_report(
         raise BCError("质量报告 kind / status 不符")
     bindings = _load_quality_bindings(run_path)
     quality_report_sha = storage.sha256_file(quality_report_path)
+    _require_equal(
+        quality_report.get("same_face_policy"),
+        bindings["same_face_policy"],
+        "same_face_policy",
+    )
     report_collection = quality_report.get("collection")
     if not isinstance(report_collection, Mapping):
         raise BCError("质量报告缺 collection")
@@ -2905,6 +2939,7 @@ def train_bc_and_bc_plus(
     collection = run_path / "collection"
     manifest = load_collection_manifest(collection)
     collection_sha = storage.sha256_file(collection / "manifest.json")
+    policy = _model_side_same_face_policy(manifest, stage="train")
     bc_dir = run_path / "bc"
     bc_plus_dir = run_path / "bc-plus"
     for target in (bc_dir, bc_plus_dir):
@@ -2949,7 +2984,10 @@ def train_bc_and_bc_plus(
         cap_seconds=cap_seconds,
         allow_rerun=allow_rerun,
         rerun_reason=rerun_reason,
-        metadata={"collection_manifest_sha256": collection_sha},
+        metadata={
+            "collection_manifest_sha256": collection_sha,
+            "same_face_policy": policy,
+        },
     )
     guard: storage.RuntimeGuard | None = None
     train_cache: FeatureCache | None = None
@@ -3305,6 +3343,20 @@ def reference_chunk_task(task: Mapping[str, Any]) -> dict[str, Any]:
     """
     configure_single_thread()
     started = time.perf_counter()
+    policy = validate_same_face_policy(str(task.get("same_face_policy", "")))
+    if policy != SAME_FACE_POLICY_SEMANTIC_V1:
+        return _reference_task_result(
+            task,
+            status="failed",
+            results=[],
+            partial_results=[],
+            deals_started=0,
+            deals_completed=0,
+            games_started=0,
+            games_completed=0,
+            started=started,
+            error=f"参照任务同面策略不是 semantic-v1：{policy!r}",
+        )
     stop_file = Path(task["stop_file"]) if task.get("stop_file") else None
     results: list[dict[str, Any]] = []
     partial_results: list[dict[str, Any]] = []
@@ -3375,6 +3427,7 @@ def reference_chunk_task(task: Mapping[str, Any]) -> dict[str, Any]:
                     policy=policy,
                     teacher_ref=TEACHER_REF,
                     repo_root=ROOT,
+                    same_face_policy=policy,
                 )
                 try:
                     report = session.run()
@@ -3470,6 +3523,7 @@ def evaluate_reference(
     run_path = Path(run_dir)
     collection = run_path / "collection"
     manifest = load_collection_manifest(collection)
+    policy = _model_side_same_face_policy(manifest, stage="reference")
     quality_split = manifest["splits"]["quality"]
     quality_seeds = tuple(int(seed) for seed in quality_split["seeds"])
     reference_dir = run_path / "reference"
@@ -3493,7 +3547,11 @@ def evaluate_reference(
         cap_seconds=cap_seconds,
         allow_rerun=allow_rerun,
         rerun_reason=rerun_reason,
-        metadata={"quality_deals": len(quality_seeds), "executions": 2 * len(quality_seeds)},
+        metadata={
+            "quality_deals": len(quality_seeds),
+            "executions": 2 * len(quality_seeds),
+            "same_face_policy": policy,
+        },
     )
     progress_state: dict[str, Any] = {
         "deals_started": 0,
@@ -3548,6 +3606,7 @@ def evaluate_reference(
             "schema_version": REFERENCE_SCHEMA_VERSION,
             "status": "failed",
             "run_name": run_path.name,
+            "same_face_policy": policy,
             "error": error,
             "errors": errors,
             "task_results": results,
@@ -3672,7 +3731,12 @@ def evaluate_reference(
         stop_path = new_stop_file(run_path, label="reference")
         batches = list(_chunks(list(quality_seeds), 25))
         code_commit = storage.git_state().get("commit")
-        environment = storage.environment_summary({"mode": "bc_reference"})
+        environment = storage.environment_summary(
+            {
+                "mode": "bc_reference",
+                "same_face_policy": policy,
+            }
+        )
         tasks = [
             {
                 "task_id": f"reference/{index:05d}",
@@ -3680,6 +3744,7 @@ def evaluate_reference(
                 "models": model_dirs,
                 "code_commit": code_commit,
                 "environment": environment,
+                "same_face_policy": policy,
                 "stop_file": str(stop_path),
                 "work_units": len(batch),
             }
@@ -3834,6 +3899,7 @@ def evaluate_reference(
             "run_name": run_path.name,
             "focus_seat": 0,
             "other_seats": "v16",
+            "same_face_policy": policy,
             "deals": len(rows),
             "arms": ["bc", "bc_plus"],
             "executions": {
