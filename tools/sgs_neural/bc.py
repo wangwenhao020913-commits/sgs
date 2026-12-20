@@ -99,6 +99,7 @@ from sgs_neural.model import (  # noqa: E402
 from sgs_neural.participants import LearningSession  # noqa: E402
 from sgs_neural.queries import (  # noqa: E402
     SAME_FACE_POLICY_SEMANTIC_V1,
+    SAME_FACE_POLICY_SEMANTIC_V2,
     validate_same_face_policy,
 )
 from sgs_neural.seeds import bc_ref_run, bc_split  # noqa: E402
@@ -187,12 +188,16 @@ class GuardrailError(BCError):
 def _model_side_same_face_policy(
     manifest: Mapping[str, Any], *, stage: str
 ) -> str:
-    """模型侧（缓存 / 训练 / 质量 / 参照）只接受已签收的 semantic-v1 采集。"""
+    """模型侧（缓存 / 训练 / 质量 / 参照）只接受已签收的 semantic-v1 / semantic-v2 采集。"""
     policy = collection_same_face_policy(manifest)
-    if policy != SAME_FACE_POLICY_SEMANTIC_V1:
+    if policy not in (
+        SAME_FACE_POLICY_SEMANTIC_V1,
+        SAME_FACE_POLICY_SEMANTIC_V2,
+    ):
         raise BCError(
             f"{stage} 的模型动作面要求 collection same_face_policy="
-            f"{SAME_FACE_POLICY_SEMANTIC_V1!r}，实得 {policy!r}"
+            f"({SAME_FACE_POLICY_SEMANTIC_V1!r}, {SAME_FACE_POLICY_SEMANTIC_V2!r})，"
+            f"实得 {policy!r}"
         )
     return policy
 
@@ -3343,8 +3348,13 @@ def reference_chunk_task(task: Mapping[str, Any]) -> dict[str, Any]:
     """
     configure_single_thread()
     started = time.perf_counter()
-    policy = validate_same_face_policy(str(task.get("same_face_policy", "")))
-    if policy != SAME_FACE_POLICY_SEMANTIC_V1:
+    same_face_policy = validate_same_face_policy(
+        str(task.get("same_face_policy", ""))
+    )
+    if same_face_policy not in (
+        SAME_FACE_POLICY_SEMANTIC_V1,
+        SAME_FACE_POLICY_SEMANTIC_V2,
+    ):
         return _reference_task_result(
             task,
             status="failed",
@@ -3355,7 +3365,10 @@ def reference_chunk_task(task: Mapping[str, Any]) -> dict[str, Any]:
             games_started=0,
             games_completed=0,
             started=started,
-            error=f"参照任务同面策略不是 semantic-v1：{policy!r}",
+            error=(
+                f"参照任务同面策略不是 semantic-v1 / semantic-v2："
+                f"{same_face_policy!r}"
+            ),
         )
     stop_file = Path(task["stop_file"]) if task.get("stop_file") else None
     results: list[dict[str, Any]] = []
@@ -3413,7 +3426,7 @@ def reference_chunk_task(task: Mapping[str, Any]) -> dict[str, Any]:
                         f"{storage.WORKER_MEMORY_LIMIT_MIB:.1f} MiB"
                     )
                 games_started += 1
-                policy = _ModelPolicy(
+                model_policy = _ModelPolicy(
                     model=models[arm],
                     seed=seed_int,
                     learning_seat=0,
@@ -3424,10 +3437,10 @@ def reference_chunk_task(task: Mapping[str, Any]) -> dict[str, Any]:
                 session = LearningSession(
                     seed=seed_int,
                     learning_seat=0,
-                    policy=policy,
+                    policy=model_policy,
                     teacher_ref=TEACHER_REF,
                     repo_root=ROOT,
-                    same_face_policy=policy,
+                    same_face_policy=same_face_policy,
                 )
                 try:
                     report = session.run()

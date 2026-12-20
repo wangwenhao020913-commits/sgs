@@ -184,6 +184,7 @@ tier_patterns() {
         'tests/test_sgs_neural_features.py' \
         'tests/test_sgs_neural_model.py' \
         'tests/test_sgs_neural_bc.py' \
+        'tests/test_sgs_neural_stress.py' \
         'tests/test_exchange_visibility.py' \
         'tests/test_web_card_events.py' \
         'tests/test_web_damage_events.py' \

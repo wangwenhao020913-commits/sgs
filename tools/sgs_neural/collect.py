@@ -49,8 +49,9 @@ from sgs_neural import storage  # noqa: E402
 from sgs_neural.features import FEATURE_ENCODER_SHA, FEATURE_SCHEMA_SHA  # noqa: E402
 from sgs_neural.participants import outcome_label  # noqa: E402
 from sgs_neural.queries import (  # noqa: E402
-    SAME_FACE_POLICY_SEMANTIC_V1,
+    SAME_FACE_POLICY_SEMANTIC_V2,
     SAME_FACE_POLICY_STRICT,
+    SAME_FACE_POLICY_VERSIONS,
     CandidateError,
     build_candidate_pool,
     ensure_no_play_phase_preactivations,
@@ -73,6 +74,7 @@ __all__ = [
     "DEFAULT_RUN_NAME",
     "DEFAULT_SHARD_GAMES",
     "DEFAULT_WORKERS",
+    "DIAGNOSTIC_SPLIT",
     "RECORD_SCHEMA_VERSION",
     "TEACHER_POLICY_VERSION",
     "TEACHER_REF",
@@ -162,6 +164,17 @@ _OUTCOME_FIELDS = frozenset({"result", "winners", "side", "reason", "seat_outcom
 _WHITEBOARD_FIELDS = frozenset({"seed", "landlord_seat", "sides", "seats", "deck_profile"})
 
 _SPLIT_SET = frozenset(BC_SPLIT_NAMES)
+DIAGNOSTIC_SPLIT = "stress"
+"""非登记诊断记录专用 split。正式校验默认拒绝；只有显式诊断调用可接纳。"""
+
+
+def _split_allowed(split: str, *, allow_diagnostic_split: bool) -> bool:
+    """正式 split 严格受限；诊断 split 必须由调用方逐次显式放行。"""
+    return split in _SPLIT_SET or (
+        allow_diagnostic_split and split == DIAGNOSTIC_SPLIT
+    )
+
+
 _ROLES = frozenset({"landlord", "farmer"})
 _POSITIONS = frozenset({"landlord", "first_farmer", "second_farmer"})
 DRAW_REASONS = frozenset({"both_decks_empty", "round_limit", "no_survivor"})
@@ -664,6 +677,7 @@ def validate_decision_record(
     *,
     check_snapshot: bool = True,
     expected_same_face_policy: str | None = None,
+    allow_diagnostic_split: bool = False,
 ) -> DecisionInfo:
     """校验 ``bc_decision`` 的封闭字段、快照绑定与老师标签映射；返回轻量视图。
 
@@ -676,7 +690,7 @@ def validate_decision_record(
     if record["schema_version"] != RECORD_SCHEMA_VERSION:
         raise RecordError(f"bc_decision schema 版本不符：{record['schema_version']!r}")
     split = _require_str(record["split"], "split")
-    if split not in _SPLIT_SET:
+    if not _split_allowed(split, allow_diagnostic_split=allow_diagnostic_split):
         raise RecordError(f"未知 split：{split!r}")
     game_seed = _require_int(record["game_seed"], "game_seed")
     game_index = _require_int(record["game_index"], "game_index")
@@ -792,7 +806,9 @@ def validate_decision_record(
     )
 
 
-def validate_game_record(record: Mapping[str, Any]) -> GameRecordInfo:
+def validate_game_record(
+    record: Mapping[str, Any], *, allow_diagnostic_split: bool = False
+) -> GameRecordInfo:
     """校验 ``bc_game``：白板身份、角色位置、终局三座一致，error 不能混进终局。"""
     record = _require_fields(record, _GAME_RECORD_FIELDS, "bc_game")
     if record["kind"] != "bc_game":
@@ -800,7 +816,7 @@ def validate_game_record(record: Mapping[str, Any]) -> GameRecordInfo:
     if record["schema_version"] != RECORD_SCHEMA_VERSION:
         raise RecordError(f"bc_game schema 版本不符：{record['schema_version']!r}")
     split = _require_str(record["split"], "split")
-    if split not in _SPLIT_SET:
+    if not _split_allowed(split, allow_diagnostic_split=allow_diagnostic_split):
         raise RecordError(f"未知 split：{split!r}")
     game_seed = _require_int(record["game_seed"], "game_seed")
     game_index = _require_int(record["game_index"], "game_index")
@@ -889,11 +905,15 @@ def collect_game(
     feature_schema_sha: str = FEATURE_SCHEMA_SHA,
     policy_version: str = TEACHER_POLICY_VERSION,
     same_face_policy: str = SAME_FACE_POLICY_STRICT,
+    allow_diagnostic_split: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """跑一局三席 v16 的白板局，返回（仅学习座位 PLAY_PHASE 的决策记录, 局记录）。
 
     同一座位的 v16 实例回答该座位**所有**询问（含非 PLAY 响应），所以学习座位拿到的
     仍是完整三席 v16 的真实老师动作，不是“另起一个只看出牌”的伪老师。
+
+    ``allow_diagnostic_split=True`` 只供非登记压力 / 诊断 worker 显式放行
+    ``DIAGNOSTIC_SPLIT``；正式采集与默认调用仍只接受 train / val / quality。
     """
     if spec.learning_seat != spec.game_index % 3:
         raise CollectionError(
@@ -979,6 +999,7 @@ def collect_game(
                 decision,
                 check_snapshot=False,
                 expected_same_face_policy=same_face_policy,
+                allow_diagnostic_split=allow_diagnostic_split,
             )
             decisions.append(decision)
             decision_index += 1
@@ -1003,7 +1024,9 @@ def collect_game(
         teacher_ref=teacher_ref,
         policy_version=policy_version,
     )
-    validate_game_record(game)
+    validate_game_record(
+        game, allow_diagnostic_split=allow_diagnostic_split
+    )
     return decisions, game
 
 
@@ -1484,12 +1507,12 @@ def collect_dataset(
     allow_rerun: bool = False,
     rerun_reason: str | None = None,
     ledger_root: str | os.PathLike[str] | None = None,
-    same_face_policy: str = SAME_FACE_POLICY_SEMANTIC_V1,
+    same_face_policy: str = SAME_FACE_POLICY_SEMANTIC_V2,
 ) -> dict[str, Any]:
     """跑完整 12,000 局并落盘 manifest；首个错误立即停止派发并保留执行记录。
 
-    采集批显式使用签收的 ``semantic-v1``（默认记录在 manifest / environment）；
-    候选池与 LearningSession 的底层缺省仍是 ``strict``，需要显式选择。
+    正式采集批使用签收的 ``semantic-v2``（默认记录在 manifest / environment）；
+    候选池、LearningSession 与 ``collect_game`` 的底层缺省仍是 ``strict``，需要显式选择。
     """
     same_face_policy = validate_same_face_policy(same_face_policy)
     if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
@@ -1897,16 +1920,13 @@ def collection_same_face_policy(manifest: Mapping[str, Any]) -> str:
     缺失 / 未知 / 冲突均 fail-closed。
     """
     policy = manifest.get("same_face_policy")
-    if policy not in (SAME_FACE_POLICY_STRICT, SAME_FACE_POLICY_SEMANTIC_V1):
+    if policy not in SAME_FACE_POLICY_VERSIONS:
         raise CollectionError(f"manifest.same_face_policy 未登记：{policy!r}")
     environment = manifest.get("environment")
     if not isinstance(environment, Mapping):
         raise CollectionError("manifest.environment 缺失或不是对象")
     environment_policy = environment.get("same_face_policy")
-    if environment_policy not in (
-        SAME_FACE_POLICY_STRICT,
-        SAME_FACE_POLICY_SEMANTIC_V1,
-    ):
+    if environment_policy not in SAME_FACE_POLICY_VERSIONS:
         raise CollectionError(
             f"manifest.environment.same_face_policy 未登记 / 缺失：{environment_policy!r}"
         )
@@ -2100,9 +2120,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--rerun-reason", default=None)
     parser.add_argument(
         "--same-face-policy",
-        default=SAME_FACE_POLICY_SEMANTIC_V1,
-        choices=(SAME_FACE_POLICY_STRICT, SAME_FACE_POLICY_SEMANTIC_V1),
-        help="同面动作空间版本；默认 semantic-v1，strict 为原口径",
+        default=SAME_FACE_POLICY_SEMANTIC_V2,
+        choices=SAME_FACE_POLICY_VERSIONS,
+        help="同面动作空间版本；正式采集默认 semantic-v2，strict 为原口径",
     )
     args = parser.parse_args(argv)
     try:

@@ -30,7 +30,7 @@ from ai_eval.versions import load_version  # noqa: E402
 from sgs.data import load_content_pack  # noqa: E402
 from sgs.engine import Engine  # noqa: E402
 from sgs_doudizhu import DOUDIZHU_DECK_PROFILE  # noqa: E402
-from sgs_neural import bc, collect, storage  # noqa: E402
+from sgs_neural import bc, collect, participants, storage  # noqa: E402
 from sgs_neural.collect import (  # noqa: E402
     CollectionPlan,
     DecisionInfo,
@@ -798,6 +798,16 @@ def test_model_side_stages_reject_strict_collection_policy(
         with pytest.raises(bc.BCError, match="semantic-v1"):
             call()
     assert not list(tmp_path.glob("**/attempt-*.json")), "策略不匹配必须在开账前拒绝"
+
+
+def test_collection_and_model_side_accept_semantic_v2_collection_policy() -> None:
+    for policy in ("semantic-v1", "semantic-v2"):
+        manifest = {
+            "same_face_policy": policy,
+            "environment": {"same_face_policy": policy},
+        }
+        assert collect.collection_same_face_policy(manifest) == policy
+        assert bc._model_side_same_face_policy(manifest, stage="test") == policy
 
 
 def test_quality_report_policy_must_match_collection_policy(
@@ -1912,7 +1922,10 @@ def test_collect_shard_failure_and_stop_report_actual_games(tmp_path: Path, monk
     assert not (stop_dir / "snapshots" / "train" / "shard-00001.jsonl").exists()
 
 
-def test_reference_worker_stops_between_arms_and_reports_partial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("policy", ("semantic-v1", "semantic-v2"))
+def test_reference_worker_stops_between_arms_and_reports_partial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
     stop_file = tmp_path / "stop.flag"
     facts = collect.whiteboard_facts(900_001)
     outcome = SimpleNamespace(
@@ -1941,7 +1954,7 @@ def test_reference_worker_stops_between_arms_and_reports_partial(tmp_path: Path,
         },
         "code_commit": "synthetic",
         "environment": {},
-        "same_face_policy": "semantic-v1",
+        "same_face_policy": policy,
         "stop_file": str(stop_file),
     }
     result = bc.reference_chunk_task(task)
@@ -2022,7 +2035,9 @@ def test_reference_worker_rejects_malformed_terminal_outcomes(
         assert result["partial_results"] == []
 
 
-def _quality_chain_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def _quality_chain_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, policy: str = "semantic-v1"
+) -> dict[str, Any]:
     run_path = tmp_path / "run"
     quality_dir = run_path / "quality"
     quality_dir.mkdir(parents=True)
@@ -2039,7 +2054,7 @@ def _quality_chain_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> d
         "bc_training_sha256": "x" * 64,
         "bc_plus_training_sha256": "y" * 64,
         "labels": {"schema_version": 1, "global_label": "SLASH_1"},
-        "same_face_policy": "semantic-v1",
+        "same_face_policy": policy,
     }
     baseline_rows = [
         {
@@ -2136,7 +2151,7 @@ def _quality_chain_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> d
         "bc_plus": readout["bc_plus"],
         "gates": readout["gates"],
         "quality_passed": readout["quality_passed"],
-        "same_face_policy": "semantic-v1",
+        "same_face_policy": policy,
         "baseline_file": {"path": "baseline.json", "sha256": baseline_sha},
         "execution": {
             "key": handle.execution_key,
@@ -2185,6 +2200,17 @@ def test_quality_report_chain_accepts_consistent_fixture(tmp_path: Path, monkeyp
     fixture = _quality_chain_fixture(tmp_path, monkeypatch)
     result = bc.validate_quality_report(fixture["run_path"], ledger_root=fixture["ledger"].root)
     assert result["quality_report"]["quality_passed"] is True
+
+
+def test_quality_report_chain_accepts_semantic_v2_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = _quality_chain_fixture(tmp_path, monkeypatch, policy="semantic-v2")
+    result = bc.validate_quality_report(
+        fixture["run_path"], ledger_root=fixture["ledger"].root
+    )
+    assert result["quality_report"]["quality_passed"] is True
+    assert fixture["report"]["same_face_policy"] == "semantic-v2"
 
 
 def test_quality_report_chain_rejects_forged_readout_fields(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2350,3 +2376,115 @@ def test_feature_cache_bounded_reader_and_mask_validation(tmp_path: Path) -> Non
     (cache_dir / "masks.u8").write_bytes(masks.tobytes())
     with pytest.raises(bc.BCError, match="0/1"):
         bc.FeatureCache(cache_dir, manifest)
+
+
+def test_diagnostic_split_is_rejected_by_default_and_only_explicitly_allowed() -> None:
+    slash = cards_of_type(PACK, "slash")[0]
+    snapshot, pool = _snapshot(0, hands=((slash,), (), ()))
+    spec = GameSpec(
+        seed=0,
+        game_index=0,
+        split=collect.DIAGNOSTIC_SPLIT,
+        split_index=0,
+        learning_seat=0,
+    )
+    candidate = snapshot["body"]["candidates"][0]
+    decision = build_decision_record(
+        spec=spec,
+        decision_index=0,
+        snapshot=snapshot,
+        teacher_index=0,
+        teacher_key=canonical_candidate_key(candidate),
+        teacher_action=candidate,
+        mapping_via="direct",
+        candidate_count=len(pool),
+        role=whiteboard_facts(0)["seat_roles"][0],
+        position=whiteboard_facts(0)["seat_positions"][0],
+    )
+    facts = whiteboard_facts(0)
+    outcome = outcome_record(
+        SimpleNamespace(
+            result="winner",
+            winners=(0,),
+            side="enemy",
+            reason="peasants_dead",
+        )
+    )
+    game = build_game_record(
+        spec=spec,
+        whiteboard=facts["whiteboard"],
+        seat_roles=facts["seat_roles"],
+        seat_positions=facts["seat_positions"],
+        outcome=outcome,
+        learning_decisions=1,
+        queries_by_kind={"PLAY_PHASE": 1},
+        wall_seconds=0.0,
+    )
+    with pytest.raises(RecordError, match="split"):
+        validate_decision_record(decision, check_snapshot=False)
+    validate_decision_record(
+        decision, check_snapshot=False, allow_diagnostic_split=True
+    )
+    with pytest.raises(RecordError, match="split"):
+        validate_game_record(game)
+    validate_game_record(game, allow_diagnostic_split=True)
+
+
+@pytest.mark.parametrize("version", ("semantic-v1", "semantic-v2"))
+def test_real_reference_sessions_receive_same_face_policy_version(
+    monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(bc, "_reference_model", lambda *args: object())
+
+    def _end():
+        return SimpleNamespace(
+            result="winner",
+            winners=(whiteboard_facts(0)["landlord_seat"],),
+            side="enemy",
+            reason="peasants_dead",
+        )
+
+    def _teacher():
+        def respond(query):
+            return next(
+                action for action in query.legal_actions if action.kind == "EndPhase"
+            )
+
+        return SimpleNamespace(
+            commit="a" * 40,
+            player_class=lambda stream: SimpleNamespace(respond=respond),
+        )
+
+    monkeypatch.setattr(participants, "load_version", lambda *args, **kw: _teacher())
+    monkeypatch.setattr(
+        participants,
+        "whiteboard_engine",
+        lambda *args, **kw: SimpleNamespace(
+            state=SimpleNamespace(players=[0, 1, 2]),
+            pending_outcome=_end(),
+        ),
+    )
+
+    def finished(session):
+        assert session.same_face_policy == version
+        assert session.policy.environment["same_face_policy"] == version
+        calls.append(session.policy.policy_version)
+        return SimpleNamespace(policy_errors=[], fallback_to_v16=False)
+
+    monkeypatch.setattr(participants.LearningSession, "run", finished)
+    result = bc.reference_chunk_task(
+        {
+            "task_id": "fixture",
+            "seeds": [0],
+            "code_commit": "a" * 40,
+            "models": {
+                arm: {"dir": "unused", "sha256": "0" * 64}
+                for arm in ("bc", "bc_plus")
+            },
+            "environment": {"same_face_policy": version},
+            "same_face_policy": version,
+        }
+    )
+    assert result["status"] == "complete", result["error"]
+    assert calls == ["bc", "bc_plus"]

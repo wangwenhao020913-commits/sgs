@@ -19,6 +19,7 @@ import json
 import sys
 from collections import defaultdict
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,21 +28,24 @@ for entry in (ROOT / "tools", ROOT / "src"):
     if str(entry) not in sys.path:
         sys.path.insert(0, str(entry))
 
-from sgs.data import CardTagType, load_content_pack  # noqa: E402
+from sgs.data import CardTagType, Identity, RuleConfig, load_content_pack  # noqa: E402
 from ai_eval.versions import load_version  # noqa: E402
 from sgs.engine import Engine, Outcome, ai_stream, dump_journal  # noqa: E402
 from sgs.state import (  # noqa: E402
     ActivateSkill,
+    CardRef,
     CardTag,
     EndPhase,
     FactKind,
     PublicEvent,
     Query,
+    Reforge,
     UseCard,
 )
 from sgs_doudizhu import DOUDIZHU_DECK_PROFILE  # noqa: E402
 from sgs_neural.queries import (  # noqa: E402
     SAME_FACE_POLICY_SEMANTIC_V1,
+    SAME_FACE_POLICY_SEMANTIC_V2,
     SAME_FACE_POLICY_STRICT,
     CandidateError,
     SameFaceConflictError,
@@ -53,6 +57,7 @@ from sgs_neural.queries import (  # noqa: E402
     same_face_equivalence_report,
     validate_same_face_policy,
     _drive_one_action,
+    _semantic_scope_action,
     _query_semantic_signature,
     _semantic_candidate_keys,
 )
@@ -83,6 +88,7 @@ def _state(
     hands: tuple[tuple[int, ...], ...] = ((), (), ()),
     equips: tuple[tuple[int, ...], ...] = ((), (), ()),
     deck: tuple[int, ...] | None = None,
+    card_overrides: dict[int, dict[str, object]] | None = None,
 ):
     deal = whiteboard_deal(seed)
     pve = deal.rule_config.pve
@@ -111,6 +117,11 @@ def _state(
         turn_seat=0,
         rule_config=deal.rule_config,
     )
+    if card_overrides:
+        cards = list(state.cards)
+        for card_id, updates in card_overrides.items():
+            cards[card_id] = cards[card_id].model_copy(update=updates)
+        state = state.model_copy(update={"cards": tuple(cards)})
     engine = Engine.from_state(state, seed=seed)
     run_queries(
         engine,
@@ -160,8 +171,16 @@ def _distinct_source_faces(count: int = 6) -> tuple[int, ...]:
     raise AssertionError("不足以凑出六张不同牌面的来源牌")
 
 
-def _play_phase_query_for(seed: int, *, hands, equips, deck=None):
-    return _state(seed, hands=hands, equips=equips, deck=deck)
+def _play_phase_query_for(
+    seed: int, *, hands, equips, deck=None, card_overrides=None
+):
+    return _state(
+        seed,
+        hands=hands,
+        equips=equips,
+        deck=deck,
+        card_overrides=card_overrides,
+    )
 
 
 def _submit_from_pool(engine, query, predicate):
@@ -1222,10 +1241,15 @@ def test_public_history_comparison_uses_normalized_content_not_just_length() -> 
 def test_same_face_policy_versions_are_explicit_and_strict_is_default() -> None:
     assert SAME_FACE_POLICY_STRICT == "strict"
     assert SAME_FACE_POLICY_SEMANTIC_V1 == "semantic-v1"
-    assert validate_same_face_policy(SAME_FACE_POLICY_STRICT) == SAME_FACE_POLICY_STRICT
-    assert validate_same_face_policy(SAME_FACE_POLICY_SEMANTIC_V1) == SAME_FACE_POLICY_SEMANTIC_V1
+    assert SAME_FACE_POLICY_SEMANTIC_V2 == "semantic-v2"
+    for policy in (
+        SAME_FACE_POLICY_STRICT,
+        SAME_FACE_POLICY_SEMANTIC_V1,
+        SAME_FACE_POLICY_SEMANTIC_V2,
+    ):
+        assert validate_same_face_policy(policy) == policy
     with pytest.raises(CandidateError, match="same_face_policy"):
-        validate_same_face_policy("semantic-v2")
+        validate_same_face_policy("semantic-v3")
     first, second = _spade_eight_slashes()
     middle = cards_of_type(PACK, "dodge")[0]
     armor = cards_of_type(PACK, "renwang_shield")[0]
@@ -1234,14 +1258,12 @@ def test_same_face_policy_versions_are_explicit_and_strict_is_default() -> None:
         hands=((first, middle, second), (), ()),
         equips=((), (armor,), ()),
     )
-    with pytest.raises(CandidateError, match="same_face_policy"):
-        build_candidate_pool(
-            query,
-            seed=0,
-            learning_seat=0,
-            engine=engine,
-            same_face_policy="semantic-v2",
-        )
+    pair = _slash_pair_targeting(query, first, second, 1)
+    v2_report = same_face_equivalence_report(
+        engine, query, pair, policy=SAME_FACE_POLICY_SEMANTIC_V2
+    )
+    assert v2_report.equivalent
+    assert v2_report.policy == SAME_FACE_POLICY_SEMANTIC_V2
 
 
 def test_formal_same_face_fixture_semantic_v1_merges_exact_failure_group() -> None:
@@ -1273,10 +1295,10 @@ def test_formal_same_face_fixture_semantic_v1_merges_exact_failure_group() -> No
     assert candidate.action.card.card_id == 42
 
 
-def test_collection_batch_defaults_semantic_while_lower_levels_default_strict() -> None:
+def test_collection_batch_defaults_semantic_v2_while_lower_levels_default_strict() -> None:
     assert inspect.signature(build_candidate_pool).parameters["same_face_policy"].default == "strict"
     assert inspect.signature(collect_module.collect_game).parameters["same_face_policy"].default == "strict"
-    assert inspect.signature(collect_module.collect_dataset).parameters["same_face_policy"].default == "semantic-v1"
+    assert inspect.signature(collect_module.collect_dataset).parameters["same_face_policy"].default == "semantic-v2"
     assert inspect.signature(LearningSession.__init__).parameters["same_face_policy"].default == "strict"
 
 
@@ -1784,3 +1806,504 @@ def test_teacher_mapping_rejects_a_misbound_candidate_pool() -> None:
     forged_sources = dataclasses.replace(pool_a, candidates=tuple(candidates))
     with pytest.raises(TeacherMappingError, match="候选池|来源|绑定"):
         resolve_teacher_action(forged_sources, query_a, action, engine=engine_a)
+
+
+# ---------------------------------------------------------------------------
+# 7) semantic-v2：恰好两张有序实体来源的虚拟牌；其它形状 strict
+# ---------------------------------------------------------------------------
+
+
+def _v2_zhangba_fixture():
+    engine, query = _play_phase_query_for(
+        0,
+        hands=((45, 0, 153, 38, 44), (), ()),
+        equips=((51,), (85,), ()),
+    )
+    actions = [
+        action
+        for action in query.transform_actions
+        if isinstance(action, UseCard)
+        and action.card.type == "slash"
+        and action.targets == (1,)
+        and tuple(action.card.virtual_sources) in {(38, 44), (38, 45)}
+    ]
+    assert len(actions) == 2
+    return engine, query, actions
+
+
+def _three_same_face_diamond_jack_dodges() -> tuple[int, int, int]:
+    ids = [
+        card_id
+        for card_id, card in enumerate(PACK.deck.cards)
+        if card.type == "dodge"
+        and getattr(card.suit, "value", card.suit) == "diamond"
+        and card.rank == 11
+    ]
+    assert len(ids) == 3
+    return ids[0], ids[1], ids[2]
+
+
+def _v2_three_dodge_fixture():
+    first, second, third = _three_same_face_diamond_jack_dodges()
+    engine, query = _play_phase_query_for(
+        0,
+        hands=((first, 38, 0, third, second), (), ()),
+        equips=((51,), (135,), ()),
+    )
+    actions = [
+        action
+        for action in query.transform_actions
+        if isinstance(action, UseCard)
+        and action.card.type == "slash"
+        and action.targets == (1,)
+        and 38 in action.card.virtual_sources
+        and set(action.card.virtual_sources) & {first, second, third}
+    ]
+    assert len(actions) == 3
+    return engine, query, actions, (first, second, third)
+
+
+def _reforge_same_face_fixture():
+    # 两张原本同面的方块 J【闪】在本地状态里改成同面【铁索连环】；不改内容包。
+    engine, query = _play_phase_query_for(
+        0,
+        hands=((74, 0, 75), (), ()),
+        equips=((), (), ()),
+        card_overrides={
+            74: {"type": "iron_chain", "name": "铁索连环"},
+            75: {"type": "iron_chain", "name": "铁索连环"},
+        },
+    )
+    actions = [
+        action
+        for action in query.legal_actions
+        if isinstance(action, Reforge) and action.card.card_id in {74, 75}
+    ]
+    assert len(actions) == 2
+    return engine, query, actions
+
+
+def _single_source_virtual_fixture():
+    # 关羽【武圣】：同面红桃 6【桃】10 / 113 各作单来源虚拟【杀】；非白板将池夹具，
+    # 只用来钉 semantic-v2 不接纳单来源虚拟牌的边界。
+    armor = 135
+    hand = (10, 0, 113)
+    seats = [
+        SeatSpec(
+            hp=4,
+            hp_max=4,
+            identity=Identity.LORD,
+            identity_visible=True,
+            hero="guanyu",
+            hand=hand,
+            equip=(),
+        ),
+        SeatSpec(
+            hp=4,
+            hp_max=4,
+            identity=Identity.REBEL,
+            identity_visible=True,
+            hand=(),
+            equip=(armor,),
+        ),
+        SeatSpec(
+            hp=4,
+            hp_max=4,
+            identity=Identity.REBEL,
+            identity_visible=True,
+            hand=(),
+            equip=(),
+        ),
+        SeatSpec(
+            hp=4,
+            hp_max=4,
+            identity=Identity.REBEL,
+            identity_visible=True,
+            hand=(),
+            equip=(),
+        ),
+    ]
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK, *hand, armor),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=0)
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda e: e.pending is not None
+        and e.pending.kind == "PLAY_PHASE"
+        and e.pending.actor == 0,
+    )
+    query = engine.pending
+    assert query is not None
+    actions = [
+        action
+        for action in query.transform_actions
+        if isinstance(action, UseCard)
+        and action.card.type == "slash"
+        and tuple(action.card.virtual_sources) in {(10,), (113,)}
+        and action.targets == (1,)
+    ]
+    assert len(actions) == 2
+    return engine, query, actions
+
+
+def _seven_action_branch_query():
+    engine, query = _play_phase_query_for(
+        0,
+        hands=((18, 19, 2, 3, 4, 6, 23, 32), (), ()),
+        equips=((), (), ()),
+    )
+    assert len(query.legal_actions) == 7
+    return engine, query
+
+
+def test_semantic_v2_merges_two_source_virtual_group_and_records_role_vector() -> None:
+    engine, query, actions = _v2_zhangba_fixture()
+    assert all(len(action.card.virtual_sources) == 2 for action in actions)
+    assert len({canonical_action_key(action, view=query.view) for action in actions}) == 1
+
+    group_key = canonical_action_key(actions[0], view=query.view)
+    v1 = same_face_equivalence_report(
+        engine, query, actions, policy=SAME_FACE_POLICY_SEMANTIC_V1
+    )
+    assert not v1.equivalent
+    v2 = same_face_equivalence_report(
+        engine, query, actions, policy=SAME_FACE_POLICY_SEMANTIC_V2
+    )
+    assert v2.equivalent and v2.policy == SAME_FACE_POLICY_SEMANTIC_V2
+    group = v2.groups[0]
+    assert group.policy == SAME_FACE_POLICY_SEMANTIC_V2
+    assert group.semantic_only and group.strict_equivalent is False
+    assert group.representative_role_ids == (38, 44)
+
+    pool = build_candidate_pool(
+        query,
+        seed=0,
+        learning_seat=0,
+        engine=engine,
+        same_face_policy=SAME_FACE_POLICY_SEMANTIC_V2,
+    )
+    pool_group = next(
+        group for group in pool.same_face_groups if group.key == group_key
+    )
+    assert pool_group.equivalent
+    assert pool_group.representative_role_ids == (38, 44)
+    candidate = next(
+        candidate for candidate in pool.candidates
+        if candidate.key == pool_group.key
+    )
+    assert tuple(candidate.action.card.virtual_sources) == (38, 44)
+    raw = next(
+        action for action in actions
+        if tuple(action.card.virtual_sources) == (38, 45)
+    )
+    mapping = resolve_teacher_action(pool, query, raw, engine=engine)
+    assert mapping.index == pool.keys.index(pool_group.key)
+
+
+def test_semantic_v2_merges_three_same_face_diamond_jack_dodge_sources() -> None:
+    engine, query, actions, dodge_ids = _v2_three_dodge_fixture()
+    assert len(actions) == 3
+    assert {action.card.virtual_sources[1] for action in actions} == set(dodge_ids)
+    assert len({canonical_action_key(action, view=query.view) for action in actions}) == 1
+
+    for policy in (SAME_FACE_POLICY_STRICT, SAME_FACE_POLICY_SEMANTIC_V1):
+        report = same_face_equivalence_report(engine, query, actions, policy=policy)
+        assert not report.equivalent
+
+    report = same_face_equivalence_report(
+        engine, query, actions, policy=SAME_FACE_POLICY_SEMANTIC_V2
+    )
+    assert report.equivalent
+    group = report.groups[0]
+    assert group.policy == SAME_FACE_POLICY_SEMANTIC_V2
+    assert group.representative_role_ids == (38, min(dodge_ids))
+    assert len(group.actions) == 3
+
+    pool = build_candidate_pool(
+        query,
+        seed=0,
+        learning_seat=0,
+        engine=engine,
+        same_face_policy=SAME_FACE_POLICY_SEMANTIC_V2,
+    )
+    pooled = next(
+        pooled_group for pooled_group in pool.same_face_groups
+        if pooled_group.key == group.key
+    )
+    assert pooled.representative_role_ids == (38, min(dodge_ids))
+    assert len(pooled.actions) == 3
+    for raw in actions:
+        mapping = resolve_teacher_action(pool, query, raw, engine=engine)
+        assert mapping.index == pool.keys.index(pooled.key)
+
+
+def test_semantic_v2_rejects_8_vs_7_next_candidate_multiplicity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine, query, actions = _v2_zhangba_fixture()
+    _branch_engine, branch7 = _seven_action_branch_query()
+    # 8 条物理动作 / 7 条物理动作，规范化并集相同；只改变候选重复次数。
+    branch8 = branch7.model_copy(
+        update={
+            "legal_actions": (*branch7.legal_actions, branch7.legal_actions[0]),
+        }
+    )
+    assert len(branch7.legal_actions) == 7
+    assert len(branch8.legal_actions) == 8
+    union7, per7 = _semantic_candidate_keys(branch7)
+    union8, per8 = _semantic_candidate_keys(branch8)
+    assert union7 == union8
+    assert len(per7["legal"]) == 7
+    assert len(per8["legal"]) == 8
+
+    fakes = iter(
+        (
+            SimpleNamespace(pending=branch7),
+            SimpleNamespace(pending=branch8),
+        )
+    )
+    monkeypatch.setattr(
+        "sgs_neural.queries._drive_one_action",
+        lambda _engine, _action: next(fakes),
+    )
+    report = same_face_equivalence_report(
+        engine, query, actions, policy=SAME_FACE_POLICY_SEMANTIC_V2
+    )
+    assert not report.equivalent
+
+
+def test_semantic_v2_keeps_reforge_strict() -> None:
+    engine, query, actions = _reforge_same_face_fixture()
+    assert len(actions) == 2
+    assert len({canonical_action_key(action, view=query.view) for action in actions}) == 1
+    report = same_face_equivalence_report(
+        engine, query, actions, policy=SAME_FACE_POLICY_SEMANTIC_V2
+    )
+    assert not report.equivalent
+    group = report.groups[0]
+    assert group.policy == SAME_FACE_POLICY_SEMANTIC_V2
+    assert group.semantic_only is False
+    assert group.strict_equivalent is False
+    with pytest.raises(SameFaceConflictError):
+        build_candidate_pool(
+            query,
+            seed=0,
+            learning_seat=0,
+            engine=engine,
+            same_face_policy=SAME_FACE_POLICY_SEMANTIC_V2,
+        )
+
+
+def test_semantic_v2_keeps_single_source_virtual_strict() -> None:
+    engine, query, actions = _single_source_virtual_fixture()
+    assert all(len(action.card.virtual_sources) == 1 for action in actions)
+    assert len({canonical_action_key(action, view=query.view) for action in actions}) == 1
+    report = same_face_equivalence_report(
+        engine, query, actions, policy=SAME_FACE_POLICY_SEMANTIC_V2
+    )
+    assert not report.equivalent
+    group = report.groups[0]
+    assert group.policy == SAME_FACE_POLICY_SEMANTIC_V2
+    assert group.semantic_only is False
+    assert group.strict_equivalent is False
+
+
+def test_candidate_pool_binding_rejects_tampered_v2_representative_role_vector() -> None:
+    engine, query, actions = _v2_zhangba_fixture()
+    pool = build_candidate_pool(
+        query,
+        seed=0,
+        learning_seat=0,
+        engine=engine,
+        same_face_policy=SAME_FACE_POLICY_SEMANTIC_V2,
+    )
+    index = next(
+        index
+        for index, group in enumerate(pool.same_face_groups)
+        if any(len(action.card.virtual_sources) == 2 for action in group.actions)
+    )
+    group = pool.same_face_groups[index]
+    bad_group = dataclasses.replace(group, representative_role_ids=(38, 45))
+    groups = list(pool.same_face_groups)
+    groups[index] = bad_group
+    corrupted = dataclasses.replace(pool, same_face_groups=tuple(groups))
+    raw = next(
+        action for action in actions
+        if tuple(action.card.virtual_sources) == (38, 45)
+    )
+    with pytest.raises(TeacherMappingError, match="代表角色向量"):
+        resolve_teacher_action(corrupted, query, raw, engine=engine)
+
+
+def test_semantic_v2_scope_accepts_exactly_two_distinct_virtual_sources() -> None:
+    def virtual_action(sources):
+        card = CardRef(
+            card_id=-999,
+            type="slash",
+            name="杀",
+            virtual_sources=tuple(sources),
+        )
+        return UseCard(card=card, targets=(1,), answers_seq=0)
+
+    for sources, expected in (
+        ((1,), False),
+        ((1, 2), True),
+        ((1, 1), False),
+        ((1, 2, 3), False),
+    ):
+        assert _semantic_scope_action(
+            virtual_action(sources), policy=SAME_FACE_POLICY_SEMANTIC_V2
+        ) is expected, sources
+
+    physical = CardRef(card_id=1, type="slash", name="杀")
+    assert _semantic_scope_action(
+        UseCard(card=physical, targets=(1,), answers_seq=0),
+        policy=SAME_FACE_POLICY_SEMANTIC_V2,
+    )
+    assert not _semantic_scope_action(
+        Reforge(card=physical, answers_seq=0),
+        policy=SAME_FACE_POLICY_SEMANTIC_V2,
+    )
+
+
+class _ForcedVirtualTeacherVersion:
+    """测试老师：在第一次学习座位出牌时强制选一条指定的两来源虚拟动作。"""
+
+    def __init__(self, real, *, sources: tuple[int, int], target: int = 1) -> None:
+        self.real = real
+        self.commit = real.commit
+        self.sources = tuple(sources)
+        self.target = int(target)
+        self.forced = False
+        self.forced_seq: int | None = None
+
+    def player_class(self, stream):
+        real_player = self.real.player_class(stream)
+        version = self
+
+        class _Player:
+            def respond(self, query):
+                if (
+                    not version.forced
+                    and query.kind == "PLAY_PHASE"
+                    and query.actor == 0
+                ):
+                    for action in query.transform_actions:
+                        if (
+                            isinstance(action, UseCard)
+                            and action.card.type == "slash"
+                            and tuple(action.card.virtual_sources) == version.sources
+                            and action.targets == (version.target,)
+                        ):
+                            version.forced = True
+                            version.forced_seq = int(query.seq)
+                            return action
+                return real_player.respond(query)
+
+        return _Player()
+
+
+def test_semantic_v2_collection_keeps_teacher_action_and_model_representative(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine, query, actions = _v2_zhangba_fixture()
+    group_key = canonical_action_key(actions[0], view=query.view)
+    pool = build_candidate_pool(
+        query,
+        seed=0,
+        learning_seat=0,
+        engine=engine,
+        same_face_policy=SAME_FACE_POLICY_SEMANTIC_V2,
+    )
+    group = next(
+        group for group in pool.same_face_groups if group.key == group_key
+    )
+    assert group.representative_role_ids == (38, 44)
+
+    version = _ForcedVirtualTeacherVersion(
+        load_version(TEACHER_REF), sources=(38, 45), target=1
+    )
+    monkeypatch.setattr(collect_module, "whiteboard_engine", lambda seed: engine)
+    spec = collect_module.GameSpec(
+        seed=0, game_index=0, split="train", split_index=0, learning_seat=0
+    )
+    decisions, game = collect_module.collect_game(
+        spec,
+        teacher_version=version,
+        environment={"mode": "test-v2"},
+        same_face_policy=SAME_FACE_POLICY_SEMANTIC_V2,
+    )
+    assert version.forced and version.forced_seq is not None
+    assert game["error"] is None
+    decision = next(
+        record for record in decisions if record["seq"] == version.forced_seq
+    )
+    assert decision["snapshot"]["header"]["environment"]["same_face_policy"] == (
+        SAME_FACE_POLICY_SEMANTIC_V2
+    )
+    accepted = [
+        record
+        for record in engine.records
+        if record.kind == "action"
+        and record.accepted
+        and getattr(getattr(record, "action", None), "answers_seq", None)
+        == version.forced_seq
+    ]
+    assert len(accepted) == 1
+    assert isinstance(accepted[0].action, UseCard)
+    assert tuple(accepted[0].action.card.virtual_sources) == (38, 45)
+
+
+def test_semantic_v2_learning_session_uses_representative_virtual_action() -> None:
+    engine, query, actions = _v2_zhangba_fixture()
+    group_key = canonical_action_key(actions[0], view=query.view)
+    pool = build_candidate_pool(
+        query,
+        seed=0,
+        learning_seat=0,
+        engine=engine,
+        same_face_policy=SAME_FACE_POLICY_SEMANTIC_V2,
+    )
+    group = next(
+        group for group in pool.same_face_groups if group.key == group_key
+    )
+    assert group.representative_role_ids == (38, 44)
+
+    class _PickVirtualGroup:
+        def choose(self, query, candidates):
+            for key, action in zip(candidates.keys, candidates.actions, strict=True):
+                if key == group.key:
+                    return action
+            for action in candidates.actions:
+                if isinstance(action, EndPhase):
+                    return action
+            return PlaceholderPolicy().choose(query, candidates)
+
+    session = LearningSession(
+        seed=0,
+        learning_seat=0,
+        policy=_PickVirtualGroup(),
+        engine=engine,
+        teacher_ref=TEACHER_REF,
+        same_face_policy=SAME_FACE_POLICY_SEMANTIC_V2,
+    )
+    report = session.run()
+    assert report.same_face_policy == SAME_FACE_POLICY_SEMANTIC_V2
+    accepted = [
+        record
+        for record in engine.records
+        if record.kind == "action"
+        and record.accepted
+        and getattr(getattr(record, "action", None), "answers_seq", None)
+        == int(query.seq)
+    ]
+    assert len(accepted) == 1
+    assert isinstance(accepted[0].action, UseCard)
+    assert tuple(accepted[0].action.card.virtual_sources) == (38, 44)
+    assert report.fallback_to_v16 == 0

@@ -10,8 +10,10 @@
    次序；**来源牌面顺序按引擎**（顺序是语义，见 spec §4.3 的来源顺序裁定）。固定语义排序、
    重复键去重。
 3. **同面复制牌只在真实引擎验证等价后合并**：对每个同键但物理牌号不同的组，先用引擎
-   的 ``Engine.submit`` + 下一步询问 / 终局与状态指纹验证“换一张同面实体牌结果相同”；
-   不等价则把组原样写进报告并抛 :class:`SameFaceConflictError`，不静默合并。
+   的 ``Engine.submit`` + 下一步询问 / 终局与状态指纹验证；严格口径要求“换一张同面实体牌
+   结果完全相同”，签收的 ``semantic-v1``（单张实体主牌）与 ``semantic-v2``（另加恰好两张
+   有序实体来源的虚拟牌）只在自身受限范围内按可见面 / 候选 / 模型特征比较。不等价则把组
+   原样写进报告并抛 :class:`SameFaceConflictError`，不静默合并。
 
 老师映射（:func:`resolve_teacher_action`）：
 
@@ -62,6 +64,7 @@ __all__ = [
     "SameFaceGroup",
     "SameFaceReport",
     "SAME_FACE_POLICY_SEMANTIC_V1",
+    "SAME_FACE_POLICY_SEMANTIC_V2",
     "SAME_FACE_POLICY_STRICT",
     "SAME_FACE_POLICY_VERSIONS",
     "TeacherMapping",
@@ -83,7 +86,7 @@ SAME_FACE_POLICY_STRICT = "strict"
 """默认同面校验：换一张实体牌后，下一问 / 终局 / 状态指纹必须完全相同。"""
 
 SAME_FACE_POLICY_SEMANTIC_V1 = "semantic-v1"
-"""研究侧受限抽象版本（票 03 签收修订）：
+"""研究侧受限抽象版本（票 03 第一轮签收修订）：
 
 只对“无虚拟来源、无多牌组合、无特殊状态差异”的单张主牌同面组放宽为
 “仅自身手牌排列不同”；仍要求其它合法可见内容（含公开历史的实际规范化内容）、
@@ -91,9 +94,19 @@ SAME_FACE_POLICY_SEMANTIC_V1 = "semantic-v1"
 采集阶段仍原样提交 v16 实际动作，仅模型 / 参照动作空间使用最小 card_id 代表牌。
 """
 
+SAME_FACE_POLICY_SEMANTIC_V2 = "semantic-v2"
+"""票 03 第二轮签收的受限抽象版本：
+
+在 v1 的单张实体主牌规则之外，只再接纳 **恰好两张有序、互不重复的实体来源**组成的
+虚拟牌（``UseCard`` / ``PlayCard``，无额外牌载荷）。按动作角色形状判断，不按装备名或
+牌名特判；``Reforge``、单来源虚拟牌、三张及以上来源仍走严格校验。角色签名、来源顺序、
+真实引擎逐支验证、下一问 / 终局比较、模型特征与候选重复次数检查原样保留。
+"""
+
 SAME_FACE_POLICY_VERSIONS: tuple[str, ...] = (
     SAME_FACE_POLICY_STRICT,
     SAME_FACE_POLICY_SEMANTIC_V1,
+    SAME_FACE_POLICY_SEMANTIC_V2,
 )
 """已登记的同面策略版本；未知版本 fail-closed。"""
 
@@ -156,6 +169,7 @@ class SameFaceGroup:
     transition_signatures: tuple[str, ...] = field(default_factory=tuple)
     transition_details: tuple[Mapping[str, Any], ...] = field(default_factory=tuple)
     differences: tuple[Mapping[str, Any], ...] = field(default_factory=tuple)
+    representative_role_ids: tuple[int, ...] = ()
 
     @property
     def card_ids(self) -> tuple[int, ...]:
@@ -518,9 +532,9 @@ def build_candidate_pool(
     ``engine`` 只在出现同面不同物理牌时需要（真实引擎验证等价）；没有引擎时若发现
     同面重复就抛 :class:`CandidateError`，**不**静默按牌面合并。
 
-    ``same_face_policy`` 默认 ``strict``（原签收口径）；研究侧 ``semantic-v1`` 仅放宽
-    签收范围内的单张主牌同面组，模型动作面用同组最小 card_id 作固定代表。采集提交
-    老师原始动作的路径不在这里替换。
+    ``same_face_policy`` 默认 ``strict``（原签收口径）；``semantic-v1`` 只放宽单张实体
+    主牌同面组，``semantic-v2`` 另接纳恰好两张有序、互不重复实体来源的虚拟牌。模型动作
+    面用固定角色向量代表动作；采集提交老师原始动作的路径不在这里替换。
     """
     _validate_seed(seed)
     same_face_policy = validate_same_face_policy(same_face_policy)
@@ -638,6 +652,26 @@ def _action_card_ids(action: Action) -> tuple[int, ...]:
             if isinstance(item, CardRef) and not item.is_virtual:
                 card_ids.append(int(item.card_id))
     return tuple(sorted(set(card_ids)))
+
+
+def _action_role_ids(action: Action) -> tuple[int, ...]:
+    """动作的物理牌角色向量（顺序与 :func:`_action_role_signature` 相同）。
+
+    实体主牌 → 有序虚拟来源牌 → 额外 ``cards``。这是 v2 代表动作与报告审计的唯一
+    角色顺序；不排序来源、不按牌号大小重排角色。
+    """
+    role_ids: list[int] = []
+    card = getattr(action, "card", None)
+    if isinstance(card, CardRef):
+        if not card.is_virtual:
+            role_ids.append(int(card.card_id))
+        role_ids.extend(int(source) for source in card.virtual_sources)
+    cards = getattr(action, "cards", ())
+    if isinstance(cards, tuple):
+        for item in cards:
+            if isinstance(item, CardRef) and not item.is_virtual:
+                role_ids.append(int(item.card_id))
+    return tuple(role_ids)
 
 
 def _action_role_signature(
@@ -837,7 +871,7 @@ def _transition_signature(engine: Engine) -> str:
 
 
 def _semantic_view_body(body: Mapping[str, Any]) -> dict[str, Any]:
-    """semantic-v1 的可见面比较：仅把 ``self_hand`` 按规范化牌面排序。
+    """semantic-v1 / v2 的可见面比较：仅把 ``self_hand`` 按规范化牌面排序。
 
     其余字段（含公开历史实际内容、装备/判定顺序、公开计数、revealed 等）逐字段比较；
     因此只有自身手牌排列可以不同。
@@ -909,7 +943,7 @@ def _semantic_model_detail(
 
 
 def _semantic_next_detail(engine: Engine) -> dict[str, Any]:
-    """semantic-v1 评审的下一询问 / 终局面（公开面 + 候选 + 模型特征摘要）。"""
+    """semantic-v1 / v2 评审的下一询问 / 终局面（公开面 + 候选 + 模型特征摘要）。"""
     if engine.pending is not None:
         query = engine.pending
         candidate_keys, per_source = _semantic_candidate_keys(query)
@@ -1039,18 +1073,44 @@ def _conflict_detail_text(group: SameFaceGroup) -> str:
     return "；".join(parts)
 
 
-def _semantic_scope_action(action: Action) -> bool:
-    """签收的 semantic-v1 放宽范围：无虚拟来源 / 无多牌 / 无特殊状态差异的单张主牌。"""
+def _semantic_scope_action(
+    action: Action,
+    *,
+    policy: str = SAME_FACE_POLICY_SEMANTIC_V1,
+) -> bool:
+    """该动作是否进入指定语义版本的受限放宽形状。
+
+    - ``semantic-v1``：无虚拟来源 / 无多牌 / 无额外物理牌载荷的单张实体主牌；
+    - ``semantic-v2``：在 v1 形状之外，只接受恰好两张有序、互不重复、非负（实体）来源
+      的虚拟牌；来源牌面顺序与角色由规范化键 / 角色向量继续检查；
+    - ``Reforge``、单来源 / 三张及以上来源、其它构造子与额外 ``cards`` 载荷一律不在此处
+      放宽（调用方会走严格校验）。
+
+    v2 的结构扩展不是按装备名 / 牌名判断；谁是两张来源的虚拟牌由动作形状回答。
+    """
     if not isinstance(action, (UseCard, PlayCard)):
         return False
     card = getattr(action, "card", None)
     if not isinstance(card, CardRef):
         return False
-    if card.is_virtual or card.virtual_sources:
-        return False
     if getattr(action, "cards", ()):
         return False
-    return len(_action_card_ids(action)) == 1
+    if policy == SAME_FACE_POLICY_SEMANTIC_V1:
+        if card.is_virtual or card.virtual_sources:
+            return False
+        return len(_action_card_ids(action)) == 1
+    if policy == SAME_FACE_POLICY_SEMANTIC_V2:
+        if not card.is_virtual and not card.virtual_sources:
+            return len(_action_card_ids(action)) == 1
+        if not card.is_virtual:
+            return False
+        sources = tuple(int(source) for source in card.virtual_sources)
+        if len(sources) != 2 or len(set(sources)) != 2:
+            return False
+        if any(source < 0 for source in sources):
+            return False
+        return len(_action_card_ids(action)) == 2
+    return False
 
 
 def _semantic_representative_key(action: Action) -> tuple[Any, ...]:
@@ -1087,6 +1147,13 @@ def _representative_card_id(actions: Sequence[Action], policy: str) -> int | Non
     action = _representative_action(actions, policy)
     card_ids = _action_card_ids(action)
     return min(card_ids) if card_ids else None
+
+
+def _representative_role_ids(
+    actions: Sequence[Action], policy: str
+) -> tuple[int, ...]:
+    """固定代表动作的完整角色牌号向量（主牌 / 来源 / 额外牌的顺序）。"""
+    return _action_role_ids(_representative_action(actions, policy))
 
 
 def _verify_same_face_strict(
@@ -1176,6 +1243,7 @@ def _verify_same_face_strict(
             semantic_only=False,
             strict_equivalent=not reasons,
             representative_card_id=_representative_card_id(actions, policy),
+            representative_role_ids=_representative_role_ids(actions, policy),
             card_signatures=parsed_signatures if reasons else {},
             role_signatures=role_signatures if reasons else (),
             transition_signatures=tuple(transition_signatures) if reasons else (),
@@ -1190,8 +1258,10 @@ def _verify_same_face_semantic(
     engine: Engine,
     query: Query,
     actions: Sequence[Action],
+    *,
+    policy: str = SAME_FACE_POLICY_SEMANTIC_V1,
 ) -> SameFaceReport:
-    """semantic-v1：只允许下一询问的自身手牌排列不同；其它公开内容/候选/模型特征须全同。"""
+    """semantic-v1 / v2：只允许下一询问的自身手牌排列不同；其它可见面 / 候选 / 模型特征须全同。"""
     if engine.pending is None or (
         engine.pending is not query and engine.pending != query
     ):
@@ -1245,7 +1315,7 @@ def _verify_same_face_semantic(
             strict_transition_signatures.append(_transition_signature(clone))
     if not reasons and len(set(transition_signatures)) > 1:
         reasons.append(
-            "semantic-v1：换一张同面实体牌后，除自身手牌排列外的可见内容 / "
+            f"{policy}：换一张同面实体牌后，除自身手牌排列外的可见内容 / "
             "规范化候选 / 模型特征不同"
         )
     differences: list[Mapping[str, Any]] = []
@@ -1275,7 +1345,7 @@ def _verify_same_face_semantic(
     )
     if not reasons:
         reason = (
-            "semantic-v1：下一询问仅自身手牌排列不同，其它可见内容 / 规范化候选 / "
+            f"{policy}：下一询问仅自身手牌排列不同，其它可见内容 / 规范化候选 / "
             "模型特征一致"
             + ("（该组也满足 strict）" if strict_equivalent else "")
         )
@@ -1287,12 +1357,11 @@ def _verify_same_face_semantic(
             actions=tuple(actions),
             equivalent=not reasons,
             reason=reason,
-            policy=SAME_FACE_POLICY_SEMANTIC_V1,
+            policy=policy,
             semantic_only=not reasons and not strict_equivalent,
             strict_equivalent=strict_equivalent,
-            representative_card_id=_representative_card_id(
-                actions, SAME_FACE_POLICY_SEMANTIC_V1
-            ),
+            representative_card_id=_representative_card_id(actions, policy),
+            representative_role_ids=_representative_role_ids(actions, policy),
             card_signatures=parsed_signatures if reasons else {},
             role_signatures=role_maps if reasons else (),
             transition_signatures=tuple(transition_signatures) if reasons else (),
@@ -1300,9 +1369,7 @@ def _verify_same_face_semantic(
             differences=tuple(differences) if reasons else (),
         )
     ]
-    return SameFaceReport(
-        groups=tuple(groups), policy=SAME_FACE_POLICY_SEMANTIC_V1
-    )
+    return SameFaceReport(groups=tuple(groups), policy=policy)
 
 
 def _verify_same_face_against_engine(
@@ -1313,12 +1380,15 @@ def _verify_same_face_against_engine(
     policy: str = SAME_FACE_POLICY_STRICT,
 ) -> SameFaceReport:
     policy = validate_same_face_policy(policy)
-    if policy == SAME_FACE_POLICY_SEMANTIC_V1 and all(
-        _semantic_scope_action(action) for action in actions
+    if policy in (
+        SAME_FACE_POLICY_SEMANTIC_V1,
+        SAME_FACE_POLICY_SEMANTIC_V2,
+    ) and all(
+        _semantic_scope_action(action, policy=policy) for action in actions
     ):
-        return _verify_same_face_semantic(engine, query, actions)
-    # 默认严格模式；semantic-v1 也只对签署范围内的组放宽。来源 / 多牌 / 标签等
-    # 仍走原来的严格验证，不放宽。
+        return _verify_same_face_semantic(engine, query, actions, policy=policy)
+    # 默认严格模式；semantic-v1 / v2 都只对各自签署范围内的组放宽。Reforge、
+    # 来源数不合规 / 多牌 / 标签等仍走原来的严格验证，不放宽。
     return _verify_same_face_strict(engine, query, actions, policy=policy)
 
 
@@ -1456,6 +1526,14 @@ def _candidate_pool_binding_problem(
             return (
                 f"同面组代表牌与固定代表牌不一致：{group.representative_card_id!r} / "
                 f"{expected_rep_id!r}"
+            )
+        expected_role_ids = _representative_role_ids(
+            group.actions, pool.same_face_policy
+        )
+        if tuple(group.representative_role_ids) != expected_role_ids:
+            return (
+                "同面组代表角色向量与固定代表动作不一致："
+                f"{group.representative_role_ids!r} / {expected_role_ids!r}"
             )
     for candidate in pool.candidates:
         if candidate.action not in raw_actions:
