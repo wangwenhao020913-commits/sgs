@@ -42,6 +42,9 @@ def test_stress_defaults_match_the_signed_budget() -> None:
     assert stress.STRESS_WORKERS == 8
     assert stress.STRESS_SHARD_GAMES == 250
     assert stress.STRESS_MAX_MINUTES == 20.0
+    assert stress.STRESS_LABEL == "sameface-v2-stress-20261221-v1"
+    assert stress.STRESS_ACTION_REPRESENTATION == "public-material-before-2d-v1"
+    assert stress.STRESS_OUTPUT_SUFFIX == "public-material-before-2d-v1"
 
 
 def test_seed_plan_is_deterministic_unique_and_isolated() -> None:
@@ -56,6 +59,11 @@ def test_seed_plan_is_deterministic_unique_and_isolated() -> None:
     assert all(count == 0 for count in one["overlap_counts"].values())
     assert one["reserved_band_overlap"] == 0
     assert one["same_face_policy"] == "semantic-v2"
+    assert one["schema_version"] == 2
+    assert one["action_representation"] == stress.STRESS_ACTION_REPRESENTATION
+    assert one["versions"] == stress._representation_versions()
+    assert one["versions"]["action_feature_dim"] == 254
+    assert one["versions"]["action_schema_version"] == 2
     assert one["overlap_counts"]["neural:neural-bc-1"] == 0
     assert one["overlap_counts"]["diagnostic_formal_seeds"] == 0
 
@@ -175,6 +183,59 @@ def test_record_pool_rejects_unclassified_merged_group() -> None:
         stress._record_pool(stress._empty_stats(), pool)
 
 
+def test_record_pool_counts_public_split_overhead() -> None:
+    candidate_a = SimpleNamespace(normalized={"kind": "EndPhase"})
+    candidate_b = SimpleNamespace(normalized={"kind": "EndPhase"})
+    pool = SimpleNamespace(
+        same_face_policy="semantic-v2",
+        candidates=(candidate_a, candidate_b),
+        same_face_groups=(),
+        merged_same_face=0,
+    )
+    stats = stress._empty_stats()
+    stress._record_pool(stats, pool)
+    assert stats["public_candidates"] == 2
+    assert stats["base_candidate_groups"] == 1
+    assert stats["public_split_extra_candidates"] == 1
+
+
+def test_stress_worker_environment_switches_to_2d_representation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, object] = {}
+
+    def collect_game(spec, **kwargs):
+        captured.update(kwargs)
+        return [], {
+            "outcome": {
+                "result": "winner",
+                "winners": (0,),
+                "side": "enemy",
+                "reason": "test",
+            }
+        }
+
+    monkeypatch.setattr(collect, "_teacher_version_for", lambda ref: object())
+    monkeypatch.setattr(collect, "collect_game", collect_game)
+    task = {
+        "task_id": "stress/test",
+        "label": stress.STRESS_LABEL,
+        "games": [{"seed": 0, "game_index": 0, "learning_seat": 0}],
+        "code_commit": "a" * 40,
+        "deadline_monotonic": 10**18,
+        "stop_file": str(tmp_path / "stop"),
+    }
+    result = stress.run_stress_shard(task)
+    assert result["status"] == "complete"
+    environment = captured["environment"]
+    assert environment["mode"] == "sameface-v2-material-before-2d-stress"
+    assert environment["action_representation"] == stress.STRESS_ACTION_REPRESENTATION
+    assert environment["snapshot_schema_version"] == 2
+    assert environment["feature_schema_version"] == 2
+    assert environment["action_schema_version"] == 2
+    assert environment["feature_schema_sha256"] == stress.FEATURE_SCHEMA_SHA
+
+
 def _run_fake_controller(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -193,6 +254,8 @@ def _run_fake_controller(
         "overlap_counts": {},
         "reserved_band_overlap": 0,
         "same_face_policy": "semantic-v2",
+        "action_representation": stress.STRESS_ACTION_REPRESENTATION,
+        "versions": stress._representation_versions(),
     }
     monkeypatch.setattr(stress, "build_seed_plan", lambda **kwargs: plan)
     monkeypatch.setattr(
@@ -322,8 +385,12 @@ def test_stress_controller_accepts_only_complete_expected_results(
 ) -> None:
     report = _run_fake_controller(tmp_path, monkeypatch)
     assert report["status"] == "complete"
+    assert report["schema_version"] == 2
+    assert report["action_representation"] == stress.STRESS_ACTION_REPRESENTATION
+    assert report["versions"] == stress._representation_versions()
     assert report["games"]["games_requested"] == 2
     assert report["games"]["games_completed"] == 2
+    assert report["output_dir"].endswith("fixture-public-material-before-2d-v1")
 
 
 def test_stress_rejects_max_minutes_above_twenty(tmp_path: Path) -> None:

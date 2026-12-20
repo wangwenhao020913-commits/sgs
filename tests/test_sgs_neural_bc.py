@@ -51,10 +51,14 @@ from sgs_neural.collect import (  # noqa: E402
 from sgs_neural.features import (  # noqa: E402
     FEATURE_ENCODER_SHA,
     FEATURE_SCHEMA_SHA,
-    encode_action_features,
     encode_state_features,
+    snapshot_action_features,
 )
-from sgs_neural.queries import CandidateError, build_candidate_pool  # noqa: E402
+from sgs_neural.queries import (  # noqa: E402
+    CandidateError,
+    build_candidate_pool,
+    candidate_identity_key,
+)
 from sgs_neural.seeds import bc_ref_run, bc_split, derive_neural_batch  # noqa: E402
 from sgs_neural.snapshot import build_visible_snapshot, load_snapshot  # noqa: E402
 from sgs_neural.whiteboard import whiteboard_deal  # noqa: E402
@@ -213,7 +217,7 @@ def test_collection_manifest_binds_batch_split_seeds_and_data_sha() -> None:
         }
     manifest = {
         "kind": "bc_collection",
-        "schema_version": 1,
+        "schema_version": collect.COLLECTION_SCHEMA_VERSION,
         "status": "complete",
         "run_name": "neural-bc-1",
         "batch": batch.to_dict(),
@@ -369,6 +373,14 @@ def _distinct_source_faces(count: int = 6) -> tuple[int, ...]:
     raise AssertionError("不足以凑出六张不同牌面的来源牌")
 
 
+def _snapshot_candidate_identity(snapshot, index: int) -> str:
+    candidate = snapshot["body"]["candidates"][index]
+    signature = snapshot["body"]["candidate_material_signatures"][index]
+    return candidate_identity_key(
+        canonical_candidate_key(candidate), signature
+    )
+
+
 def _decision_record(snapshot, *, teacher_index: int = 0) -> dict:
     spec = GameSpec(seed=0, game_index=0, split="train", split_index=0, learning_seat=0)
     facts = whiteboard_facts(0)
@@ -378,7 +390,7 @@ def _decision_record(snapshot, *, teacher_index: int = 0) -> dict:
         decision_index=0,
         snapshot=snapshot,
         teacher_index=teacher_index,
-        teacher_key=canonical_candidate_key(candidate),
+        teacher_key=_snapshot_candidate_identity(snapshot, teacher_index),
         teacher_action=candidate,
         mapping_via="direct",
         candidate_count=len(snapshot["body"]["candidates"]),
@@ -404,6 +416,7 @@ def test_snapshot_keeps_transform_and_exclude_fields_and_record_round_trips() ->
         "designation_actions",
         "preactivations",
         "candidate_sources",
+        "candidate_material_signatures",
         "candidate_mask",
     ):
         assert key in snapshot["body"]
@@ -416,18 +429,12 @@ def test_snapshot_keeps_transform_and_exclude_fields_and_record_round_trips() ->
     loaded = json.loads(raw)
     info = validate_decision_record(loaded)
     assert info.candidate_count == len(pool)
-    assert info.teacher_key == canonical_candidate_key(
-        loaded["snapshot"]["body"]["candidates"][info.teacher_index]
+    assert info.teacher_key == _snapshot_candidate_identity(
+        loaded["snapshot"], info.teacher_index
     )
     snapshot_loaded = load_snapshot(loaded["snapshot"])
     assert encode_state_features(snapshot_loaded) == encode_state_features(snapshot)
-    assert [
-        encode_action_features(candidate)
-        for candidate in snapshot_loaded["body"]["candidates"]
-    ] == [
-        encode_action_features(candidate)
-        for candidate in snapshot["body"]["candidates"]
-    ]
+    assert snapshot_action_features(snapshot_loaded) == snapshot_action_features(snapshot)
 
 
 def test_record_validation_rejects_bad_teacher_index_key_and_schema() -> None:
@@ -761,7 +768,7 @@ def test_decision_record_policy_must_match_collection_policy() -> None:
         decision_index=0,
         snapshot=snapshot,
         teacher_index=0,
-        teacher_key=canonical_candidate_key(candidate),
+        teacher_key=_snapshot_candidate_identity(snapshot, 0),
         teacher_action=candidate,
         mapping_via="direct",
         candidate_count=len(pool),
@@ -879,7 +886,7 @@ def test_iter_split_events_validates_record_order_and_shard_counts(
         decision_index=0,
         snapshot=snapshot,
         teacher_index=0,
-        teacher_key=canonical_candidate_key(candidate),
+        teacher_key=_snapshot_candidate_identity(snapshot, 0),
         teacher_action=candidate,
         mapping_via="direct",
         candidate_count=len(pool),
@@ -2394,7 +2401,7 @@ def test_diagnostic_split_is_rejected_by_default_and_only_explicitly_allowed() -
         decision_index=0,
         snapshot=snapshot,
         teacher_index=0,
-        teacher_key=canonical_candidate_key(candidate),
+        teacher_key=_snapshot_candidate_identity(snapshot, 0),
         teacher_action=candidate,
         mapping_via="direct",
         candidate_count=len(pool),

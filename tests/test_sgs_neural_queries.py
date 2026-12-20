@@ -43,16 +43,24 @@ from sgs.state import (  # noqa: E402
     UseCard,
 )
 from sgs_doudizhu import DOUDIZHU_DECK_PROFILE  # noqa: E402
+import sgs_neural.queries as queries_module  # noqa: E402
 from sgs_neural.queries import (  # noqa: E402
     SAME_FACE_POLICY_SEMANTIC_V1,
     SAME_FACE_POLICY_SEMANTIC_V2,
     SAME_FACE_POLICY_STRICT,
     CandidateError,
     SameFaceConflictError,
+    SameFaceGroup,
+    SameFaceReport,
     TeacherMappingError,
     build_candidate_pool,
     canonical_action_key,
+    candidate_identity_key,
+    material_before_counts,
+    material_signature_for_action,
     normalize_action,
+    public_candidate_groups,
+    public_candidates,
     resolve_teacher_action,
     same_face_equivalence_report,
     validate_same_face_policy,
@@ -183,6 +191,99 @@ def _play_phase_query_for(
     )
 
 
+def _order_1962_fixture():
+    """Codex 1962 诊断的 seed 0 合成夹具（不是压力局）。"""
+    deal = whiteboard_deal(0)
+    pve = deal.rule_config.pve
+    assert pve is not None
+    spear = cards_of_type(PACK, "serpent_spear")[0]
+    armor = cards_of_type(PACK, "vine_armor")[0]
+    seats = [
+        SeatSpec(
+            alive=seat != 2,
+            hp=0 if seat == 2 else spec.hp,
+            hp_max=spec.hp_max + spec.hp_max_bonus,
+            identity=pve.identities[seat],
+            identity_visible=True,
+            gender=spec.gender,
+            kingdom=spec.kingdom,
+            hand=((69,), (), ())[seat],
+            equip=((spear,), (armor,), ())[seat],
+        )
+        for seat, spec in enumerate(pve.seats)
+    ]
+    used = (69, 75, 82, 157, spear, armor)
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=(75, 82, 157, *deck_excluding(PACK, *used)),
+        turn_seat=0,
+        rule_config=deal.rule_config,
+    )
+    state.player(0).global_skills = ["mode.doudizhu.feiyang", "mode.doudizhu.bahu"]
+    engine = Engine.from_state(state, seed=0)
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer(), PassPlayer()],
+        lambda e: e.pending is not None
+        and e.pending.kind == "PLAY_PHASE"
+        and e.pending.actor == 0,
+    )
+    query = engine.pending
+    assert query is not None and query.kind == "PLAY_PHASE"
+    actions = [
+        action
+        for action in query.transform_actions
+        if action.targets == (1,)
+        and action.card.virtual_sources in ((69, 75), (69, 157))
+    ]
+    assert len(actions) == 2
+    return engine, query, actions
+
+
+def _incomplete_public_graph_query():
+    """CABA 不完整公开图：只有 (C,A) 与 (C,A) 两条有序组合的合成询问。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    peach = cards_of_type(PACK, "peach")[0]
+    slash_a, slash_b = _same_face_slashes()
+    _, query = _play_phase_query_for(
+        0,
+        hands=((dodge, slash_a, peach, slash_b), (), ()),
+        equips=((), (), ()),
+    )
+    refs = {card.card_id: card for card in query.view.self_hand}
+    single_a = UseCard(answers_seq=query.seq, card=refs[slash_a], targets=(1,))
+    single_b = UseCard(answers_seq=query.seq, card=refs[slash_b], targets=(1,))
+    pair_a = UseCard(
+        answers_seq=query.seq,
+        card=CardRef(
+            card_id=-10001,
+            type="slash",
+            name="杀",
+            virtual_sources=(dodge, slash_a),
+        ),
+        targets=(1,),
+    )
+    pair_b = UseCard(
+        answers_seq=query.seq,
+        card=CardRef(
+            card_id=-10002,
+            type="slash",
+            name="杀",
+            virtual_sources=(dodge, slash_b),
+        ),
+        targets=(1,),
+    )
+    query = query.model_copy(
+        update={
+            "legal_actions": (single_a, single_b),
+            "transform_actions": (pair_a, pair_b),
+            "designation_actions": (),
+        }
+    )
+    return query
+
+
 def _submit_from_pool(engine, query, predicate):
     """从完整候选里取一条 action 提交，推进到下一次询问前停下并核对只提交一次。"""
     pool = build_candidate_pool(query, seed=0, learning_seat=0, engine=engine)
@@ -223,8 +324,8 @@ def test_the_candidate_pool_is_the_union_of_the_three_engine_pools() -> None:
         + tuple(query.designation_actions)
     )
     assert raw, "白板出牌阶段至少要能结束出牌"
-    # 每个实际池成员都在候选里（同语义去重后），且没有凭老师短名单删候选。
-    raw_keys = {_key(action, query) for action in raw}
+    # 每个实际池成员都在公开候选里（同基础动作 + 同公开材料签名），且没有按老师短名单删候选。
+    raw_keys = {_identity(action, query) for action in raw}
     assert raw_keys == set(pool.keys)
     assert any(isinstance(action, EndPhase) for action in query.legal_actions)
     assert any(isinstance(action, EndPhase) for action in pool.actions)
@@ -235,6 +336,17 @@ def test_the_candidate_pool_is_the_union_of_the_three_engine_pools() -> None:
 
 def _key(action, query) -> str:
     return canonical_action_key(action, view=query.view)
+
+
+def _identity(action, query) -> str:
+    return candidate_identity_key(
+        _key(action, query),
+        material_signature_for_action(action, material_before_counts(query)),
+    )
+
+
+def _group_identity(group) -> str:
+    return candidate_identity_key(group.key, group.material_signature)
 
 
 def test_answers_seq_is_ignored_in_the_candidate_key_but_kept_for_submission() -> None:
@@ -686,7 +798,7 @@ def _candidate_pool_binding_fault_fixture():
         for group in pool.same_face_groups
         if group.policy == SAME_FACE_POLICY_SEMANTIC_V1
     )
-    key = canonical_action_key(raw_teacher, view=query.view)
+    key = _identity(raw_teacher, query)
     return engine, query, pool, raw_teacher, key, group
 
 
@@ -1135,7 +1247,11 @@ def test_semantic_v1_merges_only_hand_order_and_uses_min_card_representative() -
             same_face_policy=SAME_FACE_POLICY_SEMANTIC_V1,
         )
         assert pool.same_face_policy == SAME_FACE_POLICY_SEMANTIC_V1
-        candidate = next(candidate for candidate in pool.candidates if candidate.key == group.key)
+        candidate = next(
+            candidate
+            for candidate in pool.candidates
+            if candidate.key == _identity(pair[0], query)
+        )
         assert candidate.action.card.card_id == first
         mapping_first = resolve_teacher_action(
             pool,
@@ -1164,7 +1280,7 @@ def test_semantic_v1_merges_only_hand_order_and_uses_min_card_representative() -
             engine=engine,
         )
         assert mapping_first.index == mapping_second.index
-        assert mapping_first.key == mapping_second.key == group.key
+        assert mapping_first.key == mapping_second.key == _identity(pair[0], query)
         # 同一局面默认（strict）仍必须拒绝手牌顺序差异。
         with pytest.raises(SameFaceConflictError):
             build_candidate_pool(query, seed=0, learning_seat=0, engine=engine)
@@ -1291,7 +1407,11 @@ def test_formal_same_face_fixture_semantic_v1_merges_exact_failure_group() -> No
         engine=engine,
         same_face_policy=SAME_FACE_POLICY_SEMANTIC_V1,
     )
-    candidate = next(candidate for candidate in pool.candidates if candidate.key == group.key)
+    candidate = next(
+        candidate
+        for candidate in pool.candidates
+        if candidate.key == _identity(pair[0], query)
+    )
     assert candidate.action.card.card_id == 42
 
 
@@ -1383,10 +1503,13 @@ def test_collection_submits_teacher_raw_card_and_maps_label_to_semantic_candidat
     )
     raw_key = canonical_action_key(raw_teacher, view=query.view)
     group = next(group for group in semantic_pool.same_face_groups if group.key == raw_key)
-    candidate = next(candidate for candidate in semantic_pool.candidates if candidate.key == group.key)
+    group_identity = _group_identity(group)
+    candidate = next(
+        candidate for candidate in semantic_pool.candidates if candidate.key == group_identity
+    )
     assert candidate.action.card.card_id == first, "模型动作面代表牌是最小 card_id"
     mapping = resolve_teacher_action(semantic_pool, query, raw_teacher, engine=engine)
-    assert mapping.index == semantic_pool.keys.index(group.key)
+    assert mapping.index == semantic_pool.keys.index(group_identity)
 
     version = _ForcedTeacherVersion(load_version(TEACHER_REF), card_id=second, target=2)
     monkeypatch.setattr(collect_module, "whiteboard_engine", lambda seed: engine)
@@ -1405,7 +1528,7 @@ def test_collection_submits_teacher_raw_card_and_maps_label_to_semantic_candidat
         record for record in decisions if record["seq"] == version.forced_seq
     )
     assert decision["teacher"]["index"] == mapping.index
-    assert decision["teacher"]["key"] == group.key
+    assert decision["teacher"]["key"] == group_identity
     assert decision["snapshot"]["body"]["candidates"][mapping.index] == decision["teacher"]["action"]
     assert decision["snapshot"]["header"]["environment"]["same_face_policy"] == SAME_FACE_POLICY_SEMANTIC_V1
 
@@ -1442,7 +1565,10 @@ def test_learning_session_model_side_submits_min_representative_card() -> None:
     )
     target_key = canonical_action_key(target_action, view=query.view)
     group = next(group for group in semantic_pool.same_face_groups if group.key == target_key)
-    candidate = next(candidate for candidate in semantic_pool.candidates if candidate.key == group.key)
+    group_identity = _group_identity(group)
+    candidate = next(
+        candidate for candidate in semantic_pool.candidates if candidate.key == group_identity
+    )
     assert candidate.action.card.card_id == first
 
     class _PickSemanticCandidate:
@@ -1458,7 +1584,7 @@ def test_learning_session_model_side_submits_min_representative_card() -> None:
     session = LearningSession(
         seed=0,
         learning_seat=0,
-        policy=_PickSemanticCandidate(group.key),
+        policy=_PickSemanticCandidate(group_identity),
         engine=engine,
         teacher_ref=TEACHER_REF,
         same_face_policy=SAME_FACE_POLICY_SEMANTIC_V1,
@@ -1725,8 +1851,8 @@ def test_zhangba_preserves_engine_source_face_order_on_real_cards() -> None:
 
     pool = build_candidate_pool(query, seed=0, learning_seat=0, engine=engine)
     keys = {candidate.key for candidate in pool.candidates}
-    assert _key(forward, query) in keys
-    assert _key(backward, query) in keys, "不同来源面序必须各自保留，不得按多重集合并"
+    assert _identity(forward, query) in keys
+    assert _identity(backward, query) in keys, "不同来源面序必须各自保留，不得按多重集合并"
 
     def after_use(action):
         clone = copy.deepcopy(engine)
@@ -1993,9 +2119,10 @@ def test_semantic_v2_merges_two_source_virtual_group_and_records_role_vector() -
     )
     assert pool_group.equivalent
     assert pool_group.representative_role_ids == (38, 44)
+    pool_group_identity = _group_identity(pool_group)
     candidate = next(
         candidate for candidate in pool.candidates
-        if candidate.key == pool_group.key
+        if candidate.key == pool_group_identity
     )
     assert tuple(candidate.action.card.virtual_sources) == (38, 44)
     raw = next(
@@ -2003,7 +2130,7 @@ def test_semantic_v2_merges_two_source_virtual_group_and_records_role_vector() -
         if tuple(action.card.virtual_sources) == (38, 45)
     )
     mapping = resolve_teacher_action(pool, query, raw, engine=engine)
-    assert mapping.index == pool.keys.index(pool_group.key)
+    assert mapping.index == pool.keys.index(pool_group_identity)
 
 
 def test_semantic_v2_merges_three_same_face_diamond_jack_dodge_sources() -> None:
@@ -2038,9 +2165,10 @@ def test_semantic_v2_merges_three_same_face_diamond_jack_dodge_sources() -> None
     )
     assert pooled.representative_role_ids == (38, min(dodge_ids))
     assert len(pooled.actions) == 3
+    pooled_identity = _group_identity(pooled)
     for raw in actions:
         mapping = resolve_teacher_action(pool, query, raw, engine=engine)
-        assert mapping.index == pool.keys.index(pooled.key)
+        assert mapping.index == pool.keys.index(pooled_identity)
 
 
 def test_semantic_v2_rejects_8_vs_7_next_candidate_multiplicity(
@@ -2274,11 +2402,12 @@ def test_semantic_v2_learning_session_uses_representative_virtual_action() -> No
         group for group in pool.same_face_groups if group.key == group_key
     )
     assert group.representative_role_ids == (38, 44)
+    group_identity = _group_identity(group)
 
     class _PickVirtualGroup:
         def choose(self, query, candidates):
             for key, action in zip(candidates.keys, candidates.actions, strict=True):
-                if key == group.key:
+                if key == group_identity:
                     return action
             for action in candidates.actions:
                 if isinstance(action, EndPhase):
@@ -2307,3 +2436,215 @@ def test_semantic_v2_learning_session_uses_representative_virtual_action() -> No
     assert isinstance(accepted[0].action, UseCard)
     assert tuple(accepted[0].action.card.virtual_sources) == (38, 44)
     assert report.fallback_to_v16 == 0
+
+
+def test_public_candidates_interface_takes_only_the_visible_query() -> None:
+    assert list(inspect.signature(public_candidates).parameters) == ["query"]
+    engine, query, actions = _order_1962_fixture()
+    groups = public_candidates(query)
+    assert len(groups) == 8
+    assert engine.pending is query
+
+
+def test_engine_veto_stops_a_same_signature_1962_group_without_splitting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine, query, actions = _order_1962_fixture()
+    original = queries_module.material_signature_for_action
+
+    def forced(action, counts):
+        if action in actions:
+            return (0, 1)
+        return original(action, counts)
+
+    monkeypatch.setattr(
+        queries_module, "material_signature_for_action", forced
+    )
+    groups = public_candidates(query)
+    merged = next(
+        group
+        for group in groups
+        if any(action in actions for action in group.actions)
+    )
+    assert len(merged.actions) == 2
+    assert merged.material_signature == (0, 1)
+    with pytest.raises(SameFaceConflictError) as error:
+        build_candidate_pool(
+            query,
+            seed=0,
+            learning_seat=0,
+            engine=engine,
+            same_face_policy=SAME_FACE_POLICY_SEMANTIC_V2,
+        )
+    assert set(error.value.report.groups[0].actions) == set(actions)
+
+
+def test_engine_veto_never_changes_the_public_candidate_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    query = _incomplete_public_graph_query()
+    groups = public_candidates(query)
+    assert len(groups) == 2
+    single_group = next(
+        group
+        for group in groups
+        if any(
+            isinstance(action, UseCard)
+            and not action.card.is_virtual
+            for action in group.actions
+        )
+    )
+    assert len(single_group.actions) == 2
+    assert single_group.material_signature == (1, 0)
+
+    def equivalent_verifier(engine, query, actions, *, policy):
+        return SameFaceReport(
+            groups=(
+                SameFaceGroup(
+                    key=canonical_action_key(actions[0], view=query.view),
+                    actions=tuple(actions),
+                    equivalent=True,
+                    policy=policy,
+                ),
+            ),
+            policy=policy,
+        )
+
+    monkeypatch.setattr(
+        queries_module, "_verify_same_face_against_engine", equivalent_verifier
+    )
+    equivalent_pool = build_candidate_pool(
+        query,
+        seed=0,
+        learning_seat=0,
+        engine=SimpleNamespace(),
+        same_face_policy=SAME_FACE_POLICY_SEMANTIC_V2,
+    )
+    assert len(equivalent_pool.candidates) == len(groups) == 2
+
+    def veto_verifier(engine, query, actions, *, policy):
+        if tuple(actions) == single_group.actions:
+            return SameFaceReport(
+                groups=(
+                    SameFaceGroup(
+                        key=single_group.base_key,
+                        actions=tuple(actions),
+                        equivalent=False,
+                        reason="controlled unsafe future",
+                        policy=policy,
+                    ),
+                ),
+                policy=policy,
+            )
+        return equivalent_verifier(engine, query, actions, policy=policy)
+
+    monkeypatch.setattr(
+        queries_module, "_verify_same_face_against_engine", veto_verifier
+    )
+    with pytest.raises(SameFaceConflictError) as error:
+        build_candidate_pool(
+            query,
+            seed=0,
+            learning_seat=0,
+            engine=SimpleNamespace(),
+            same_face_policy=SAME_FACE_POLICY_SEMANTIC_V2,
+        )
+    assert len(error.value.report.groups[0].actions) == 2
+    assert public_candidates(query) == groups
+
+
+def test_1962_engine_verifier_model_uses_public_candidate_count() -> None:
+    _, query, _ = _order_1962_fixture()
+    base_union, _ = _semantic_candidate_keys(query)
+    public = public_candidates(query)
+    model = queries_module._semantic_model_detail(query)
+    assert len(public) == 8
+    assert len(base_union) < len(public)
+    assert model is not None
+    assert model["candidate_count"] == len(public)
+
+
+def test_1962_engine_verifier_keeps_base_paths_and_2d_model_features() -> None:
+    engine, query, actions = _order_1962_fixture()
+    report = same_face_equivalence_report(
+        engine, query, actions, policy=SAME_FACE_POLICY_SEMANTIC_V2
+    )
+    group = report.groups[0]
+    assert not group.equivalent
+    assert {item["path"] for item in group.differences} == {
+        "query.candidate_keys[1]",
+        "query.model.action_features_sha256",
+        "query.source_candidate_keys.transform[0]",
+    }
+    left, right = [item["query"]["model"] for item in group.transition_details]
+    assert left["candidate_count"] == right["candidate_count"] == 3
+    assert left["state_features_sha256"] == right["state_features_sha256"]
+    assert left["action_features_sha256"] != right["action_features_sha256"]
+
+
+def test_2d_material_signatures_split_the_1962_virtual_slashes_publicly() -> None:
+    engine, query, actions = _order_1962_fixture()
+    assert material_before_counts(query) == {69: 0, 75: 1, 82: 2, 157: 2}
+    groups_by_identity = {
+        group.identity: group for group in public_candidate_groups(query, seed=0)
+    }
+    assert len(groups_by_identity) == 8
+    pair_groups = {}
+    for group in groups_by_identity.values():
+        for action in group.actions:
+            if action in actions:
+                pair_groups[tuple(action.card.virtual_sources)] = group
+    assert pair_groups[(69, 75)].material_signature == (0, 1)
+    assert pair_groups[(69, 157)].material_signature == (0, 2)
+    assert pair_groups[(69, 75)].base_key == pair_groups[(69, 157)].base_key
+    assert pair_groups[(69, 75)].identity != pair_groups[(69, 157)].identity
+    candidates = {
+        tuple(candidate.action.card.virtual_sources): candidate
+        for candidate in build_candidate_pool(
+            query,
+            seed=0,
+            learning_seat=0,
+            engine=engine,
+            same_face_policy=SAME_FACE_POLICY_SEMANTIC_V2,
+        ).candidates
+        if candidate.action in actions
+    }
+    assert set(candidates) == {(69, 75), (69, 157)}
+    assert candidates[(69, 75)].material_signature == (0, 1)
+    assert candidates[(69, 157)].material_signature == (0, 2)
+
+
+def test_single_primary_action_reuses_the_2d_material_signature() -> None:
+    _, query, _ = _order_1962_fixture()
+    groups = public_candidate_groups(query, seed=0)
+    crossbow = next(
+        group
+        for group in groups
+        if any(
+            isinstance(action, UseCard)
+            and not action.card.is_virtual
+            and action.card.card_id == 82
+            for action in group.actions
+        )
+    )
+    assert crossbow.material_signature == (2, 0)
+    end_group = next(
+        group
+        for group in groups
+        if any(isinstance(action, EndPhase) for action in group.actions)
+    )
+    assert end_group.material_signature == (0, 0)
+
+
+def test_public_candidate_identity_is_a_base_action_plus_material_signature() -> None:
+    _, query, _ = _order_1962_fixture()
+    base = next(
+        group.base_key
+        for group in public_candidate_groups(query, seed=0)
+        if group.material_signature == (0, 1)
+    )
+    first = candidate_identity_key(base, (0, 1))
+    second = candidate_identity_key(base, (0, 2))
+    assert first != second
+    assert json.loads(first)["material_before"] == [0, 1]
+    assert json.loads(second)["material_before"] == [0, 2]

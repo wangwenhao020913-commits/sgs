@@ -42,9 +42,13 @@ from sgs_neural.features import (  # noqa: E402
     derived_distance,
     encode_action_features,
     encode_state_features,
+    snapshot_action_features,
 )
 from sgs_neural.model import ModelError, ReferenceModel, deterministic_choice  # noqa: E402
-from sgs_neural.queries import build_candidate_pool  # noqa: E402
+from sgs_neural.queries import (  # noqa: E402
+    build_candidate_pool,
+    candidate_identity_key,
+)
 from sgs_neural.snapshot import (  # noqa: E402
     build_visible_snapshot,
     load_snapshot,
@@ -160,13 +164,29 @@ def _distinct_source_faces(count: int = 3) -> tuple[int, ...]:
 
 
 def _probe_model(actions: list[tuple[float, ...]]):
-    """把变化最大的动作特征维接成 logit 的稀疏参照模型。"""
+    """把变化最大的动作特征维接成 logit 的稀疏参照模型。
+
+    新公开材料特征可能让多个候选在该维同分；优先取“变化最大且唯一最大”的维，
+    避免稀疏参照模型在反序输入时按顺序打破并列、把测试变成顺序依赖。
+    """
     probe = ReferenceModel()
-    varying = max(
-        range(ACTION_FEATURE_DIM),
-        key=lambda index: max(action[index] for action in actions)
-        - min(action[index] for action in actions),
-    )
+    spans = {
+        index: max(action[index] for action in actions)
+        - min(action[index] for action in actions)
+        for index in range(ACTION_FEATURE_DIM)
+    }
+    unique_max = [
+        index
+        for index, span in spans.items()
+        if span > 0
+        and sum(
+            action[index] == max(item[index] for item in actions)
+            for action in actions
+        )
+        == 1
+    ]
+    candidates = unique_max or list(spans)
+    varying = max(candidates, key=lambda index: spans[index])
     probe.parameters["action_w1"][0][varying] = 1.0
     probe.parameters["action_w2"][0][0] = 1.0
     probe.parameters["policy_w1"][0][128] = 1.0
@@ -205,10 +225,7 @@ def special_snapshot() -> dict:
 
 def _feature_digest(snapshot: dict) -> str:
     state = encode_state_features(snapshot)
-    actions = [
-        encode_action_features(candidate)
-        for candidate in snapshot["body"]["candidates"]
-    ]
+    actions = list(snapshot_action_features(snapshot))
     text = json.dumps(
         {"state": list(state), "actions": [list(item) for item in actions]},
         ensure_ascii=False,
@@ -220,11 +237,11 @@ def _feature_digest(snapshot: dict) -> str:
 
 def test_feature_dimensions_layouts_and_vocabularies_are_frozen() -> None:
     assert STATE_FEATURE_DIM == 1847
-    assert ACTION_FEATURE_DIM == 252
+    assert ACTION_FEATURE_DIM == 254
     assert sum(dim for _, dim in STATE_FEATURE_LAYOUT) == STATE_FEATURE_DIM
     assert sum(dim for _, dim in ACTION_FEATURE_LAYOUT) == ACTION_FEATURE_DIM
     assert FEATURE_SCHEMA_SHA == (
-        "3c6bffce8b151feecfbd881c592dda4d8b770f231250f208488309dcdb30f051"
+        "c1e1260f832db621e6900da014bcf6eb495fe6cf154a5ba170a3a57fee5cffb2"
     )
     assert CARD_TYPE_IDS == tuple(sorted(set(card.type for card in PACK.deck.cards)))
     assert FACT_CLASSES == tuple(sorted(ENGINE_LEVEL_FACT_CLASSES))
@@ -238,10 +255,7 @@ def test_state_and_action_vectors_have_exact_frozen_lengths_and_are_finite(
     assert len(state) == STATE_FEATURE_DIM
     assert all(isinstance(value, float) for value in state)
     assert all(math.isfinite(value) for value in state)
-    actions = [
-        encode_action_features(candidate)
-        for candidate in basic_snapshot["body"]["candidates"]
-    ]
+    actions = list(snapshot_action_features(basic_snapshot))
     assert actions
     assert all(len(action) == ACTION_FEATURE_DIM for action in actions)
     assert all(all(math.isfinite(value) for value in action) for action in actions)
@@ -413,14 +427,8 @@ def test_double_world_encoding_and_deterministic_selection_match() -> None:
     state_a = encode_state_features(snap_a)
     state_b = encode_state_features(snap_b)
     assert state_a == state_b
-    actions_a = [
-        encode_action_features(candidate)
-        for candidate in snap_a["body"]["candidates"]
-    ]
-    actions_b = [
-        encode_action_features(candidate)
-        for candidate in snap_b["body"]["candidates"]
-    ]
+    actions_a = list(snapshot_action_features(snap_a))
+    actions_b = list(snapshot_action_features(snap_b))
     assert actions_a == actions_b
     probe, varying = _probe_model(actions_a)
     mask_a = snap_a["body"]["candidate_mask"]
@@ -529,21 +537,12 @@ def test_saved_snapshot_reencodes_exactly_and_selection_is_identical(
     special_snapshot: dict,
 ) -> None:
     live_state = encode_state_features(special_snapshot)
-    live_actions = [
-        encode_action_features(candidate)
-        for candidate in special_snapshot["body"]["candidates"]
-    ]
+    live_actions = list(snapshot_action_features(special_snapshot))
     reloaded = load_snapshot(snapshot_json(special_snapshot))
     assert encode_state_features(reloaded) == live_state
-    assert [
-        encode_action_features(candidate)
-        for candidate in reloaded["body"]["candidates"]
-    ] == live_actions
+    assert list(snapshot_action_features(reloaded)) == live_actions
 
-    reloaded_actions = [
-        encode_action_features(candidate)
-        for candidate in reloaded["body"]["candidates"]
-    ]
+    reloaded_actions = list(snapshot_action_features(reloaded))
     probe, varying = _probe_model(live_actions)
     mask = reloaded["body"]["candidate_mask"]
     live_choice = probe.choose(live_state, live_actions, mask)
@@ -560,8 +559,15 @@ def test_candidate_order_is_semantic_and_masked_logits_are_equivariant(
 ) -> None:
     state = encode_state_features(special_snapshot)
     candidates = special_snapshot["body"]["candidates"]
-    actions = [encode_action_features(candidate) for candidate in candidates]
-    keys = [json.dumps(candidate, sort_keys=True) for candidate in candidates]
+    actions = list(snapshot_action_features(special_snapshot))
+    signatures = special_snapshot["body"]["candidate_material_signatures"]
+    keys = [
+        candidate_identity_key(
+            json.dumps(candidate, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+            signature,
+        )
+        for candidate, signature in zip(candidates, signatures, strict=True)
+    ]
 
     # 用稀疏权重把“动作特征第 j 维”接成 logit；检验选中的语义候选不随排列变化。
     probe, varying = _probe_model(actions)
@@ -584,10 +590,7 @@ def test_single_candidate_variable_k_and_empty_candidate_fail_closed(
     basic_snapshot: dict,
 ) -> None:
     state = encode_state_features(basic_snapshot)
-    actions = [
-        encode_action_features(candidate)
-        for candidate in basic_snapshot["body"]["candidates"]
-    ]
+    actions = list(snapshot_action_features(basic_snapshot))
     model = ReferenceModel()
     assert deterministic_choice([0.25], [True]) == 0
     for count in (1, 2, min(3, len(actions))):
@@ -777,10 +780,10 @@ def test_cross_process_with_different_pythonhashseed_is_identical(
     code = (
         "import json,hashlib,sys;"
         "sys.path[:0]=[r'%s',r'%s'];"
-        "from sgs_neural.features import encode_state_features,encode_action_features;"
+        "from sgs_neural.features import encode_state_features,snapshot_action_features;"
         "s=json.load(open(sys.argv[1],encoding='utf-8'));"
         "st=encode_state_features(s);"
-        "acts=[encode_action_features(c) for c in s['body']['candidates']];"
+        "acts=list(snapshot_action_features(s));"
         "t=json.dumps({'state':list(st),'actions':[list(a) for a in acts]},"
         "ensure_ascii=False,separators=(',',':'),sort_keys=True);"
         "print(hashlib.sha256(t.encode('utf-8')).hexdigest())"
@@ -797,3 +800,19 @@ def test_cross_process_with_different_pythonhashseed_is_identical(
             text=True,
         )
         assert result.stdout.strip() == expected
+
+
+def test_material_before_features_are_the_last_two_log1p_counts(
+    basic_snapshot: dict,
+) -> None:
+    candidate = basic_snapshot["body"]["candidates"][0]
+    one = encode_action_features(candidate, material_signature=(0, 1))
+    two = encode_action_features(candidate, material_signature=(0, 2))
+    assert len(one) == len(two) == ACTION_FEATURE_DIM
+    assert one[:-2] == two[:-2]
+    assert one[-2:] == (math.log1p(0), math.log1p(1))
+    assert two[-2:] == (math.log1p(0), math.log1p(2))
+    with pytest.raises(FeatureError):
+        encode_action_features(candidate, material_signature=(0, -1))
+    with pytest.raises(FeatureError):
+        encode_action_features(candidate, material_signature=(0,))

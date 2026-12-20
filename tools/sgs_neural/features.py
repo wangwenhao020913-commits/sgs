@@ -1,7 +1,7 @@
 """可见查询快照 → 状态 / 动作特征（ai-neural-pilot 票 02 / spec §4.2）。
 
 **纯 Python 冻结编码器**：门禁 ``.venv`` 不装 NumPy，编码与测试都不依赖 NumPy。
-输入是票 01 的**可见查询快照**（``sgs_neural.snapshot`` schema v1），不是 ``GameState`` /
+输入是票 01 的**可见查询快照**（``sgs_neural.snapshot`` schema v2），不是 ``GameState`` /
 ``QueryRecord``。编码器只读快照封闭枚举里的合法公开面，并刻意不读：
 
 - header 的 ``game_seed``（只作溯源）、``teacher_version`` / ``policy_version`` / 代码 / 环境；
@@ -15,8 +15,9 @@
   槽位**（引擎顺序是语义；白板只有丈八蛇矛的至多两张来源）；超过两张 fail-closed。
 - 状态特征 ``S=1847``：全局 + 3 座 + 13 个牌区 + 7 个区计数 + 公开计数
   （4×4 座位对 × 46 事实类）+ 最近 16 条公开事实（每条 22 维，**时间序**，不足左补零）。
-- 动作特征 ``A=252``：构造子 one-hot 13 + 主牌 48 + 有序来源槽 2×48 + 数量 / 目标（有序）
-  / 附带指定（有序）/ 额外牌集合 / 技能与选项 / picks / counts / 顺序 / EndPhase 标记。
+- 动作特征 ``A=254``：构造子 one-hot 13 + 主牌 48 + 有序来源槽 2×48 + 数量 / 目标（有序）
+  / 附带指定（有序）/ 额外牌集合 / 技能与选项 / picks / counts / 顺序 / EndPhase 标记
+  + 2 维公开材料先后计数（log1p 归一化；由快照 ``candidate_material_signatures`` 传入）。
   ``A`` 是**单个动作**的维数，与候选个数 ``K`` 无关。
 - 数值只用 ``log1p`` / 固定除数归一化；不读取终局统计、人工牌分、v16 分数或名次。
 - 公开计数 / 公开历史里出现未登记的 ``fact_class``、未登记的牌名、非 3 人白板座位或非
@@ -56,11 +57,12 @@ __all__ = [
     "derived_distance",
     "encode_action_features",
     "encode_state_features",
+    "snapshot_action_features",
 ]
 
-FEATURE_SCHEMA_VERSION = 1
+FEATURE_SCHEMA_VERSION = 2
 STATE_SCHEMA_VERSION = 1
-ACTION_SCHEMA_VERSION = 1
+ACTION_SCHEMA_VERSION = 2
 
 PLAYER_COUNT = 3
 PUBLIC_HISTORY_WINDOW = 16
@@ -229,6 +231,8 @@ ACTION_FEATURE_LAYOUT: tuple[tuple[str, int], ...] = (
     ("order_len", 1),
     ("split", 1),
     ("end_phase", 1),
+    ("material_before_0", 1),
+    ("material_before_1", 1),
 )
 ACTION_FEATURE_DIM = sum(dim for _, dim in ACTION_FEATURE_LAYOUT)
 
@@ -724,8 +728,15 @@ def _choices_block(raw: Any, label: str) -> list[float]:
     return hashes
 
 
-def encode_action_features(candidate: Mapping[str, Any]) -> tuple[float, ...]:
-    """把快照 body 的一条规范化候选编码为冻结动作向量（``A=252``）。"""
+def encode_action_features(
+    candidate: Mapping[str, Any],
+    material_signature: Sequence[int] | None = None,
+) -> tuple[float, ...]:
+    """把快照 body 的一条规范化候选编码为冻结动作向量（``A=254``）。
+
+    最后两维是候选的公开材料先后计数（log1p 归一化）。调用方必须从快照的
+    ``candidate_material_signatures`` 传入；直接编码裸规范化动作时默认 (0, 0)。
+    """
     action = _mapping(candidate, "candidate")
     kind = action.get("kind")
     kind_index = ACTION_KIND_INDEX.get(kind) if isinstance(kind, str) else None
@@ -828,12 +839,50 @@ def encode_action_features(candidate: Mapping[str, Any]) -> tuple[float, ...]:
     values.append(_count(len(order_list), "order length"))
     values.append(_signed_log1p(split, "candidate.split") if split is not None else 0.0)
     values.append(1.0 if kind == "EndPhase" else 0.0)
+    signature = (0, 0) if material_signature is None else tuple(material_signature)
+    if len(signature) != 2:
+        raise FeatureError(f"材料签名必须是 2 个数：{signature!r}")
+    for index, raw in enumerate(signature):
+        count = _int(raw, f"material_signature[{index}]")
+        if count < 0:
+            raise FeatureError(
+                f"material_signature[{index}] 必须非负：{count}"
+            )
+        values.append(_count(count, f"material_before_{index}"))
 
     if len(values) != ACTION_FEATURE_DIM:  # pragma: no cover - 维度冻结的自检
         raise FeatureError(
             f"动作特征维数错误：期望 {ACTION_FEATURE_DIM}，实得 {len(values)}"
         )
     return tuple(values)
+
+
+def snapshot_action_features(
+    snapshot: Mapping[str, Any],
+) -> tuple[tuple[float, ...], ...]:
+    """读取快照 body 的候选 + 公开材料签名，编码整组动作特征。"""
+    snapshot_map = _mapping(snapshot, "snapshot")
+    body = _mapping(snapshot_map.get("body"), "snapshot.body")
+    candidates = _sequence(body.get("candidates"), "snapshot.body.candidates")
+    signatures = _sequence(
+        body.get("candidate_material_signatures"),
+        "snapshot.body.candidate_material_signatures",
+    )
+    if len(candidates) != len(signatures):
+        raise FeatureError(
+            "快照候选与材料签名数量不一致："
+            f"{len(candidates)} != {len(signatures)}"
+        )
+    return tuple(
+        encode_action_features(
+            _mapping(candidate, f"snapshot.body.candidates[{index}]"),
+            material_signature=_sequence(
+                signatures[index],
+                f"snapshot.body.candidate_material_signatures[{index}]",
+            ),
+        )
+        for index, candidate in enumerate(candidates)
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -5,15 +5,18 @@
 1. **候选 = 引擎这一问的完整并集**：``PLAY_PHASE`` 时
    ``legal_actions ∪ transform_actions ∪ designation_actions``；不读 v16 / 老师的短名单，
    预发动清单非空直接停机点名。
-2. **规范化键是语义面**：忽略 ``answers_seq``、忽略物理 ``card_id``，卡面按
+2. **基础规范化键是语义面**：忽略 ``answers_seq``、忽略物理 ``card_id``，卡面按
    （牌名 / 花色 / 点数 / 槽位 / 射程 / 颜色 / 虚拟来源牌面）表达；目标、附带指定保留
-   次序；**来源牌面顺序按引擎**（顺序是语义，见 spec §4.3 的来源顺序裁定）。固定语义排序、
-   重复键去重。
-3. **同面复制牌只在真实引擎验证等价后合并**：对每个同键但物理牌号不同的组，先用引擎
-   的 ``Engine.submit`` + 下一步询问 / 终局与状态指纹验证；严格口径要求“换一张同面实体牌
-   结果完全相同”，签收的 ``semantic-v1``（单张实体主牌）与 ``semantic-v2``（另加恰好两张
-   有序实体来源的虚拟牌）只在自身受限范围内按可见面 / 候选 / 模型特征比较。不等价则把组
-   原样写进报告并抛 :class:`SameFaceConflictError`，不静默合并。
+   次序；**来源牌面顺序按引擎**（顺序是语义，见 spec §4.3 的来源顺序裁定）。基础键相同
+   的重复动作固定排序。
+3. **候选身份先由公开信息决定，引擎只能否决合并**：在当前三个合法候选池上，按 2 维
+   公开材料先后签名（每个实体材料之前的不同牌面实体数；单实体主牌复用槽 0，双来源虚拟
+   牌按来源顺序占两个槽）先分成公开身份组。公开组数 = 模型可见候选数；这个数量不读取
+   引擎、后继、老师或终局。只有公开身份相同的多物理动作组才交给真实引擎验证；严格口径
+   要求“换一张同面实体牌结果完全相同”，签收的 ``semantic-v1``（单张实体主牌）与
+   ``semantic-v2``（另加恰好两张有序实体来源的虚拟牌）只在自身受限范围内比较。验证否定
+   时把公开组原样写进报告并抛 :class:`SameFaceConflictError`，**不会**把组拆成额外候选；
+   公开签名不同的动作在调用引擎前就是不同候选。
 
 老师映射（:func:`resolve_teacher_action`）：
 
@@ -30,7 +33,7 @@ import copy
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sgs.effects import locate
@@ -60,6 +63,7 @@ __all__ = [
     "Candidate",
     "CandidateError",
     "CandidatePool",
+    "PublicCandidateGroup",
     "SameFaceConflictError",
     "SameFaceGroup",
     "SameFaceReport",
@@ -72,6 +76,11 @@ __all__ = [
     "TeacherMappingError",
     "build_candidate_pool",
     "canonical_action_key",
+    "candidate_identity_key",
+    "material_before_counts",
+    "material_signature_for_action",
+    "public_candidate_groups",
+    "public_candidates",
     "ensure_no_play_phase_preactivations",
     "normalize_action",
     "resolve_teacher_action",
@@ -83,15 +92,16 @@ _ACTION_SOURCE_ORDER: tuple[str, ...] = ("legal", "transform", "designation")
 """同一语义候选的来源标签次序（去重时按这一序合并）。"""
 
 SAME_FACE_POLICY_STRICT = "strict"
-"""默认同面校验：换一张实体牌后，下一问 / 终局 / 状态指纹必须完全相同。"""
+"""默认同面校验：公开身份相同的组换一张实体牌后，下一问 / 终局 / 状态指纹必须完全相同。"""
 
 SAME_FACE_POLICY_SEMANTIC_V1 = "semantic-v1"
 """研究侧受限抽象版本（票 03 第一轮签收修订）：
 
 只对“无虚拟来源、无多牌组合、无特殊状态差异”的单张主牌同面组放宽为
 “仅自身手牌排列不同”；仍要求其它合法可见内容（含公开历史的实际规范化内容）、
-规范化候选、模型状态/动作特征完全相同。该模式不宣称普遍策略等价或固定随机轨迹等价；
-采集阶段仍原样提交 v16 实际动作，仅模型 / 参照动作空间使用最小 card_id 代表牌。
+规范化候选、模型状态/动作特征完全相同（含 2 维公开材料先后特征）。该模式不宣称普遍
+策略等价或固定随机轨迹等价；采集阶段仍原样提交 v16 实际动作，仅模型 / 参照动作空间
+使用最小 card_id 代表牌。
 """
 
 SAME_FACE_POLICY_SEMANTIC_V2 = "semantic-v2"
@@ -100,7 +110,8 @@ SAME_FACE_POLICY_SEMANTIC_V2 = "semantic-v2"
 在 v1 的单张实体主牌规则之外，只再接纳 **恰好两张有序、互不重复的实体来源**组成的
 虚拟牌（``UseCard`` / ``PlayCard``，无额外牌载荷）。按动作角色形状判断，不按装备名或
 牌名特判；``Reforge``、单来源虚拟牌、三张及以上来源仍走严格校验。角色签名、来源顺序、
-真实引擎逐支验证、下一问 / 终局比较、模型特征与候选重复次数检查原样保留。
+真实引擎逐支验证、下一问 / 终局比较、模型特征（含 2 维公开材料特征）与候选重复次数
+检查原样保留；引擎验证只在公开身份相同的组内进行。
 """
 
 SAME_FACE_POLICY_VERSIONS: tuple[str, ...] = (
@@ -170,6 +181,7 @@ class SameFaceGroup:
     transition_details: tuple[Mapping[str, Any], ...] = field(default_factory=tuple)
     differences: tuple[Mapping[str, Any], ...] = field(default_factory=tuple)
     representative_role_ids: tuple[int, ...] = ()
+    material_signature: tuple[int, int] = ()
 
     @property
     def card_ids(self) -> tuple[int, ...]:
@@ -198,12 +210,24 @@ class SameFaceReport:
 
 @dataclass(frozen=True)
 class Candidate:
-    """一条完整候选：语义键 + 可提交代表 + 来源池标签 + 规范化动作。"""
+    """一条公开候选：公开身份 + 可提交代表 + 来源池标签 + 规范化动作。"""
 
     key: str
     action: Action
     sources: tuple[str, ...]
     normalized: dict[str, Any]
+    material_signature: tuple[int, int] = (0, 0)
+
+
+@dataclass(frozen=True)
+class PublicCandidateGroup:
+    """由当前合法可见材料关系先验分出的公开候选组（引擎不能增删组）。"""
+
+    identity: str
+    base_key: str
+    material_signature: tuple[int, int]
+    actions: tuple[Action, ...]
+    sources: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -228,6 +252,7 @@ class CandidatePool:
 
     @property
     def keys(self) -> tuple[str, ...]:
+        """公开候选身份（基础动作 + 公开材料签名），不是基础动作键。"""
         return tuple(candidate.key for candidate in self.candidates)
 
     @property
@@ -250,19 +275,40 @@ class CandidatePool:
         return len(self.candidates)
 
     @staticmethod
-    def sort_key(key: str) -> tuple[int, str]:
-        """候选键的固定语义序：先按构造子族，再按规范化 JSON 字典序。"""
+    def sort_key(key: str) -> tuple[int, str, int, int]:
+        """候选身份的固定语义序：构造子族、基础规范化动作、公开材料签名。"""
         try:
             payload = json.loads(key)
-        except (TypeError, ValueError) as error:  # pragma: no cover - 键只由本模块生成
+        except (TypeError, ValueError) as error:  # pragma: no cover - 键由本模块生成
             raise CandidateError(f"候选键不是 canonical JSON：{key!r}") from error
-        kind = payload.get("kind")
+        if (
+            isinstance(payload, Mapping)
+            and isinstance(payload.get("action"), Mapping)
+            and "material_before" in payload
+        ):
+            action = payload["action"]
+            signature = payload["material_before"]
+            if (
+                not isinstance(signature, list)
+                or len(signature) != 2
+                or any(
+                    isinstance(value, bool)
+                    or not isinstance(value, int)
+                    or value < 0
+                    for value in signature
+                )
+            ):
+                raise CandidateError(f"候选公开材料签名非法：{signature!r}")
+        else:
+            action = payload
+            signature = [0, 0]
+        kind = action.get("kind")
         if not isinstance(kind, str):
             raise CandidateError(f"候选键缺少 kind：{key!r}")
         rank = _KIND_ORDER.get(kind)
         if rank is None:
             raise CandidateError(f"未登记的候选构造子：{kind!r}")
-        return (rank, key)
+        return (rank, _canonical_json(action), int(signature[0]), int(signature[1]))
 
     def index_of_key(self, key: str) -> int:
         indices = [index for index, candidate in enumerate(self.candidates) if candidate.key == key]
@@ -474,6 +520,156 @@ def canonical_action_key(
 
 
 # ---------------------------------------------------------------------------
+# 公开候选身份（2 维材料先后）
+# ---------------------------------------------------------------------------
+
+def _material_slot_ids(action: Action) -> tuple[int, ...]:
+    """动作的实体材料槽（最多两个）；无槽返回空元组。
+
+    双来源虚拟牌按引擎顺序取两个来源；单来源 / 单实体主牌取一个材料。三张及以上来源
+    保留既有“不放宽”边界，这里不给 2 维公开签名。其它无主牌的复合动作也返回空元组。
+    """
+    card = getattr(action, "card", None)
+    if not isinstance(card, CardRef):
+        return ()
+    sources = tuple(int(source) for source in card.virtual_sources)
+    if sources:
+        if len(sources) in (1, 2):
+            return sources
+        return ()
+    if not card.is_virtual:
+        return (int(card.card_id),)
+    return ()
+
+
+def material_before_counts(query: Query) -> dict[int, int]:
+    """当前合法可见材料对中，每个实体材料之前的**不同牌面实体**数量。
+
+    只读取当前询问的三类合法候选及可见牌面；同面材料之间不计，同一对物理材料跨目标
+    重复只计一次。按物理引用内部关联，但结果只有整数，不含 card_id 本身。
+    """
+    resolver = visible_card_resolver(query.view, query.revealed)
+    actions = (
+        tuple(query.legal_actions)
+        + tuple(getattr(query, "transform_actions", ()) or ())
+        + tuple(getattr(query, "designation_actions", ()) or ())
+    )
+    pairs: list[tuple[int, int]] = []
+    faces: dict[int, dict[str, Any]] = {}
+    for action in actions:
+        card = getattr(action, "card", None)
+        if not isinstance(card, CardRef):
+            continue
+        sources = tuple(int(source) for source in card.virtual_sources)
+        if len(sources) != 2:
+            continue
+        for source in sources:
+            if source not in faces:
+                visible = resolver.get(source)
+                if visible is None:
+                    raise CandidateError(
+                        f"材料来源 id={source} 不在本问可见牌面里，拒绝计算公开材料顺序"
+                    )
+                faces[source] = _card_face(visible)
+        pairs.append(sources)
+    before: dict[int, set[int]] = {}
+    for left, right in pairs:
+        if faces[left] != faces[right]:
+            before.setdefault(right, set()).add(left)
+    return {source: len(before.get(source, ())) for source in faces}
+
+
+def material_signature_for_action(
+    action: Action, counts: Mapping[int, int]
+) -> tuple[int, int]:
+    """动作两个材料槽的公共签名（原始计数；模型特征另行归一化）。"""
+    slots = _material_slot_ids(action)
+    if not slots:
+        return (0, 0)
+    first = int(counts.get(slots[0], 0))
+    second = int(counts.get(slots[1], 0)) if len(slots) > 1 else 0
+    return (first, second)
+
+
+def candidate_identity_key(
+    base_key: str, material_signature: Sequence[int]
+) -> str:
+    """基础动作键 + 2 维公开材料签名 → 唯一候选身份。"""
+    try:
+        base = json.loads(base_key)
+    except (TypeError, ValueError) as error:  # pragma: no cover - 键由本模块生成
+        raise CandidateError(f"候选基础动作键不是 canonical JSON：{base_key!r}") from error
+    if not isinstance(base, Mapping):
+        raise CandidateError(f"候选基础动作键必须是对象：{base_key!r}")
+    if len(material_signature) != 2:
+        raise CandidateError(
+            f"公开材料签名必须是 2 个数：{tuple(material_signature)!r}"
+        )
+    values = tuple(int(value) for value in material_signature)
+    if any(value < 0 for value in values):
+        raise CandidateError(f"公开材料签名必须非负：{values!r}")
+    return _canonical_json(
+        {"action": base, "material_before": [values[0], values[1]]}
+    )
+
+
+def public_candidate_groups(
+    query: Query, *, seed: int | None = None
+) -> tuple[PublicCandidateGroup, ...]:
+    """只由当前合法可见动作材料关系决定的公开候选组；不接收引擎。"""
+    counts = material_before_counts(query)
+    context = _pool_context(seed, query) if seed is not None else None
+    pools = (
+        ("legal", tuple(query.legal_actions)),
+        ("transform", tuple(getattr(query, "transform_actions", ()) or ())),
+        ("designation", tuple(getattr(query, "designation_actions", ()) or ())),
+    )
+    grouped: dict[str, dict[str, Any]] = {}
+    for label, actions in pools:
+        for action in actions:
+            base_key = canonical_action_key(
+                action, view=query.view, revealed=query.revealed, context=context
+            )
+            signature = material_signature_for_action(action, counts)
+            identity = candidate_identity_key(base_key, signature)
+            entry = grouped.setdefault(
+                identity,
+                {
+                    "base_key": base_key,
+                    "material_signature": signature,
+                    "actions": [],
+                    "sources": set(),
+                },
+            )
+            if not any(action == existing for existing in entry["actions"]):
+                entry["actions"].append(action)
+            entry["sources"].add(label)
+    groups: list[PublicCandidateGroup] = []
+    for identity in sorted(grouped, key=CandidatePool.sort_key):
+        entry = grouped[identity]
+        sources = tuple(
+            label for label in _ACTION_SOURCE_ORDER if label in entry["sources"]
+        )
+        groups.append(
+            PublicCandidateGroup(
+                identity=identity,
+                base_key=entry["base_key"],
+                material_signature=entry["material_signature"],
+                actions=tuple(entry["actions"]),
+                sources=sources,
+            )
+        )
+    return tuple(groups)
+
+
+def public_candidates(
+    query: Query,
+) -> tuple[PublicCandidateGroup, ...]:
+    """公开候选构造：只收当前可见询问，不接收引擎 / 老师 / 终局 / seed。"""
+    return public_candidate_groups(query)
+
+
+# ---------------------------------------------------------------------------
 # 候选池构建
 # ---------------------------------------------------------------------------
 
@@ -529,8 +725,10 @@ def build_candidate_pool(
 ) -> CandidatePool:
     """构建 ``PLAY_PHASE`` 的完整候选池（fail-closed）。
 
-    ``engine`` 只在出现同面不同物理牌时需要（真实引擎验证等价）；没有引擎时若发现
-    同面重复就抛 :class:`CandidateError`，**不**静默按牌面合并。
+    先用 :func:`public_candidates` 由当前可见材料关系确定公开候选组数和顺序；``engine``
+    只在公开身份相同的多物理动作组上验证等价。验证只能否决（抛
+    :class:`SameFaceConflictError`），不能增加 / 拆出候选；没有引擎时发现此类组抛
+    :class:`CandidateError`，**不**静默按牌面合并。
 
     ``same_face_policy`` 默认 ``strict``（原签收口径）；``semantic-v1`` 只放宽单张实体
     主牌同面组，``semantic-v2`` 另接纳恰好两张有序、互不重复实体来源的虚拟牌。模型动作
@@ -547,68 +745,52 @@ def build_candidate_pool(
         )
     ensure_no_play_phase_preactivations(query, seed=seed)
 
-    pools: tuple[tuple[str, tuple[Action, ...]], ...] = (
-        ("legal", tuple(query.legal_actions)),
-        ("transform", tuple(getattr(query, "transform_actions", ()) or ())),
-        ("designation", tuple(getattr(query, "designation_actions", ()) or ())),
-    )
-    grouped: dict[str, list[tuple[Action, str]]] = {}
-    for source, actions in pools:
-        for action in actions:
-            key = canonical_action_key(
-                action,
-                view=query.view,
-                revealed=query.revealed,
-                context=context,
-            )
-            grouped.setdefault(key, []).append((action, source))
-    if not grouped:
+    public_groups = public_candidate_groups(query, seed=seed)
+    if not public_groups:
         raise CandidateError(f"{context.text()}：这一问没有任何候选（legal / transform / designation 全空）")
 
     verified_groups: list[SameFaceGroup] = []
     merged_same_face = 0
     candidates: list[Candidate] = []
-    for key, entries in grouped.items():
-        distinct: list[Action] = []
-        for action, _source in entries:
-            if not any(action == existing for existing in distinct):
-                distinct.append(action)
+    for group in public_groups:
+        distinct = list(group.actions)
         if len(distinct) > 1:
             if engine is None:
                 raise CandidateError(
-                    f"{context.text()}：候选 {key} 有 {len(distinct)} 条同面不同实体牌，"
-                    "但没有引擎可用于等价验证（不静默合并）"
+                    f"{context.text()}：候选 {group.base_key} 有 {len(distinct)} 条公开身份"
+                    "相同的实体牌，但没有引擎可用于等价验证（不静默合并）"
                 )
             report = _verify_same_face_against_engine(
                 engine, query, distinct, policy=same_face_policy
             )
-            verified_groups.extend(report.groups)
             if not report.equivalent:
-                conflict = next(group for group in report.groups if not group.equivalent)
+                conflict = next(
+                    group_info for group_info in report.groups if not group_info.equivalent
+                )
                 detail = _conflict_detail_text(conflict)
                 raise SameFaceConflictError(
                     f"{context.text()}：同面实体牌在真实引擎上不等价"
-                    f"（policy={same_face_policy}；{conflict.reason}）：{key}"
+                    f"（policy={same_face_policy}；{conflict.reason}）：{group.base_key}"
+                    f"；公开材料签名={list(group.material_signature)}"
                     + (f"；{detail}" if detail else "")
                     + "；已保留全部物理候选并停止",
                     report=report,
                 )
             merged_same_face += len(distinct) - 1
+            for group_info in report.groups:
+                verified_groups.append(
+                    replace(group_info, material_signature=group.material_signature)
+                )
             representative = _representative_action(distinct, same_face_policy)
         else:
             representative = distinct[0]
-        source_set = {
-            source for _action, source in entries
-        }
-        sources = tuple(
-            source for source in _ACTION_SOURCE_ORDER if source in source_set
-        )
         candidates.append(
             Candidate(
-                key=key,
+                key=group.identity,
                 action=representative,
-                sources=sources,
-                normalized=json.loads(key),
+                sources=group.sources,
+                normalized=json.loads(group.base_key),
+                material_signature=group.material_signature,
             )
         )
 
@@ -885,7 +1067,12 @@ def _semantic_view_body(body: Mapping[str, Any]) -> dict[str, Any]:
 def _semantic_candidate_keys(
     query: Query,
 ) -> tuple[list[str], dict[str, list[str]]]:
-    """下一问的规范化候选：并集去重 + 三类来源各自的去重键（模型动作面）。"""
+    """下一问的基础语义候选：并集去重 + 三类来源各自的重复键（旧报告面）。
+
+    这里保留基础规范化键（不含 2 维公开材料签名），以保持独立引擎验证报告与旧
+    回归的路径契约；模型动作面另由 :func:`_semantic_model_detail` 按公开身份
+    （基础键 + 2 维签名）计算，公开表差异仍会由模型特征摘要发现。
+    """
     pools = (
         ("legal", tuple(query.legal_actions)),
         ("transform", tuple(getattr(query, "transform_actions", ()) or ())),
@@ -913,9 +1100,13 @@ def _feature_digest(payload: Any) -> str:
 
 
 def _semantic_model_detail(
-    query: Query, candidate_keys: Sequence[str]
+    query: Query,
 ) -> Mapping[str, Any] | None:
-    """下一问的模型输入摘要；只有 PLAY_PHASE 才有模型决策动作面。"""
+    """下一问的模型输入摘要；只有 PLAY_PHASE 才有模型决策动作面。
+
+    候选行 / 顺序按公开身份（基础动作 + 2 维公开材料签名），与真正的候选池和
+    模型输入一致；基础键报告面仍由 :func:`_semantic_candidate_keys` 提供。
+    """
     if query.kind != "PLAY_PHASE":
         return None
     from .features import encode_action_features, encode_state_features
@@ -930,15 +1121,20 @@ def _semantic_model_detail(
             },
         }
     )
+    groups = public_candidate_groups(query)
     action_features = [
-        encode_action_features(json.loads(key)) for key in candidate_keys
+        encode_action_features(
+            json.loads(group.base_key),
+            material_signature=group.material_signature,
+        )
+        for group in groups
     ]
     return {
         "state_features_sha256": _feature_digest(list(state)),
         "action_features_sha256": _feature_digest(
             [list(item) for item in action_features]
         ),
-        "candidate_count": len(candidate_keys),
+        "candidate_count": len(groups),
     }
 
 
@@ -957,7 +1153,7 @@ def _semantic_next_detail(engine: Engine) -> dict[str, Any]:
                 "preactivations": _preactivations_public(query),
                 "candidate_keys": candidate_keys,
                 "source_candidate_keys": per_source,
-                "model": _semantic_model_detail(query, candidate_keys),
+                "model": _semantic_model_detail(query),
             },
         }
     if engine.finished:
@@ -1399,7 +1595,7 @@ def same_face_equivalence_report(
     *,
     policy: str = SAME_FACE_POLICY_STRICT,
 ) -> SameFaceReport:
-    """对外暴露的等价验证（测试与调用方查报告用；不修改引擎）。"""
+    """公开组内同面等价的引擎验证（测试 / 调用方查报告用；不修改引擎，也不增删公开组）。"""
     return _verify_same_face_against_engine(
         engine, query, actions, policy=validate_same_face_policy(policy)
     )
@@ -1413,43 +1609,17 @@ def same_face_equivalence_report(
 def _candidate_pool_binding_problem(
     pool: CandidatePool, query: Query
 ) -> str | None:
-    """候选池是否确实绑定这一问（语义并集 / 排序 / 来源 / 计数 / 遮罩 / 代表动作）。"""
-    raw_pools = (
-        ("legal", tuple(query.legal_actions)),
-        ("transform", tuple(getattr(query, "transform_actions", ()) or ())),
-        ("designation", tuple(getattr(query, "designation_actions", ()) or ())),
-    )
-    raw_actions: list[Action] = []
-    expected_source_sets: dict[str, set[str]] = {}
-    expected_actions_by_key: dict[str, list[Action]] = {}
+    """候选池是否确实绑定这一问（公开分组 / 排序 / 来源 / 计数 / 代表动作）。"""
     try:
-        for label, actions in raw_pools:
-            for action in actions:
-                key = canonical_action_key(
-                    action,
-                    view=query.view,
-                    revealed=query.revealed,
-                    context=_pool_context(pool.seed, query),
-                )
-                expected_source_sets.setdefault(key, set()).add(label)
-                expected_actions_by_key.setdefault(key, []).append(action)
-                raw_actions.append(action)
+        groups = public_candidate_groups(query, seed=pool.seed)
     except CandidateError as error:
-        return f"无法重建这一问的合法并集：{error}"
-    if not expected_source_sets:
+        return f"无法重建这一问的公开候选并集：{error}"
+    if not groups:
         return "这一问没有任何候选（legal / transform / designation 全空）"
-    expected_keys = tuple(
-        sorted(expected_source_sets, key=CandidatePool.sort_key)
-    )
-    expected_sources = {
-        key: tuple(
-            label for label in _ACTION_SOURCE_ORDER if label in labels
-        )
-        for key, labels in expected_source_sets.items()
-    }
+    expected_keys = tuple(group.identity for group in groups)
     if pool.keys != expected_keys:
         return (
-            "候选池的语义并集 / 排序与当前询问不一致："
+            "候选池的公开身份并集 / 排序与当前询问不一致："
             f"expected={len(expected_keys)} keys, pool={len(pool.keys)} keys"
         )
     if (
@@ -1478,44 +1648,42 @@ def _candidate_pool_binding_problem(
         or pool.merged_same_face < 0
     ):
         return f"候选重复次数非法：{pool.merged_same_face!r}"
-    expected_distinct: dict[str, tuple[Action, ...]] = {}
-    for key, actions in expected_actions_by_key.items():
-        distinct: list[Action] = []
-        for action in actions:
-            if not any(action == existing for existing in distinct):
-                distinct.append(action)
-        expected_distinct[key] = tuple(distinct)
-    expected_same_face = {
-        key: actions
-        for key, actions in expected_distinct.items()
-        if len(actions) > 1
+
+    expected_groups = {
+        group.identity: group for group in groups if len(group.actions) > 1
     }
-    expected_merged = sum(len(actions) - 1 for actions in expected_same_face.values())
+    expected_merged = sum(
+        len(group.actions) - 1 for group in expected_groups.values()
+    )
     if int(pool.merged_same_face) != expected_merged:
         return (
-            "候选重复次数与原始并集不符："
+            "候选重复次数与公开组不符："
             f"pool={pool.merged_same_face} expected={expected_merged}"
         )
-    if len(pool.same_face_groups) != len(expected_same_face):
+    if len(pool.same_face_groups) != len(expected_groups):
         return (
-            "同面组数量与原始并集不符："
-            f"pool={len(pool.same_face_groups)} expected={len(expected_same_face)}"
+            "同面组数量与公开组不符："
+            f"pool={len(pool.same_face_groups)} expected={len(expected_groups)}"
         )
-    seen_group_keys: set[str] = set()
+    seen_group_ids: set[str] = set()
     for group in pool.same_face_groups:
-        if group.key in seen_group_keys:
-            return f"同面组 key 重复：{group.key}"
-        seen_group_keys.add(group.key)
-        expected_actions = expected_same_face.get(group.key)
-        if expected_actions is None:
-            return f"同面组不在原始并集里：{group.key}"
-        if tuple(group.actions) != expected_actions:
+        try:
+            identity = candidate_identity_key(group.key, group.material_signature)
+        except CandidateError as error:
+            return f"同面组的公开材料签名非法：{error}"
+        if identity in seen_group_ids:
+            return f"同面组公开身份重复：{identity}"
+        seen_group_ids.add(identity)
+        expected = expected_groups.get(identity)
+        if expected is None:
+            return f"同面组不在公开分组里：{identity}"
+        if tuple(group.actions) != expected.actions:
             return (
-                f"同面组动作与原始同牌面组不一致：{group.key} "
-                f"pool={len(group.actions)} expected={len(expected_actions)}"
+                f"同面组动作与公开分组不一致：{identity} "
+                f"pool={len(group.actions)} expected={len(expected.actions)}"
             )
         if not group.equivalent:
-            return f"候选池带着未通过真实引擎验证的同面组：{group.key}"
+            return f"候选池带着未通过真实引擎验证的同面组：{identity}"
         if group.policy != pool.same_face_policy:
             return (
                 f"同面组策略与候选池不一致：{group.policy!r} / "
@@ -1535,9 +1703,23 @@ def _candidate_pool_binding_problem(
                 "同面组代表角色向量与固定代表动作不一致："
                 f"{group.representative_role_ids!r} / {expected_role_ids!r}"
             )
+
+    expected_by_identity = {group.identity: group for group in groups}
+    raw_actions = (
+        tuple(query.legal_actions)
+        + tuple(getattr(query, "transform_actions", ()) or ())
+        + tuple(getattr(query, "designation_actions", ()) or ())
+    )
     for candidate in pool.candidates:
         if candidate.action not in raw_actions:
             return "候选代表动作不是当前询问原始候选池的成员"
+        if candidate.key not in expected_by_identity:
+            return f"候选不在公开分组里：{candidate.key}"
+        expected = expected_by_identity[candidate.key]
+        if candidate.material_signature != expected.material_signature:
+            return "候选材料签名与公开分组不一致"
+        if candidate.normalized != json.loads(expected.base_key):
+            return "候选的规范化缓存与基础动作键不一致"
         if (
             canonical_action_key(
                 candidate.action,
@@ -1545,24 +1727,18 @@ def _candidate_pool_binding_problem(
                 revealed=query.revealed,
                 context=_pool_context(pool.seed, query),
             )
-            != candidate.key
+            != expected.base_key
         ):
-            return "候选代表动作与规范化键不一致"
-        expected_actions = expected_distinct.get(candidate.key)
-        if expected_actions is None:
-            return "候选不在原始并集的规范化键里"
-        expected_rep = _representative_action(expected_actions, pool.same_face_policy)
+            return "候选代表动作与基础动作键不一致"
+        expected_rep = _representative_action(expected.actions, pool.same_face_policy)
         if candidate.action != expected_rep:
             return (
                 "候选代表动作不符合当前同面策略的固定代表牌规则："
-                f"key={candidate.key}"
+                f"identity={candidate.key}"
             )
-        if candidate.sources != expected_sources.get(candidate.key):
+        if candidate.sources != expected.sources:
             return "候选来源标签与当前询问的三类来源不一致"
-        if candidate.normalized != json.loads(candidate.key):
-            return "候选的规范化缓存与键不一致"
     return None
-
 
 def resolve_teacher_action(
     pool: CandidatePool,
@@ -1622,6 +1798,7 @@ def resolve_teacher_action(
             f"seat={pool.actor}，实得 {getattr(action, 'answers_seq', None)!r}）："
             f"{action!r}"
         )
+    counts = material_before_counts(query)
 
     legal_actions = (
         tuple(query.legal_actions)
@@ -1629,8 +1806,11 @@ def resolve_teacher_action(
         + tuple(getattr(query, "designation_actions", ()) or ())
     )
     if action in legal_actions:
-        direct_key = canonical_action_key(
+        direct_base_key = canonical_action_key(
             action, view=query.view, revealed=query.revealed
+        )
+        direct_key = candidate_identity_key(
+            direct_base_key, material_signature_for_action(action, counts)
         )
         if direct_key not in pool.keys:
             raise TeacherMappingError(
@@ -1666,8 +1846,12 @@ def resolve_teacher_action(
                     f"老师转化确认解析出的动作不是内部转化池的原始成员（seed={pool.seed} "
                     f"seq={pool.seq} seat={pool.actor}）：{resolved!r}"
                 )
-            resolved_key = canonical_action_key(
+            resolved_base_key = canonical_action_key(
                 resolved, view=query.view, revealed=query.revealed
+            )
+            resolved_key = candidate_identity_key(
+                resolved_base_key,
+                material_signature_for_action(resolved, counts),
             )
             if resolved_key not in pool.keys:
                 raise TeacherMappingError(

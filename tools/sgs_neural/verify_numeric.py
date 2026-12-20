@@ -61,6 +61,7 @@ from sgs_neural.features import (  # noqa: E402
     STATE_FEATURE_DIM,
     encode_action_features,
     encode_state_features,
+    snapshot_action_features,
 )
 from sgs_neural.model import (  # noqa: E402
     AdamW,
@@ -561,10 +562,7 @@ class EarlyRunner:
         metrics.snapshot_bytes_max = max(metrics.snapshot_bytes_max, serialized_bytes)
         started = time.perf_counter()
         state = encode_state_features(snapshot)
-        actions = [
-            encode_action_features(candidate)
-            for candidate in snapshot["body"]["candidates"]
-        ]
+        actions = list(snapshot_action_features(snapshot))
         metrics.encode_seconds += time.perf_counter() - started
         if self.benchmark.get("snapshot") is None:
             self.benchmark["snapshot"] = snapshot
@@ -1168,10 +1166,7 @@ def _model_parity(
     model: NumpyModel, snapshot: dict[str, Any]
 ) -> dict[str, Any]:
     state = encode_state_features(snapshot)
-    actions = [
-        encode_action_features(candidate)
-        for candidate in snapshot["body"]["candidates"]
-    ]
+    actions = list(snapshot_action_features(snapshot))
     mask = list(snapshot["body"]["candidate_mask"])
     numpy_logits, numpy_value = model.score(state, actions, mask)
     reference = ReferenceModel(
@@ -1290,8 +1285,11 @@ def _encoder_benchmark(
 ) -> dict[str, Any]:
     state_repeats = 200
     candidates = list(snapshot["body"]["candidates"])
+    signatures = list(snapshot["body"]["candidate_material_signatures"])
     if not candidates:
         raise VerifyError("编码微基准需要至少一条候选")
+    if len(signatures) != len(candidates):
+        raise VerifyError("编码微基准需要候选与材料签名同长")
     started = time.perf_counter()
     for _ in range(state_repeats):
         encode_state_features(snapshot)
@@ -1306,13 +1304,14 @@ def _encoder_benchmark(
         if k <= 0:
             continue
         padded = [
-            candidates[index % len(candidates)] for index in range(k)
+            (candidates[index % len(candidates)], signatures[index % len(candidates)])
+            for index in range(k)
         ]
-        encode_action_features(padded[0])
+        encode_action_features(padded[0][0], material_signature=padded[0][1])
         started = time.perf_counter()
         for _ in range(repeats):
-            for candidate in padded:
-                encode_action_features(candidate)
+            for candidate, signature in padded:
+                encode_action_features(candidate, material_signature=signature)
         elapsed = time.perf_counter() - started
         result["actions"][str(k)] = {
             "repeats": repeats,

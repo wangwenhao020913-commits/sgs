@@ -13,8 +13,8 @@
   用 seed 派生特征。
 - ``body``：合法可见视图（含 01a 的性别 / 自用牌计数、公开历史 / 计数、牌堆数、回合、阶段、
   variant、revealed、deck_top / borrowed_hand / hero_zone_cards）、三类候选池、规范化候选
-  与来源标签 / 遮罩。处理区只保存**可见牌面 + processing_hidden_count**；扣置牌的 id /
-  牌面不出现。``body`` 里没有对手手牌、牌堆顺序、终局、老师答案。
+  与来源标签 / 2 维公开材料签名 / 遮罩。处理区只保存**可见牌面 + processing_hidden_count**；
+  扣置牌的 id / 牌面不出现。``body`` 里没有对手手牌、牌堆顺序、终局、老师答案。
 
 字段清单是封闭枚举；新增字段必须升 :data:`SNAPSHOT_SCHEMA_VERSION` 并补重编码测试。
 """
@@ -35,6 +35,7 @@ from .queries import (
     CandidatePool,
     _card_face,
     _normalized_card,
+    candidate_identity_key,
     normalize_action,
     visible_card_resolver,
 )
@@ -49,7 +50,7 @@ __all__ = [
     "validate_snapshot",
 ]
 
-SNAPSHOT_SCHEMA_VERSION = 1
+SNAPSHOT_SCHEMA_VERSION = 2
 """可见查询快照 schema 版本（字段封闭枚举一改就 +1）。"""
 
 HEADER_FIELDS: tuple[str, ...] = (
@@ -80,6 +81,7 @@ BODY_FIELDS: tuple[str, ...] = (
     "preactivations",
     "candidates",
     "candidate_sources",
+    "candidate_material_signatures",
     "candidate_mask",
     "candidate_counts",
     "preactivation_skills",
@@ -577,6 +579,9 @@ def build_visible_snapshot(
         "candidate_sources": [
             list(candidate.sources) for candidate in candidate_pool.candidates
         ],
+        "candidate_material_signatures": [
+            list(candidate.material_signature) for candidate in candidate_pool.candidates
+        ],
         "candidate_mask": list(candidate_pool.candidate_mask),
         "candidate_counts": {
             "legal": int(candidate_pool.legal_count),
@@ -998,9 +1003,15 @@ def _validate_candidate_consistency(body: Mapping[str, Any]) -> None:
         branch_keys[label] = {_action_key(action) for action in body[field]}
 
     candidate_keys: list[str] = []
+    candidate_identities: list[str] = []
     candidate_sources: list[tuple[str, ...]] = []
     for index, action in enumerate(body["candidates"]):
         candidate_keys.append(_action_key(action))
+        candidate_identities.append(
+            candidate_identity_key(
+                candidate_keys[-1], body["candidate_material_signatures"][index]
+            )
+        )
         sources = body["candidate_sources"][index]
         if not isinstance(sources, list) or not sources:
             raise SnapshotSchemaError(
@@ -1025,8 +1036,8 @@ def _validate_candidate_consistency(body: Mapping[str, Any]) -> None:
 
     if not candidate_keys:
         raise SnapshotSchemaError("body.candidates 不能为空（空池）")
-    if len(set(candidate_keys)) != len(candidate_keys):
-        raise SnapshotSchemaError("body.candidates 有重复的规范化候选键")
+    if len(set(candidate_identities)) != len(candidate_identities):
+        raise SnapshotSchemaError("body.candidates 有重复的公开候选身份")
     union = set().union(*branch_keys.values())
     if set(candidate_keys) != union:
         raise SnapshotSchemaError(
@@ -1046,8 +1057,8 @@ def _validate_candidate_consistency(body: Mapping[str, Any]) -> None:
                 f"（缺 {sorted(branch_keys[label] - from_source)[:3]}，"
                 f"多 {sorted(from_source - branch_keys[label])[:3]}）"
             )
-    if candidate_keys != sorted(candidate_keys, key=CandidatePool.sort_key):
-        raise SnapshotSchemaError("body.candidates 未按固定语义键排序")
+    if candidate_identities != sorted(candidate_identities, key=CandidatePool.sort_key):
+        raise SnapshotSchemaError("body.candidates 未按公开候选身份排序")
     if not body["candidate_mask"] or not all(body["candidate_mask"]):
         raise SnapshotSchemaError("body.candidate_mask 必须全为 true（候选完整、无无效位置）")
     if not all(
@@ -1144,6 +1155,20 @@ def validate_snapshot(snapshot: Mapping[str, Any]) -> None:
         raise SnapshotSchemaError("body.preactivation_skills 必须是字符串数组")
     if not isinstance(body["candidate_sources"], list):
         raise SnapshotSchemaError("body.candidate_sources 必须是数组")
+    if not isinstance(body["candidate_material_signatures"], list):
+        raise SnapshotSchemaError("body.candidate_material_signatures 必须是数组")
+    for index, signature in enumerate(body["candidate_material_signatures"]):
+        if (
+            not isinstance(signature, list)
+            or len(signature) != 2
+            or any(
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+                for value in signature
+            )
+        ):
+            raise SnapshotSchemaError(
+                f"body.candidate_material_signatures[{index}] 必须是两个非负整数"
+            )
     if not isinstance(body["candidate_mask"], list) or not all(
         isinstance(item, bool) for item in body["candidate_mask"]
     ):
@@ -1152,8 +1177,9 @@ def validate_snapshot(snapshot: Mapping[str, Any]) -> None:
         len(body["candidate_sources"])
         == len(body["candidate_mask"])
         == len(body["candidates"])
+        == len(body["candidate_material_signatures"])
     ):
-        raise SnapshotSchemaError("候选 / 来源 / 遮罩长度不一致")
+        raise SnapshotSchemaError("候选 / 来源 / 材料签名 / 遮罩长度不一致")
     _expect_keys(
         body["candidate_counts"],
         CANDIDATE_COUNT_FIELDS,

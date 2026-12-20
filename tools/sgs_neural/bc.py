@@ -84,7 +84,6 @@ from sgs_neural.features import (  # noqa: E402
     FEATURE_ENCODER_SHA,
     FEATURE_SCHEMA_SHA,
     STATE_FEATURE_DIM,
-    encode_action_features,
     encode_state_features,
 )
 from sgs_neural.model import (  # noqa: E402
@@ -161,7 +160,7 @@ GUARDRAIL_TRIGGER_PP = -2.0
 
 QUALITY_SCHEMA_VERSION = 1
 SCHEDULE_SCHEMA_VERSION = 1
-CACHE_SCHEMA_VERSION = 1
+CACHE_SCHEMA_VERSION = 2
 TRAINING_SCHEMA_VERSION = 1
 REFERENCE_SCHEMA_VERSION = 1
 
@@ -1646,10 +1645,7 @@ def _build_feature_cache(
                     encode_state_features(snapshot), dtype=np.float32
                 )
                 features = np.asarray(
-                    [
-                        encode_action_features(candidate)
-                        for candidate in candidate_rows
-                    ],
+                    snapshot_action_features(snapshot),
                     dtype=np.float32,
                 )
                 k = len(features)
@@ -2468,10 +2464,7 @@ def _quality_readout(
             raise BCError("quality event 缺 decision / record")
         snapshot = record["snapshot"]
         state = encode_state_features(snapshot)
-        actions = [
-            encode_action_features(candidate)
-            for candidate in snapshot["body"]["candidates"]
-        ]
+        actions = list(snapshot_action_features(snapshot))
         mask = snapshot["body"]["candidate_mask"]
         for model, sink in (
             (bc_model, predictions_bc),
@@ -2923,10 +2916,7 @@ def _assert_value_head_untouched(model: Any) -> None:
 
 def _predict_snapshot(model: Any, snapshot: Mapping[str, Any]) -> int:
     state = encode_state_features(snapshot)
-    actions = [
-        encode_action_features(candidate)
-        for candidate in snapshot["body"]["candidates"]
-    ]
+    actions = list(snapshot_action_features(snapshot))
     mask = snapshot["body"]["candidate_mask"]
     logits, _value = model.score(state, actions, mask)
     return deterministic_choice(logits.tolist(), mask)

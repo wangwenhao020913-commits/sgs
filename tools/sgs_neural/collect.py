@@ -5,8 +5,9 @@
 - 批次 = 已登记的 ``neural-bc-1``（12,000 副），按副切为 train 10,000 / val 1,000 /
   quality 1,000；每局一个学习座位 = **批次种子序** ``i % 3``（不是切分内序号）；三席均
   冻结 ``ai-v16``，因此学习座位的动作也是真实老师动作。
-- 只记录学习座位 ``PLAY_PHASE`` 的**可见查询快照**（票 01 schema v1），并附：
-  老师动作的规范化候选索引 / canonical key / 规范化动作 / 映射路径（direct / conversion）、
+- 只记录学习座位 ``PLAY_PHASE`` 的**可见查询快照**（票 01 schema v2），并附：
+  老师动作的公开候选索引 / 公开候选身份（基础动作 + 2 维公开材料签名）/ 规范化动作 /
+  映射路径（direct / conversion）、
   映射校验成功标记；终局归属在校验后的 ``bc_game`` 记录里（result / winners / 每座胜负）。
 - 快照是权威；本模块不存特征。特征缓存在 ``bc.py`` 从快照重编码并绑定 sha。
 - 所有大件写 D 盘批量根（``storage.DEFAULT_RUN_ROOT``）；默认根不存在即停，不落回
@@ -54,6 +55,7 @@ from sgs_neural.queries import (  # noqa: E402
     SAME_FACE_POLICY_VERSIONS,
     CandidateError,
     build_candidate_pool,
+    candidate_identity_key,
     ensure_no_play_phase_preactivations,
     resolve_teacher_action,
     validate_same_face_policy,
@@ -109,8 +111,8 @@ __all__ = [
     "whiteboard_facts",
 ]
 
-COLLECTION_SCHEMA_VERSION = 1
-RECORD_SCHEMA_VERSION = 1
+COLLECTION_SCHEMA_VERSION = 2
+RECORD_SCHEMA_VERSION = 2
 TEACHER_REF = "ai-v16"
 TEACHER_POLICY_VERSION = "v16-teacher"
 DEFAULT_RUN_NAME = "neural-bc-1"
@@ -249,7 +251,10 @@ class CollectionPlan:
 
 @dataclass(frozen=True)
 class DecisionInfo:
-    """校验后的学习座位决策（纯 Python 面，给 bc.py 重编码 / 多数类 / 评测用）。"""
+    """校验后的学习座位决策（纯 Python 面，给 bc.py 重编码 / 多数类 / 评测用）。
+
+    ``teacher_key`` / ``candidate_keys`` 是公开候选身份（基础动作 + 2 维公开材料签名）。
+    """
 
     game_seed: int
     game_index: int
@@ -579,7 +584,10 @@ def _require_fields(record: Any, allowed: frozenset[str], label: str) -> Mapping
 
 
 def canonical_candidate_key(candidate: Mapping[str, Any]) -> str:
-    """快照里的规范化候选 dict → 与 CandidatePool.key 相同的 canonical JSON。"""
+    """快照里的规范化候选 dict → 基础动作 canonical JSON。
+
+    公开候选身份还要叠加 ``candidate_identity_key`` 的 2 维材料签名。
+    """
     return json.dumps(candidate, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
@@ -743,8 +751,23 @@ def validate_decision_record(
         raise RecordError("bc_decision 的 role 与快照不一致")
     candidates = body.get("candidates")
     mask = body.get("candidate_mask")
+    signatures = body.get("candidate_material_signatures")
     if not isinstance(candidates, list) or not candidates:
         raise RecordError("快照候选不能为空")
+    if (
+        not isinstance(signatures, list)
+        or len(signatures) != len(candidates)
+        or any(
+            not isinstance(signature, list)
+            or len(signature) != 2
+            or any(
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+                for value in signature
+            )
+            for signature in signatures
+        )
+    ):
+        raise RecordError("快照候选必须带同长、两个非负整数的材料签名")
     if not isinstance(mask, list) or len(mask) != len(candidates) or not all(
         item is True for item in mask
     ):
@@ -772,9 +795,12 @@ def validate_decision_record(
         raise RecordError("teacher.action 必须是对象")
     if teacher_action != candidates[teacher_index]:
         raise RecordError("teacher.action 与快照候选不一致")
-    candidate_keys = tuple(canonical_candidate_key(item) for item in candidates)
+    candidate_keys = tuple(
+        candidate_identity_key(canonical_candidate_key(item), signature)
+        for item, signature in zip(candidates, signatures, strict=True)
+    )
     if teacher_key != candidate_keys[teacher_index]:
-        raise RecordError("teacher.key 与快照候选的 canonical key 不一致")
+        raise RecordError("teacher.key 与快照候选的公开身份不一致")
     if teacher["candidate_count"] != len(candidates):
         raise RecordError("teacher.candidate_count 与快照候选数不一致")
     if teacher["mapping_ok"] is not True:
@@ -1805,7 +1831,7 @@ def collect_dataset(
                 "sorted neural-bc-1 seeds → train 10,000 / val 1,000 / quality 1,000；"
                 "learning seat = global batch seed index % 3"
             ),
-            "record_schema": "bc_game + bc_decision（可见查询快照 schema v1）",
+            "record_schema": "bc_game + bc_decision（可见查询快照 schema v2）",
             "shard_games": shard_games,
             "splits": split_manifest,
             "quality_reference": bc_ref_run().to_dict(),

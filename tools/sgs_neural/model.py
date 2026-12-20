@@ -7,7 +7,7 @@
 架构（票 02 冻结，参数量 :func:`ModelConfig.parameter_count` 核对在 10 万～50 万）：
 
 - 状态 ``S=1847`` → 128 ReLU → 128 ReLU；
-- 动作 ``A=252`` → 64 ReLU → 64 ReLU；
+- 动作 ``A=254`` → 64 ReLU → 64 ReLU；
 - 状态 / 动作拼 192 → 64 ReLU → 1 个候选 logit；
 - 状态 128 → 1 个胜率 logit（sigmoid）。
 

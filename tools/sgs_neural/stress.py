@@ -7,7 +7,10 @@
   上一轮非登记冒烟与两次正式诊断种子的零交集。
 - 8 workers、单阶段墙钟硬上限 20 分钟、无重试。任一语义校验 / 引擎 / 映射 / 预算 / 内存
   失败即停派发并保留已完成局与失败证据。
-- 分类统计：严格等价合并、semantic-v1 放宽合并、semantic-v2 新增放宽合并。
+- 分类统计：公开材料先后特征拆出的额外候选、严格等价合并、semantic-v1 放宽合并、
+  semantic-v2 新增放宽合并。
+- 当前动作表示 ``public-material-before-2d-v1``；``STRESS_LABEL`` 保持不变以复用原
+  2,000 局种子，默认输出目录另带该版本后缀，报告 / 失败账本 schema v2。
 
 本模块只做脚本准备；实际执行必须由用户另行授权（CLI 需要 ``--execute``）。
 """
@@ -47,23 +50,32 @@ from sgs.state import (  # noqa: E402
     UseCard,
 )
 from sgs_neural import collect, storage  # noqa: E402
+from sgs_neural.features import (  # noqa: E402
+    ACTION_FEATURE_DIM,
+    ACTION_SCHEMA_VERSION,
+    FEATURE_SCHEMA_SHA,
+    FEATURE_SCHEMA_VERSION,
+)
 from sgs_neural.queries import (  # noqa: E402
     SAME_FACE_POLICY_SEMANTIC_V1,
     SAME_FACE_POLICY_SEMANTIC_V2,
     _semantic_scope_action,
 )
 from sgs_neural.seeds import bc_ref_run, derive_all_neural_batches  # noqa: E402
+from sgs_neural.snapshot import SNAPSHOT_SCHEMA_VERSION  # noqa: E402
 
 __all__ = [
     "DEFAULT_PRIOR_SEED_REPORTS",
     "DEFAULT_OUTPUT_ROOT",
     "DIAGNOSTIC_SEEDS",
     "MERGE_CATEGORIES",
+    "STRESS_ACTION_REPRESENTATION",
     "STRESS_GAMES",
     "STRESS_LABEL",
     "STRESS_MAX_MINUTES",
     "STRESS_MAX_WORKERS",
     "STRESS_SHARD_GAMES",
+    "STRESS_OUTPUT_SUFFIX",
     "StressError",
     "action_shape",
     "build_seed_plan",
@@ -72,7 +84,13 @@ __all__ = [
 ]
 
 STRESS_LABEL = "sameface-v2-stress-20261221-v1"
-"""非登记压力批标签；不写入 ``seeds.py``，不是 ``neural-*`` 正式种子批。"""
+"""非登记压力批标签；**保持不变**，因为它决定原 2,000 局种子清单。"""
+
+STRESS_ACTION_REPRESENTATION = "public-material-before-2d-v1"
+"""压力批的动作表示版本：公开候选身份 = 基础动作 + 2 维材料先后签名。"""
+
+STRESS_OUTPUT_SUFFIX = "public-material-before-2d-v1"
+"""新版本默认输出目录后缀；不改变 label 或种子派生。"""
 
 STRESS_GAMES = 2_000
 """主压力批局数（硬上限同此值）。"""
@@ -124,6 +142,21 @@ def _require_int(value: Any, label: str, *, low: int, high: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
         raise StressError(f"{label} 必须是 [{low}, {high}] 的整数：{value!r}")
     return value
+
+
+def _representation_versions() -> dict[str, Any]:
+    return {
+        "action_representation": STRESS_ACTION_REPRESENTATION,
+        "snapshot_schema_version": SNAPSHOT_SCHEMA_VERSION,
+        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "action_schema_version": ACTION_SCHEMA_VERSION,
+        "feature_schema_sha256": FEATURE_SCHEMA_SHA,
+        "action_feature_dim": ACTION_FEATURE_DIM,
+    }
+
+
+def _stress_output_name(label: str) -> str:
+    return f"{label}-{STRESS_OUTPUT_SUFFIX}"
 
 
 def _seed_digest(seeds: Sequence[int]) -> str:
@@ -230,8 +263,10 @@ def build_seed_plan(
 
     return {
         "kind": "sameface_v2_stress_seed_plan",
-        "schema_version": 1,
+        "schema_version": 2,
         "label": label,
+        "action_representation": STRESS_ACTION_REPRESENTATION,
+        "versions": _representation_versions(),
         "games": games,
         "seed_sha256": _seed_digest(seeds),
         "seeds": seeds,
@@ -332,6 +367,9 @@ def merge_category(group: Any) -> str:
 def _empty_stats() -> dict[str, Any]:
     return {
         "pools": 0,
+        "public_candidates": 0,
+        "base_candidate_groups": 0,
+        "public_split_extra_candidates": 0,
         "same_face_groups": 0,
         "merged_same_face": 0,
         "shape_counts": {},
@@ -348,6 +386,19 @@ def _record_pool(stats: dict[str, Any], pool: Any) -> None:
             f"压力批候选池策略不是 semantic-v2：{pool.same_face_policy!r}"
         )
     stats["pools"] += 1
+    candidates = tuple(getattr(pool, "candidates", ()))
+    stats["public_candidates"] += len(candidates)
+    base_keys = {
+        json.dumps(
+            candidate.normalized,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        for candidate in candidates
+    }
+    stats["base_candidate_groups"] += len(base_keys)
+    stats["public_split_extra_candidates"] += len(candidates) - len(base_keys)
     stats["same_face_groups"] += len(pool.same_face_groups)
     stats["merged_same_face"] += int(pool.merged_same_face)
     for group in pool.same_face_groups:
@@ -446,8 +497,13 @@ def run_stress_shard(task: Mapping[str, Any]) -> dict[str, Any]:
                     teacher_version=version,
                     code_commit=task["code_commit"],
                     environment={
-                        "mode": "sameface-v2-stress",
+                        "mode": "sameface-v2-material-before-2d-stress",
                         "stress_label": label,
+                        "action_representation": STRESS_ACTION_REPRESENTATION,
+                        "snapshot_schema_version": SNAPSHOT_SCHEMA_VERSION,
+                        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+                        "action_schema_version": ACTION_SCHEMA_VERSION,
+                        "feature_schema_sha256": FEATURE_SCHEMA_SHA,
                     },
                     same_face_policy=SAME_FACE_POLICY_SEMANTIC_V2,
                     allow_diagnostic_split=True,
@@ -508,6 +564,9 @@ def _empty_aggregate() -> dict[str, Any]:
         "games_failed": 0,
         "decisions": 0,
         "pools": 0,
+        "public_candidates": 0,
+        "base_candidate_groups": 0,
+        "public_split_extra_candidates": 0,
         "same_face_groups": 0,
         "merged_same_face": 0,
         "shape_counts": {},
@@ -529,6 +588,11 @@ def _accumulate_game(aggregate: dict[str, Any], entry: Mapping[str, Any]) -> Non
         aggregate["games_failed"] += 1
     stats = entry.get("merge_stats") or {}
     aggregate["pools"] += int(stats.get("pools", 0))
+    aggregate["public_candidates"] += int(stats.get("public_candidates", 0))
+    aggregate["base_candidate_groups"] += int(stats.get("base_candidate_groups", 0))
+    aggregate["public_split_extra_candidates"] += int(
+        stats.get("public_split_extra_candidates", 0)
+    )
     aggregate["same_face_groups"] += int(stats.get("same_face_groups", 0))
     aggregate["merged_same_face"] += int(stats.get("merged_same_face", 0))
     for category, count in (stats.get("merge_classification") or {}).items():
@@ -668,6 +732,8 @@ def _plan_summary(plan: Mapping[str, Any], *, output_dir: Path | None = None) ->
         "overlap_counts": plan["overlap_counts"],
         "reserved_band_overlap": plan["reserved_band_overlap"],
         "same_face_policy": plan["same_face_policy"],
+        "action_representation": plan.get("action_representation"),
+        "versions": plan.get("versions"),
         "output_dir": None if output_dir is None else str(output_dir),
     }
 
@@ -694,7 +760,7 @@ def run_stress(
     target = (
         Path(output_dir).resolve(strict=False)
         if output_dir is not None
-        else storage.run_directory(root, label)
+        else storage.run_directory(root, _stress_output_name(label))
     )
     formal = FORMAL_RUNS_ROOT.resolve(strict=False)
     if target == formal or formal in target.parents:
@@ -883,9 +949,11 @@ def run_stress(
     )
     report = {
         "kind": "sameface_v2_stress_report",
-        "schema_version": 1,
+        "schema_version": 2,
         "status": "failed" if failed else "complete",
         "label": label,
+        "action_representation": STRESS_ACTION_REPRESENTATION,
+        "versions": _representation_versions(),
         "same_face_policy": SAME_FACE_POLICY_SEMANTIC_V2,
         "teacher_ref": collect.TEACHER_REF,
         "code": git,
@@ -940,8 +1008,10 @@ def run_stress(
             target / "stress-failure.json",
             {
                 "kind": "sameface_v2_stress_failure",
-                "schema_version": 1,
+                "schema_version": 2,
                 "label": label,
+                "action_representation": STRESS_ACTION_REPRESENTATION,
+                "versions": _representation_versions(),
                 "status": "failed",
                 "errors": failure_errors,
                 "games_completed": aggregate["games_completed"],

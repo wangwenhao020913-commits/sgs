@@ -80,7 +80,7 @@ def test_parameter_count_is_in_the_signed_range_and_value_reads_only_state() -> 
     assert shapes["action_w1"] == (64, ACTION_FEATURE_DIM)
     assert shapes["policy_w1"] == (64, 128 + 64)
     assert shapes["value_w"] == (1, 128), "价值头只接状态主干，不接动作特征"
-    assert config.parameter_count() == 285_954
+    assert config.parameter_count() == 286_082
     assert 100_000 <= config.parameter_count() <= 500_000
     model = ReferenceModel(config)
     assert count_parameters(model.parameters) == config.parameter_count()

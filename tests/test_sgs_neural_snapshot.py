@@ -31,7 +31,7 @@ from sgs.data import load_content_pack  # noqa: E402
 from sgs.engine import Engine  # noqa: E402
 from sgs.state import Step, StepPool, UseCard  # noqa: E402
 from sgs_doudizhu import DOUDIZHU_DECK_PROFILE  # noqa: E402
-from sgs_neural.queries import build_candidate_pool  # noqa: E402
+from sgs_neural.queries import build_candidate_pool, public_candidates  # noqa: E402
 from sgs_neural.snapshot import (  # noqa: E402
     SNAPSHOT_SCHEMA_VERSION,
     SnapshotSchemaError,
@@ -454,6 +454,39 @@ def test_double_world_unknown_swap_keeps_snapshot_body_and_candidates_identical(
     )
     assert snap_a["body"] == snap_b["body"], "未知牌互换 / 换随机消耗后 body 必须一致"
     assert snap_a["header"]["game_seed"] != snap_b["header"]["game_seed"]
+
+def test_double_world_public_groups_and_material_signatures_are_identical() -> None:
+    (engine_a, query_a), (engine_b, query_b) = _double_world_states()
+    groups_a = public_candidates(query_a)
+    groups_b = public_candidates(query_b)
+    assert [group.identity for group in groups_a] == [
+        group.identity for group in groups_b
+    ]
+    assert [group.base_key for group in groups_a] == [
+        group.base_key for group in groups_b
+    ]
+    assert [group.material_signature for group in groups_a] == [
+        group.material_signature for group in groups_b
+    ]
+    assert [group.sources for group in groups_a] == [
+        group.sources for group in groups_b
+    ]
+    pool_a = build_candidate_pool(query_a, seed=0, learning_seat=0, engine=engine_a)
+    pool_b = build_candidate_pool(query_b, seed=1, learning_seat=0, engine=engine_b)
+    assert [candidate.material_signature for candidate in pool_a.candidates] == [
+        candidate.material_signature for candidate in pool_b.candidates
+    ]
+    snap_a = build_visible_snapshot(
+        query_a, seed=0, learning_seat=0, candidate_pool=pool_a, teacher_version="ai-v16"
+    )
+    snap_b = build_visible_snapshot(
+        query_b, seed=1, learning_seat=0, candidate_pool=pool_b, teacher_version="ai-v16"
+    )
+    assert snap_a["body"]["candidate_material_signatures"] == (
+        snap_b["body"]["candidate_material_signatures"]
+    )
+    assert snap_a["body"]["candidates"] == snap_b["body"]["candidates"]
+
 
 def _zhangba_snapshot():
     sources = _distinct_source_faces()
