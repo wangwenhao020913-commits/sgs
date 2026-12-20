@@ -44,8 +44,10 @@ import ast
 import hashlib
 import importlib
 import importlib.util
+import os
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -206,9 +208,27 @@ def _safe_name(ref: str) -> str:
 
 
 def _write_copy(path: Path, data: bytes) -> None:
-    """写副本（独立函数：测试注入"写坏一个字节"的合成反例）。"""
+    """写副本（独立函数：测试注入"写坏一个字节"的合成反例）。
+
+    先写同目录唯一临时文件，fsync 后再 ``os.replace``：多个 worker 并发加载同一版本时，
+    其他读者只能看到旧的完整副本或新的完整副本，不能读到被截断的空文件。
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _freeze_copy(path: Path, data: bytes, *, ref: str, what: str) -> tuple[str, bytes]:

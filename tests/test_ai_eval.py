@@ -15,6 +15,7 @@ import ast
 import hashlib
 import inspect
 import itertools
+import multiprocessing
 import os
 import json
 import subprocess
@@ -526,6 +527,25 @@ def _commit_version(
     _git(root, "tag", tag)
 
 
+def _concurrent_load_version_worker(
+    index: int,
+    repo: str,
+    versions: str,
+    barrier,
+    queue,
+) -> None:
+    barrier.wait()
+    try:
+        loaded = load_version(
+            "v1",
+            repo_root=Path(repo),
+            versions_dir=Path(versions),
+        )
+        queue.put((index, "ok", loaded.heuristic_sha256, loaded.commit))
+    except BaseException as error:  # noqa: BLE001 - 把子进程失败带回父进程断言
+        queue.put((index, "error", f"{type(error).__name__}: {error}"))
+
+
 def _make_version_repo(
     tmp_path: Path,
     *,
@@ -554,6 +574,44 @@ def test_the_loader_loads_a_tag_from_a_copy_under_runs(tmp_path: Path) -> None:
     assert Path(inspect.getfile(loaded.player_class)).resolve() == loaded.path.resolve()
     # 票 07：副本注册在 `sgs.agents.` 下（相对导入要能解析到当前兄弟模块）。
     assert loaded.player_class.__module__.startswith("sgs.agents._sgs_ai_version_")
+
+
+def test_parallel_workers_load_the_same_fresh_version_without_racing(tmp_path: Path) -> None:
+    """票 03 压力测试回归：8 个独立进程加载同一新版本，不得互相截断副本。"""
+    source = STUB_HEURISTIC + ("# 并发加载回归填充\n" * 80_000)
+    repo = _make_version_repo(tmp_path, source=source)
+    versions = tmp_path / "runs" / "ai-versions"
+    expected_sha = hashlib.sha256(source.encode()).hexdigest()
+    expected_commit = _git(repo, "rev-parse", "v1^{commit}")
+    context = multiprocessing.get_context("fork")
+    barrier = context.Barrier(8)
+    queue = context.Queue()
+    workers = [
+        context.Process(
+            target=_concurrent_load_version_worker,
+            args=(index, str(repo), str(versions), barrier, queue),
+        )
+        for index in range(8)
+    ]
+    for worker in workers:
+        worker.start()
+    try:
+        for worker in workers:
+            worker.join(timeout=60)
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(timeout=5)
+    assert all(worker.exitcode == 0 for worker in workers), [
+        worker.exitcode for worker in workers
+    ]
+    results = sorted(queue.get(timeout=10) for _ in workers)
+    failures = [row for row in results if row[1] != "ok"]
+    assert not failures, failures
+    assert all(row[2] == expected_sha for row in results), results
+    assert all(row[3] == expected_commit for row in results), results
+    assert (versions / "v1.py").read_bytes() == source.encode()
 
 
 def test_a_missing_tag_fails_loudly_and_never_falls_back_to_head(tmp_path: Path) -> None:
