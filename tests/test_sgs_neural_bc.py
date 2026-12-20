@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import inspect
 import json
 import multiprocessing
 import sys
@@ -2383,6 +2384,34 @@ def test_feature_cache_bounded_reader_and_mask_validation(tmp_path: Path) -> Non
     (cache_dir / "masks.u8").write_bytes(masks.tobytes())
     with pytest.raises(bc.BCError, match="0/1"):
         bc.FeatureCache(cache_dir, manifest)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ("_build_feature_cache", "_quality_readout", "_predict_snapshot"),
+)
+def test_bc_snapshot_encoder_is_bound_for_all_snapshot_paths(name: str) -> None:
+    function = getattr(bc, name)
+    assert "snapshot_action_features" not in inspect.getclosurevars(function).unbound
+
+
+def test_bc_predict_snapshot_uses_current_snapshot_action_features() -> None:
+    slash = cards_of_type(PACK, "slash")[0]
+    snapshot, _pool = _snapshot(0, hands=((slash,), (), ()))
+    expected = list(snapshot_action_features(snapshot))
+    assert len(expected) > 1
+    assert all(len(row) == bc.ACTION_FEATURE_DIM for row in expected)
+    selected = len(expected) - 1
+
+    class CheckModel:
+        def score(self, state, actions, mask):
+            assert state == encode_state_features(snapshot)
+            assert list(actions) == expected
+            assert mask == snapshot["body"]["candidate_mask"] and mask[selected]
+            logits = [float(index == selected) for index in range(len(actions))]
+            return SimpleNamespace(tolist=lambda: logits), 0.0
+
+    assert bc._predict_snapshot(CheckModel(), snapshot) == selected
 
 
 def test_diagnostic_split_is_rejected_by_default_and_only_explicitly_allowed() -> None:

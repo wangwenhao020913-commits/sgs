@@ -85,6 +85,7 @@ from sgs_neural.features import (  # noqa: E402
     FEATURE_SCHEMA_SHA,
     STATE_FEATURE_DIM,
     encode_state_features,
+    snapshot_action_features,
 )
 from sgs_neural.model import (  # noqa: E402
     AdamW,
