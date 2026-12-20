@@ -40,7 +40,9 @@ from sgs_train import vteacher as V  # noqa: E402
 
 from sgs.data import (  # noqa: E402
     CardTagType,
+    Gender,
     Identity,
+    Kingdom,
     Mode,
     PveConfig,
     PveVictory,
@@ -53,6 +55,7 @@ from sgs.state import (  # noqa: E402
     ActivateSkill,
     CardTag,
     EndPhase,
+    Marker,
     Pass,
     PlayCard,
     QueryKind,
@@ -4035,7 +4038,7 @@ def test_h1_layers_split_history_state_v_input_and_driver() -> None:
 
     _prefix, view = _replay_fixture(**_POINT0)
     layers = V.vteacher_h1_layers(view, include_values=True)
-    assert layers["schema"] == "vteacher-h1-layers-v1"
+    assert layers["schema"] == "vteacher-h1-layers-v2"
     state = layers["L1"]["state"]
     for forbidden in (
         "public_counts",
@@ -4052,6 +4055,7 @@ def test_h1_layers_split_history_state_v_input_and_driver() -> None:
     ):
         assert forbidden not in state
     assert state["processing_count"] == len(view.processing)
+    assert "self_card_use_counts" in state
     assert set(state["players"][0]) == set(PlayerPublic.model_fields)
     assert set(layers["L2"]["value"]) == {"public_counts", "public_history"}
     assert layers["L3"]["features"] == q_state_features(view)
@@ -4061,6 +4065,7 @@ def test_h1_layers_split_history_state_v_input_and_driver() -> None:
         "zones",
         "players",
         "self_hand",
+        "self_counts",
         "visible_cards",
     }
     driver = V.vteacher_h1_driver_boundary(
@@ -4138,7 +4143,7 @@ def _h1_layer_bundle(kind: str, *, reason: str | None = None, v: float = 0.5) ->
         "reason": None if kind == "boundary" else (reason or ("direct_terminal" if kind == "terminal" else "readout_unavailable")),
     }
     return {
-        "schema": "vteacher-h1-layers-v1",
+        "schema": "vteacher-h1-layers-v2",
         "L1": {
             "sha256": "b" * 64,
             "groups": {
@@ -4147,6 +4152,7 @@ def _h1_layer_bundle(kind: str, *, reason: str | None = None, v: float = 0.5) ->
                 "zones": "c" * 64,
                 "players": "c" * 64,
                 "self_hand": "c" * 64,
+                "self_counts": "c" * 64,
                 "visible_cards": "c" * 64,
             },
         },
@@ -4160,6 +4166,14 @@ def _h1_layer_bundle(kind: str, *, reason: str | None = None, v: float = 0.5) ->
             "sha256": V._canonical_value_digest(l4_payload, name="L4_v"),
         },
     }
+
+
+def _h1_layers_v1(layers: Mapping[str, Any]) -> dict[str, Any]:
+    """把当前 v2 摘要降成合法的 v1（旧六分组），用于历史/混用边界测试。"""
+    legacy = copy.deepcopy(dict(layers))
+    legacy["schema"] = "vteacher-h1-layers-v1"
+    legacy["L1"]["groups"].pop("self_counts")
+    return legacy
 
 
 def _h1_driver_fixture() -> dict[str, Any]:
@@ -4478,6 +4492,31 @@ def test_h1_l4_has_independent_digest_and_unreadable_reason() -> None:
     assert fallback["readable"] is False and fallback["reason"] == "root_actor_dead"
 
 
+def _alternate_public_field(player, name):
+    """给一个 exclude 字段换一个**类型合法**的替代值（01a：不靠非法值碰运气）。"""
+    if name == "armor":
+        return player.armor + 99
+    if name == "charge_points":
+        return player.charge_points + 1
+    if name == "sealed_zones":
+        return () if player.sealed_zones else ("judge_1",)
+    if name == "hero_zone_count":
+        return player.hero_zone_count + 1
+    if name in {"chained", "flipped", "wine_active", "zhichi_active"}:
+        return not getattr(player, name)
+    if name == "markers":
+        if player.markers:
+            return ()
+        return (Marker(name="probe", source_seat=0, source_skill_id="probe", count=1),)
+    if name == "hero":
+        return "probe_other" if player.hero != "probe_other" else "probe_next"
+    if name == "kingdom":
+        return Kingdom.WEI if player.kingdom is not Kingdom.WEI else Kingdom.SHU
+    if name == "gender":
+        return Gender.MALE if player.gender is not Gender.MALE else Gender.FEMALE
+    raise AssertionError(f"未覆盖的 exclude 字段：{name}")
+
+
 def test_h1_l1_captures_each_player_public_field_change() -> None:
     from sgs.state import PlayerPublic
 
@@ -4487,13 +4526,64 @@ def test_h1_l1_captures_each_player_public_field_change() -> None:
         for name in PlayerPublic.model_fields
         if name not in view.players[0].model_dump()
     ]
-    assert len(missing) == 11
+    assert set(missing) == {
+        "armor",
+        "charge_points",
+        "sealed_zones",
+        "hero_zone_count",
+        "chained",
+        "flipped",
+        "wine_active",
+        "zhichi_active",
+        "markers",
+        "hero",
+        "kingdom",
+        "gender",
+    }
     base = V.vteacher_h1_layers(view)["L1"]["sha256"]
     for name in missing:
-        changed = 99 if name == "armor" else "changed"
+        changed = _alternate_public_field(view.players[0], name)
         player = view.players[0].model_copy(update={name: changed})
         changed_view = view.model_copy(update={"players": (player,) + tuple(view.players[1:])})
         assert V.vteacher_h1_layers(changed_view)["L1"]["sha256"] != base, name
+
+
+def test_h1_l1_self_card_use_counts_changes_total_and_its_group() -> None:
+    _prefix, view = _replay_fixture(**_POINT0)
+    base = V.vteacher_h1_layers(view)
+
+    changed_view = view.model_copy(
+        update={"self_card_use_counts": (("slash", 1),)}
+    )
+    changed = V.vteacher_h1_layers(changed_view)
+
+    assert changed["L1"]["sha256"] != base["L1"]["sha256"]
+    assert (
+        changed["L1"]["groups"]["self_counts"]
+        != base["L1"]["groups"]["self_counts"]
+    )
+    assert (
+        changed["L1"]["groups"]["players"] == base["L1"]["groups"]["players"]
+    )
+
+
+def test_h1_layers_problem_accepts_v1_historical_and_v2_current() -> None:
+    v2 = _h1_layer_bundle("terminal")
+    assert V._h1_layers_problem(v2, kind="terminal") is None
+
+    v1 = {
+        **v2,
+        "schema": "vteacher-h1-layers-v1",
+        "L1": {
+            **v2["L1"],
+            "groups": {
+                name: digest
+                for name, digest in v2["L1"]["groups"].items()
+                if name != "self_counts"
+            },
+        },
+    }
+    assert V._h1_layers_problem(v1, kind="terminal") is None
 
 
 def test_h1_observer_target_missing_is_reachable() -> None:
@@ -4597,6 +4687,58 @@ def test_h1_branch_contract_rejects_contradictions() -> None:
     broken["h1"].update(kind="fallback", u=None, v=None, readout=None, reason="unknown", layers=None)
     with pytest.raises(V.VTeacherDataError):
         V.vteacher_h1_branch_contract(broken)
+
+
+def test_h1_branch_contract_rejects_bad_layer_shapes_and_digests() -> None:
+    branch = _h1_branch_for_point(_POINT0, "A", 0)
+    mutations = (
+        lambda b: b["h0_layers"]["L1"].update(groups=[]),
+        lambda b: b["h0_layers"]["L1"]["groups"].pop("view"),
+        lambda b: b["h0_layers"]["L1"]["groups"].update(extra="0" * 64),
+        lambda b: b["h0_layers"]["L1"]["groups"].update(view="z" * 64),
+        lambda b: b["h0_layers"]["L1"].update(sha256="z" * 64),
+        lambda b: b["h0_layers"]["L2"].update(sha256="0" * 63 + "z"),
+        lambda b: b["h0_layers"]["L3"].update(sha256="Z" * 64),
+        lambda b: b["h0_layers"]["L4"].update(sha256="0" * 63 + " "),
+    )
+    for mutate in mutations:
+        broken = copy.deepcopy(branch)
+        mutate(broken)
+        with pytest.raises(V.VTeacherDataError):
+            V.vteacher_h1_branch_contract(broken)
+
+
+def test_h1_branch_contract_rejects_v1_v2_mix() -> None:
+    branch = _h1_branch_for_point(_POINT0, "A", 0)
+    branch["h0_layers"] = _h1_layers_v1(branch["h0_layers"])
+    with pytest.raises(V.VTeacherDataError, match="schema 混用"):
+        V.vteacher_h1_branch_contract(branch)
+
+
+def test_h1_point_rejects_v1_v2_mix() -> None:
+    point = _POINT0
+    branches = []
+    for j in range(8):
+        branches.extend(
+            (
+                _h1_branch_for_point(point, "A", j),
+                _h1_branch_for_point(point, "B", j),
+            )
+        )
+    branches[0]["h0_layers"] = _h1_layers_v1(branches[0]["h0_layers"])
+    branches[0]["h1"]["layers"] = _h1_layers_v1(branches[0]["h1"]["layers"])
+    with pytest.raises(V.VTeacherDataError, match="schema 混用"):
+        V.vteacher_h1_point_from_branches(
+            slot_no=0,
+            seed=point["seed"],
+            seq=point["seq"],
+            seat=point["seat"],
+            expected_candidates=point["candidates"],
+            action_a=point["actual"],
+            action_b=point["challenge"],
+            branches=branches,
+            role=point["role"],
+        )
 
 
 def test_h1_branch_contract_accepts_target_missing_fallback() -> None:

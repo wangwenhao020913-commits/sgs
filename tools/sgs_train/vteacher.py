@@ -1103,6 +1103,9 @@ def vteacher_h1_layers(view: Any, *, include_values: bool = False) -> dict[str, 
         },
         "players": snapshot.get("players"),
         "self_hand": snapshot.get("self_hand"),
+        "self_counts": {
+            "self_card_use_counts": snapshot.get("self_card_use_counts"),
+        },
         "visible_cards": {
             "hero_zone_cards": snapshot.get("hero_zone_cards"),
             "deck_top": snapshot.get("deck_top"),
@@ -1114,7 +1117,7 @@ def vteacher_h1_layers(view: Any, *, include_values: bool = False) -> dict[str, 
     }
     q_features = q_state_features(view)
     result: dict[str, Any] = {
-        "schema": "vteacher-h1-layers-v1",
+        "schema": "vteacher-h1-layers-v2",
         "L1": {
             "sha256": _canonical_value_digest(snapshot, name="L1_state"),
             "groups": {
@@ -6010,21 +6013,43 @@ def _h1_readout_problem(
     return None
 
 
+def _h1_sha_ok(value: Any) -> bool:
+    """H1 摘要/分组摘要必须是 64 位小写十六进制（与 ``_hex64`` 同一格式）。"""
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(character in "0123456789abcdef" for character in value)
+    )
+
+
 def _h1_layers_problem(layers: Any, *, kind: str) -> str | None:
     if not isinstance(layers, Mapping):
         return "四层摘要缺失"
-    if layers.get("schema") != "vteacher-h1-layers-v1":
+    schema = layers.get("schema")
+    if schema == "vteacher-h1-layers-v1":
+        expected_groups = {
+            "view", "turn", "zones", "players", "self_hand", "visible_cards",
+        }
+    elif schema == "vteacher-h1-layers-v2":
+        expected_groups = {
+            "view", "turn", "zones", "players", "self_hand", "self_counts",
+            "visible_cards",
+        }
+    else:
         return "四层摘要 schema 非法"
     for name in ("L1", "L2", "L3", "L4"):
         if not isinstance(layers.get(name), Mapping):
             return f"缺 {name}"
-        sha = layers[name].get("sha256")
-        if not isinstance(sha, str) or len(sha) != 64:
-            return f"{name}.sha256 非法"
-    if set(layers["L1"].get("groups", {})) != {
-        "view", "turn", "zones", "players", "self_hand", "visible_cards",
-    }:
-        return "L1.groups 非法"
+        if not _h1_sha_ok(layers[name].get("sha256")):
+            return f"{name}.sha256 非 64 位小写十六进制"
+    groups = layers["L1"].get("groups")
+    if not isinstance(groups, Mapping):
+        return "L1.groups 不是映射"
+    if set(groups) != expected_groups:
+        return "L1.groups 分组名非法"
+    for name, digest in groups.items():
+        if not _h1_sha_ok(digest):
+            return f"L1.groups.{name} 非 64 位小写十六进制"
     features = layers["L3"].get("features")
     problem = _h1_features_problem(features)
     if problem:
@@ -6330,6 +6355,9 @@ def vteacher_h1_branch_contract(branch: Mapping[str, Any]) -> None:
             )
             if l4.get("reason") != expected:
                 raise VTeacherDataError("validation_failed", "L4 不可读原因与 H1 类别不一致")
+    if h0_layers_present and h1_layers is not None:
+        if branch["h0_layers"].get("schema") != h1_layers.get("schema"):
+            raise VTeacherDataError("validation_failed", "H0/H1 四层摘要 schema 混用")
     if h0_layers_present and not (h1.get("limit_exceeded") or h1.get("boundary_dirty") or target_missing) and h1.get("reason") not in ("h0_boundary_dirty", "h0_limit_exceeded", "h0_observation_invalid"):
         # 该边界需要两层同时可用于 H0/H1 收敛比较；层结构已在上面校验。
         pass
@@ -6371,6 +6399,7 @@ def vteacher_h1_point_from_branches(
             f"点 {slot} 需要 {VTEACHER_SHORT_SAMPLES * 2} 条 H1 分支：得到 {len(branches)}",
         )
     pairs: dict[int, dict[str, Mapping[str, Any]]] = {}
+    point_schemas: set[str] = set()
     for branch_index, branch in enumerate(branches):
         if not isinstance(branch, Mapping):
             raise VTeacherDataError(
@@ -6425,6 +6454,9 @@ def vteacher_h1_point_from_branches(
         if not isinstance(h1, Mapping):
             raise VTeacherDataError("branch_incomplete", f"点 {slot} 分支缺 H1 结果")
         vteacher_h1_branch_contract(branch)
+        for layers in (branch.get("h0_layers"), h1.get("layers")):
+            if layers is not None:
+                point_schemas.add(str(layers.get("schema")))
         if type(h1.get("root_actor_dead")) is not bool:
             raise VTeacherDataError(
                 "validation_failed", f"点 {slot} H1 root_actor_dead 不是严格布尔"
@@ -6445,6 +6477,8 @@ def vteacher_h1_point_from_branches(
                 "branch_incomplete", f"点 {slot} H1 分支缺 U 且无回退原因"
             )
         pairs.setdefault(sample_j, {})[str(label)] = branch
+    if len(point_schemas) > 1:
+        raise VTeacherDataError("validation_failed", f"点 {slot} 四层摘要 schema 混用")
     role_value = role
     if role_value is None:
         role_value = next(
