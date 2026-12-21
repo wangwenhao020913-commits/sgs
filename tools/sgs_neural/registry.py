@@ -68,6 +68,16 @@ __all__ = [
     "TICKET02_SHORT_EARLY_GAMES",
     "TICKET03_EXECUTED",
     "TICKET04_PROTOCOL",
+    "TICKET08_BALANCE_AFTER_TICKET05_SECONDS",
+    "TICKET08_CAP_SECONDS",
+    "TICKET08_FORK_REGISTRY_PROTOCOL",
+    "TICKET08_GROUPS",
+    "TICKET08_PLAN",
+    "TICKET08_PLANNED_GAMES",
+    "TICKET08_PLANNED_SECONDS",
+    "TICKET08_PROTOCOL",
+    "TICKET08_RESERVE_SECONDS",
+    "TICKET08_ROWS",
     "TOTAL_BUDGET_SECONDS",
     "TOTAL_PLANNED_GAMES",
     "RunRegistry",
@@ -91,6 +101,8 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 TICKET04_PROTOCOL = "ai-neural-pilot-ticket04"
+TICKET08_PROTOCOL = "ai-neural-pilot-ticket08"
+TICKET08_FORK_REGISTRY_PROTOCOL = "ai-neural-pilot-ticket08-fork"
 DEFAULT_PROTOCOL = TICKET04_PROTOCOL
 REGISTRY_RECORD_KIND = "run_registry_record"
 REGISTRY_SCHEMA_VERSION = 1
@@ -149,6 +161,74 @@ FORMAL_PLAN: dict[str, Any] = {
     },
 }
 """冻结的 88,112 局计划。短测单列；BC/BC+ 训练复用示范，不另计 12,000 局执行。"""
+
+TICKET08_PLANNED_SECONDS = 45_477.0
+TICKET08_CAP_SECONDS = 50_000.0
+TICKET08_BALANCE_AFTER_TICKET05_SECONDS = 66_531.0
+TICKET08_RESERVE_SECONDS = 3_600.0
+TICKET08_PLANNED_GAMES = 71_696
+TICKET08_GROUPS: dict[str, int] = {"B": 71_172, "C": 524}
+TICKET08_ROWS: tuple[dict[str, Any], ...] = (
+    {
+        "item": "no_snapshot_train",
+        "games": 40_000,
+        "groups": {"B": 40_000},
+        "planned_seconds": 25_616.0,
+        "reuses_ticket05_control": False,
+    },
+    {
+        "item": "new_dev_checkpoints",
+        "games": 5_120,
+        "groups": {"B": 5_120},
+        "planned_seconds": 2_561.0,
+        "reuses_ticket05_control": False,
+    },
+    {
+        "item": "final_six_arm",
+        "games": 24_576,
+        "groups": {"B": 24_576},
+        "planned_seconds": 12_292.0,
+        "reuses_ticket05_control": False,
+    },
+    {
+        "item": "control_equivalence_preflight",
+        "games": 2_000,
+        "groups": {"B": 1_476, "C": 524},
+        "planned_seconds": 1_408.0,
+        "reuses_ticket05_control": True,
+    },
+    {
+        "item": "reserve",
+        "games": 0,
+        "groups": {},
+        "planned_seconds": 3_600.0,
+        "reuses_ticket05_control": False,
+    },
+)
+TICKET08_PLAN: dict[str, Any] = {
+    "protocol": TICKET08_PROTOCOL,
+    "planned_games": TICKET08_PLANNED_GAMES,
+    "planned_seconds": TICKET08_PLANNED_SECONDS,
+    "cap_seconds": TICKET08_CAP_SECONDS,
+    "balance_after_ticket05_seconds": TICKET08_BALANCE_AFTER_TICKET05_SECONDS,
+    "remaining_after_plan_seconds": (
+        TICKET08_BALANCE_AFTER_TICKET05_SECONDS - TICKET08_PLANNED_SECONDS
+    ),
+    "groups": dict(TICKET08_GROUPS),
+    "rows": [dict(row) for row in TICKET08_ROWS],
+    "reserve_seconds": TICKET08_RESERVE_SECONDS,
+    "fork_prefix_blocks_per_line": 4,
+    "fork_new_games_per_line": 20_000,
+    "control_equivalence_preflight_games": 2_000,
+    "final_batch": "neural-final-2",
+    "final_arms": 6,
+    "final_deals": 4_096,
+}
+"""票 08 已签方案预算：新训练 / 新 dev / 六臂最终 / 2,000 局对照预检 + 3,600s 预留。
+
+`neural-final-2` 只读一次；旧 mixed control 复用须先通过 1 块等价预检，失败时 20k control
+回退不在本计划内（另需授权）。fork 前缀 4k 不重复计新局，所以新训练只算 2×20,000 局。
+"""
 
 COST_BUCKETS: tuple[str, ...] = (
     "short_test_execution",

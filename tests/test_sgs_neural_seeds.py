@@ -67,6 +67,7 @@ def test_the_registered_closed_set_has_the_signed_names_counts_and_frozen_shas()
         "neural-dev-1",
         "neural-final-1",
         "neural-direct-1",
+        "neural-final-2",
     )
     assert NEURAL_BATCHES == {
         "neural-short-1": 512,
@@ -76,6 +77,7 @@ def test_the_registered_closed_set_has_the_signed_names_counts_and_frozen_shas()
         "neural-dev-1": 512,
         "neural-final-1": 4_096,
         "neural-direct-1": 512,
+        "neural-final-2": 4_096,
     }
     assert set(NEURAL_BATCH_SHA256) == set(NEURAL_BATCH_ORDER) == set(ALL)
     for name, batch in ALL.items():

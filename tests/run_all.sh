@@ -175,6 +175,8 @@ tier_patterns() {
       # 纯 Python，使用合成夹具，不读 .scratch 产物）。
       # ai-neural-pilot 票 07：固定 val 训练行为只读诊断（候选语义键分类 / 概率口径；
       # 纯函数测试，不 import numpy，不读 .scratch 产物）。
+      # ai-neural-pilot 票 08a：4k fork / snapshot-off / 前缀登记 / final-2 六臂
+      # （纯 Python，使用冻结常量与合成 manifest，不跑对局 / 训练 / 预检）。
       printf '%s\n' \
         'tests/test_web.py' \
         'tests/test_doudizhu_web.py' \
@@ -199,6 +201,7 @@ tier_patterns() {
         'tests/test_sgs_neural_ticket04_r3_review.py' \
         'tests/test_sgs_neural_recompute.py' \
         'tests/test_sgs_neural_behavior_diagnosis.py' \
+        'tests/test_sgs_neural_ticket08.py' \
         'tests/test_exchange_visibility.py' \
         'tests/test_web_card_events.py' \
         'tests/test_web_damage_events.py' \

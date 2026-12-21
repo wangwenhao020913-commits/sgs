@@ -26,6 +26,28 @@ from .queries import SAME_FACE_POLICY_SEMANTIC_V2
 ROOT = Path(__file__).resolve().parents[2]
 FOCUS_SEAT = 0
 FINAL_ARMS = ("ppo-1", "ppo-2", "bc", "bc_plus")
+FINAL2_CONTROL_ARMS = ("ppo-1", "ppo-2")
+FINAL2_TREATMENT_ARMS = ("ppo-1-nosnap", "ppo-2-nosnap")
+FINAL2_LINE_ARMS = FINAL2_CONTROL_ARMS + FINAL2_TREATMENT_ARMS
+FINAL2_ARMS = FINAL2_LINE_ARMS + ("bc", "bc_plus")
+FINAL2_PROTOCOL = "ticket08-six-arm-final-v1"
+TICKET08_FINAL_PLANNED_SECONDS = 12_292.0
+TICKET08_FINAL_CAP_SECONDS = 13_521.2
+TICKET08_CONTROL_BEST: dict[str, dict[str, Any]] = {
+    "ppo-1": {
+        "completed_blocks": 4,
+        "weights_sha256": (
+            "9fee0bc26e8b09a7fd9f59a41832f4cb61ae226f01d1d66ee6638763afbb974b"
+        ),
+    },
+    "ppo-2": {
+        "completed_blocks": 24,
+        "weights_sha256": (
+            "33162c7cfa7d1e82cb6cbe197f156ca04c047c629efd6333b47003de2225bf71"
+        ),
+    },
+}
+"""票 08 复用的旧 mixed control 两线最佳（4k / 24k）；不得换成其他检查点。"""
 
 
 class EvaluationError(RuntimeError):
@@ -57,6 +79,15 @@ def final_game_plan(seeds: Sequence[int], arms: Sequence[str]) -> list[dict[str,
     if set(arms) != set(FINAL_ARMS):
         raise EvaluationError(f"最终批必须恰好是四臂 {FINAL_ARMS}")
     return development_game_plan(seeds, FINAL_ARMS, focus_seat=FOCUS_SEAT)
+
+
+def final_game_plan_v2(
+    seeds: Sequence[int], arms: Sequence[str] = FINAL2_ARMS
+) -> list[dict[str, Any]]:
+    """票 08 六臂最终确认：每副六臂同 seed / 属性 / 身份 / 焦点席 0。"""
+    if set(arms) != set(FINAL2_ARMS):
+        raise EvaluationError(f"六臂最终批必须恰好是 {FINAL2_ARMS}")
+    return development_game_plan(seeds, arms, focus_seat=FOCUS_SEAT)
 
 
 def checkpoint_arm_name(line: str, completed_blocks: int) -> str:
@@ -614,6 +645,204 @@ def summarize_final(
         "note": (
             "四臂共用逐副重采样；相对 BC 与相对 BC+ 是两个共同主判据，"
             "不做多重性校正，两者都必须成立"
+        ),
+    }
+
+
+def summarize_final_v2(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    guardrail_status: str | Mapping[str, Any],
+    control_lines: Sequence[str] = FINAL2_CONTROL_ARMS,
+    treatment_lines: Sequence[str] = FINAL2_TREATMENT_ARMS,
+    bc_arm: str = "bc",
+    bc_plus_arm: str = "bc_plus",
+    resamples: int = stats.PAIRED_BOOTSTRAP_RESAMPLES,
+    seed: int = stats.PAIRED_BOOTSTRAP_SEED,
+) -> dict[str, Any]:
+    """票 08 六臂最终确认：原 2pp 主判据 + 单变量 direct 读出。"""
+    control = tuple(str(item) for item in control_lines)
+    treatment = tuple(str(item) for item in treatment_lines)
+    required = control + treatment + (bc_arm, bc_plus_arm)
+    if len(control) != 2 or len(treatment) != 2:
+        raise EvaluationError("六臂最终确认必须恰好两条 control 与两条 treatment 线")
+    if set(required) != set(FINAL2_ARMS) or len(set(required)) != len(required):
+        raise EvaluationError(
+            f"六臂最终确认必须恰好是 {FINAL2_ARMS}，实得 {required}"
+        )
+    actual_arms = {str(row.get("arm")) for row in rows if isinstance(row, Mapping)}
+    if actual_arms != set(required):
+        raise EvaluationError(
+            "六臂最终确认行必须恰好覆盖全部六臂；"
+            f"缺={sorted(set(required) - actual_arms)} "
+            f"多={sorted(actual_arms - set(required))}"
+        )
+    seeds, raw = _deal_values(rows, required)
+    treatment_mean = tuple(
+        (raw[treatment[0]][index] + raw[treatment[1]][index]) / 2.0
+        for index in range(len(seeds))
+    )
+    control_mean = tuple(
+        (raw[control[0]][index] + raw[control[1]][index]) / 2.0
+        for index in range(len(seeds))
+    )
+    deal_values = dict(raw)
+    deal_values["ppo"] = treatment_mean
+    deal_values["control"] = control_mean
+    comparisons = [
+        ("ppo", bc_arm),
+        ("ppo", bc_plus_arm),
+        (treatment[0], bc_arm),
+        (treatment[1], bc_arm),
+        (treatment[0], bc_plus_arm),
+        (treatment[1], bc_plus_arm),
+        ("control", bc_arm),
+        ("ppo", "control"),
+        (treatment[0], control[0]),
+        (treatment[1], control[1]),
+    ]
+    bootstrap = stats.paired_bootstrap(
+        deal_values, comparisons, resamples=resamples, seed=seed
+    )
+    line_directions = {
+        treatment[0]: bootstrap["comparisons"][f"{treatment[0]}_minus_{bc_arm}"][
+            "mean_pp"
+        ],
+        treatment[1]: bootstrap["comparisons"][f"{treatment[1]}_minus_{bc_arm}"][
+            "mean_pp"
+        ],
+    }
+    decision = stats.main_decision(
+        bootstrap,
+        guardrail_status=guardrail_status,
+        line_directions=line_directions,
+    )
+    meta_by_seed: dict[int, tuple[str, str]] = {}
+    for row in rows:
+        seed_value = int(row["seed"])
+        pair = (str(row.get("role")), str(row.get("position")))
+        if seed_value in meta_by_seed and meta_by_seed[seed_value] != pair:
+            raise EvaluationError(f"seed={seed_value} 的角色 / 位置跨臂不一致")
+        meta_by_seed[seed_value] = pair
+    deal_rows: list[dict[str, Any]] = []
+    for index, seed_value in enumerate(seeds):
+        role, position = meta_by_seed[seed_value]
+        deal_rows.append(
+            {
+                "seed": seed_value,
+                "role": role,
+                "position": position,
+                "ppo": deal_values["ppo"][index],
+                "control": control_mean[index],
+                bc_arm: raw[bc_arm][index],
+                bc_plus_arm: raw[bc_plus_arm][index],
+                **{
+                    arm: raw[arm][index]
+                    for arm in control + treatment
+                },
+            }
+        )
+    role_risk = stats.role_risk_decision(
+        deal_rows,
+        [("ppo", bc_arm), ("ppo", bc_plus_arm)],
+        resamples=resamples,
+        seed=seed,
+        group_field="role",
+    )
+    position_risk = stats.role_risk_decision(
+        deal_rows,
+        [("ppo", bc_arm), ("ppo", bc_plus_arm)],
+        resamples=resamples,
+        seed=seed,
+        group_field="position",
+    )
+    outcome_counts = {
+        arm: dict(
+            sorted(
+                Counter(
+                    str(row["outcome"]) for row in rows if row["arm"] == arm
+                ).items()
+            )
+        )
+        for arm in required
+    }
+
+    def _pair(left: str, right: str) -> dict[str, Any]:
+        summary = dict(bootstrap["comparisons"][f"{left}_minus_{right}"])
+        summary["left"] = left
+        summary["right"] = right
+        return summary
+
+    direct_contrast = {
+        "kind": "single_variable_mechanism_readout",
+        "left": "ppo",
+        "right": "control",
+        "combined": _pair("ppo", "control"),
+        "lines": {
+            treatment[0]: _pair(treatment[0], control[0]),
+            treatment[1]: _pair(treatment[1], control[1]),
+        },
+        "definition": (
+            "同副六臂行的 no-snapshot − mixed control 逐副配对差；"
+            "combined 为两线 no-snapshot 均值减两线 mixed control 均值"
+        ),
+        "note": (
+            "direct 读出只作单变量机制读数，不替代、不降低原 2pp 门槛；"
+            "区间跨 0 不写“关快照有用”，为负也不能用原门槛通过来掩盖"
+        ),
+    }
+    main_differences = [
+        float(treatment_mean[index] - raw[bc_arm][index])
+        for index in range(len(seeds))
+    ]
+    main_mean = sum(main_differences) / len(main_differences)
+    if len(main_differences) > 1:
+        main_variance = sum(
+            (value - main_mean) ** 2 for value in main_differences
+        ) / (len(main_differences) - 1)
+    else:
+        main_variance = 0.0
+    main_se_pp = (
+        math.sqrt(main_variance / len(main_differences)) * 100.0
+        if main_differences
+        else 0.0
+    )
+    resolution = {
+        "target_pp": 2.0,
+        "n_deals": len(main_differences),
+        "observed_mean_pp": main_mean * 100.0,
+        "observed_variance_pp2": main_variance * 10000.0,
+        "observed_se_pp": main_se_pp,
+        "approx_95_halfwidth_pp": 1.96 * main_se_pp,
+        "note": (
+            "原定 2pp 目标保持不变；六臂只增加对照与 direct 读数，不降低门槛、"
+            "不做多重性校正；开发 / 最终确认集不参与选模"
+        ),
+    }
+    return {
+        "kind": "final_evaluation_summary_v2",
+        "schema_version": 1,
+        "protocol": FINAL2_PROTOCOL,
+        "batch": "neural-final-2",
+        "n_deals": len(seeds),
+        "arms": list(FINAL2_ARMS),
+        "primary_arms": list(treatment),
+        "control_arms": list(control),
+        "combined_arms": {"ppo": list(treatment), "control": list(control)},
+        "bootstrap": bootstrap,
+        "comparisons": bootstrap["comparisons"],
+        "main_decision": decision,
+        "line_directions_pp": line_directions,
+        "direct_contrast": direct_contrast,
+        "role_risk": role_risk,
+        "position_risk": position_risk,
+        "outcome_counts": outcome_counts,
+        "value_diagnostics": _value_diagnostics_report(rows, required),
+        "resolution": resolution,
+        "note": (
+            "六臂逐副共用同一组重采样；原两个共同主判据（no-snapshot 两线合并相对 BC "
+            "≥2pp 且 95% 下界 >0，相对 BC+ 下界 >0，两线各为正）原样保留；"
+            "no-snapshot − mixed control 只作附加单变量机制读数，不替代主判据"
         ),
     }
 
@@ -1749,6 +1978,49 @@ def _validated_direct_deals(
     return completed
 
 
+def _consume_evaluation_batch_once(
+    registry_handle: Any,
+    *,
+    resolved_root: Path,
+    batch_name: str,
+    batch_seeds_sha256: str,
+    protocol: str,
+) -> None:
+    """最终确认集只读一次：不随 code / environment 更换身份，消费标记本身组成主键。"""
+    marker_name = f"consumed-{batch_name}"
+    marker_dir = storage.run_directory(resolved_root, marker_name)
+    marker_dir.mkdir(parents=True, exist_ok=True)
+    identity = registry.build_run_identity(
+        batch_name=batch_name,
+        batch_seeds_sha256=batch_seeds_sha256,
+        stage="final-batch-consumption",
+        models={"protocol": protocol, "one_shot": True},
+        code_commit="consumed-once",
+        environment_sha256="consumed-once",
+    )
+    try:
+        record = registry_handle.register(
+            run_id=marker_name,
+            run_dir=marker_dir,
+            identity=identity,
+            metadata={
+                "protocol": protocol,
+                "batch": batch_name,
+                "one_shot": True,
+            },
+        )
+    except registry.DuplicateRunError as error:
+        raise EvaluationError(
+            f"{batch_name} 已作为最终确认集消费；只读一次，拒绝再次执行"
+        ) from error
+    registry_handle.finish(
+        marker_name,
+        status="completed",
+        key=record["run_key"],
+        metadata={"protocol": protocol, "one_shot": True},
+    )
+
+
 def _execute_evaluation_stage(
     *,
     stage: str,
@@ -1773,9 +2045,23 @@ def _execute_evaluation_stage(
     registry_metadata_extra: Mapping[str, Any] | None = None,
     report_extra: Mapping[str, Any] | None = None,
     ledger_metadata_extra: Mapping[str, Any] | None = None,
+    protocol: str = "ticket04-evaluation-v1",
+    registry_protocol: str | None = None,
+    consume_batch_once: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(stage, str) or not stage:
         raise EvaluationError("stage 必须是非空字符串")
+    if not isinstance(protocol, str) or not protocol:
+        raise EvaluationError("protocol 必须是非空字符串")
+    if registry_protocol is not None and (
+        not isinstance(registry_protocol, str) or not registry_protocol
+    ):
+        raise EvaluationError("registry_protocol 必须是非空字符串或 None")
+    effective_registry_protocol = (
+        registry.DEFAULT_PROTOCOL if registry_protocol is None else registry_protocol
+    )
+    if batch_name == "neural-final-2" and not consume_batch_once:
+        raise EvaluationError("neural-final-2 必须开启 consume_batch_once")
     if not isinstance(run_name, str) or not run_name:
         raise EvaluationError("run_name 必须是非空字符串")
     batch = _seed_batch(batch_name)
@@ -1815,7 +2101,9 @@ def _execute_evaluation_stage(
     ledger = storage.ExecutionLedger(ledger_root)
     registry_index_root = Path(ledger.root).parent / "registry"
     registry_handle = registry.RunRegistry(
-        [resolved_root], index_root=registry_index_root
+        [resolved_root],
+        index_root=registry_index_root,
+        protocol=effective_registry_protocol,
     )
     identity = registry.build_run_identity(
         batch_name=batch_name,
@@ -1831,7 +2119,7 @@ def _execute_evaluation_stage(
         run_dir=run_dir,
         identity=identity,
         metadata={
-            "protocol": "ticket04-evaluation-v1",
+            "protocol": protocol,
             "stage": stage,
             "batch": batch_name,
             "seeds": len(seed_tuple),
@@ -1840,7 +2128,7 @@ def _execute_evaluation_stage(
         },
     )
     ledger_identity = {
-        "protocol": "ticket04-evaluation-v1",
+        "protocol": protocol,
         "stage": stage,
         "batch": batch_name,
         "batch_seeds_sha256": batch.sha256,
@@ -1890,6 +2178,15 @@ def _execute_evaluation_stage(
         )
         guard.check(completed=0, total=float(expected), label="start")
         guard.begin_work()
+        if consume_batch_once:
+            # 设置 / 登记 / 账本都就绪后才消费；中途失败按新尝试另签，不静默重跑。
+            _consume_evaluation_batch_once(
+                registry_handle,
+                resolved_root=resolved_root,
+                batch_name=batch_name,
+                batch_seeds_sha256=batch.sha256,
+                protocol=protocol,
+            )
 
         def on_result(result: Mapping[str, Any]) -> None:
             progress["games_started"] += int(result.get("games_started", 0))
@@ -1999,6 +2296,8 @@ def _execute_evaluation_stage(
             "kind": "evaluation_stage",
             "schema_version": 1,
             "status": "complete",
+            "protocol": protocol,
+            "registry_protocol": effective_registry_protocol,
             "stage": stage,
             "run_name": run_name,
             "batch": batch_name,
@@ -2517,16 +2816,29 @@ def _resolve_formal_ppo_models(
     line_run_dirs: Mapping[str, str | os.PathLike[str]] | None,
     ppo_models: Mapping[str, Mapping[str, Any]] | None,
     expected_lines: tuple[str, ...] = ("ppo-1", "ppo-2"),
+    current_code_lines: Sequence[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """正式最终 / 直接交锋：只从已完成的 line manifest 取开发最佳检查点并核对冻结代码 / 环境。"""
+    """正式最终 / 直接交锋：只从已完成 line manifest 取开发最佳并核对冻结代码 / 环境。
+
+    ``current_code_lines`` 为 None 时所有线都必须与当前代码 / 环境一致（旧四臂最终与直接
+    交锋）；票 08 六臂只要求两条新 treatment 线对应当前代码，旧 mixed control 作为历史
+    control 保留其原 commit / 环境（其 4k 前缀复用资格由对照等价预检单独把关）。
+    """
     if line_run_dirs is None:
         raise EvaluationError(
-            "正式评测必须提供两条线的 line-run 目录以核对完成 / 早停、开发最佳检查点及权重；"
+            "正式评测必须提供 line-run 目录以核对完成 / 早停、开发最佳检查点及权重；"
             "不能只信 ppo_models"
         )
     if set(line_run_dirs) != set(expected_lines):
         raise EvaluationError(
             f"正式评测 line_run_dirs 必须恰好是 {list(expected_lines)}：{sorted(line_run_dirs)}"
+        )
+    require_current = set(
+        expected_lines if current_code_lines is None else current_code_lines
+    )
+    if not require_current <= set(expected_lines):
+        raise EvaluationError(
+            f"current_code_lines 必须是 {list(expected_lines)} 的子集：{sorted(require_current)}"
         )
     code = storage.git_state()
     if not isinstance(code, Mapping) or code.get("dirty"):
@@ -2535,21 +2847,24 @@ def _resolve_formal_ppo_models(
     resolved: dict[str, dict[str, Any]] = {}
     for line in expected_lines:
         info = ppo.best_checkpoint_model_from_line(line_run_dirs[line], line)
-        if info.get("code_commit") != current_commit:
-            raise EvaluationError(
-                f"{line} 的训练代码 commit {info.get('code_commit')!r} 与当前 "
-                f"{current_commit!r} 不一致"
+        if line in require_current:
+            if info.get("code_commit") != current_commit:
+                raise EvaluationError(
+                    f"{line} 的训练代码 commit {info.get('code_commit')!r} 与当前 "
+                    f"{current_commit!r} 不一致"
+                )
+            current_environment = ppo.training_environment_summary(line)
+            current_environment_sha = storage.sha256_text(
+                storage.canonical_json(current_environment)
             )
-        current_environment = ppo.training_environment_summary(line)
-        current_environment_sha = storage.sha256_text(
-            storage.canonical_json(current_environment)
-        )
-        if info.get("environment_sha256") != current_environment_sha:
-            raise EvaluationError(f"{line} 的训练环境摘要与当前不一致")
+            if info.get("environment_sha256") != current_environment_sha:
+                raise EvaluationError(f"{line} 的训练环境摘要与当前不一致")
         resolved[line] = info
     if ppo_models is not None:
         if set(ppo_models) != set(expected_lines):
-            raise EvaluationError("ppo_models 必须恰好含 ppo-1 / ppo-2")
+            raise EvaluationError(
+                f"ppo_models 必须恰好含 {list(expected_lines)}"
+            )
         for line in expected_lines:
             supplied = ppo_models[line]
             expected = resolved[line]["model"]
@@ -2658,6 +2973,108 @@ def run_final_evaluation(
         registry_models=models,
         expected_games=len(batch.seeds) * 4,
         summary_builder=summarize,
+    )
+
+
+def _verify_ticket08_control_best(
+    line_run_dirs: Mapping[str, str | os.PathLike[str]],
+) -> None:
+    """六臂复用旧 mixed control 时，两线最佳必须仍是冻结的 4k / 24k。"""
+    for line, expected in TICKET08_CONTROL_BEST.items():
+        if line not in line_run_dirs:
+            raise EvaluationError(f"六臂最终确认缺旧 control 线 {line}")
+        info = ppo.best_checkpoint_model_from_line(line_run_dirs[line], line)
+        if int(info.get("best_checkpoint")) != int(expected["completed_blocks"]):
+            raise EvaluationError(
+                f"旧 control {line} 最佳检查点不是冻结值 "
+                f"{expected['completed_blocks']}k"
+            )
+        if str((info.get("model") or {}).get("sha256")) != expected["weights_sha256"]:
+            raise EvaluationError(f"旧 control {line} 最佳权重不是冻结值")
+
+
+def run_final_evaluation_v2(
+    *,
+    bc_run_dir: str | os.PathLike[str],
+    line_run_dirs: Mapping[str, str | os.PathLike[str]],
+    ppo_models: Mapping[str, Mapping[str, Any]] | None = None,
+    run_root: str | os.PathLike[str] | None = None,
+    run_name: str = "neural-final-2-eval",
+    workers: int = 8,
+    shard_deals: int = 25,
+    ledger_root: str | os.PathLike[str] | None = None,
+    planned_seconds: float = TICKET08_FINAL_PLANNED_SECONDS,
+    cap_seconds: float = TICKET08_FINAL_CAP_SECONDS,
+    planned_remaining_seconds: float | None = None,
+    resamples: int = stats.PAIRED_BOOTSTRAP_RESAMPLES,
+    seed: int = stats.PAIRED_BOOTSTRAP_SEED,
+) -> dict[str, Any]:
+    """票 08 六臂最终确认：`neural-final-2` 4,096 副 × 6 臂 = 24,576 局，只读一次。"""
+    frozen = ppo.load_ticket03_models(bc_run_dir)
+    if not isinstance(line_run_dirs, Mapping):
+        raise EvaluationError("六臂最终确认必须提供四条线的 line-run 目录")
+    if set(line_run_dirs) != set(FINAL2_LINE_ARMS):
+        raise EvaluationError(
+            f"六臂最终确认 line_run_dirs 必须恰好是 {list(FINAL2_LINE_ARMS)}"
+        )
+    _verify_ticket08_control_best(line_run_dirs)
+    resolved_models = _resolve_formal_ppo_models(
+        line_run_dirs=line_run_dirs,
+        ppo_models=ppo_models,
+        expected_lines=FINAL2_LINE_ARMS,
+        current_code_lines=FINAL2_TREATMENT_ARMS,
+    )
+    batch = _seed_batch("neural-final-2")
+    arms = {
+        line: dict(resolved_models[line]) for line in FINAL2_LINE_ARMS
+    }
+    arms["bc"] = {
+        **frozen["models"]["bc"],
+        "policy_version": "bc",
+    }
+    arms["bc_plus"] = {
+        **frozen["models"]["bc_plus"],
+        "policy_version": "bc_plus",
+    }
+    models = {arm: spec["sha256"] for arm, spec in arms.items()}
+
+    def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        summary = summarize_final_v2(
+            rows,
+            guardrail_status=frozen["guardrail"],
+            resamples=resamples,
+            seed=seed,
+        )
+        summary["sensitivity_ticket03"] = _ticket03_sensitivity_reference(bc_run_dir)
+        summary["control_best"] = {
+            line: dict(expected)
+            for line, expected in TICKET08_CONTROL_BEST.items()
+        }
+        return summary
+
+    return _execute_evaluation_stage(
+        stage="final",
+        run_name=run_name,
+        batch_name="neural-final-2",
+        seeds=batch.seeds,
+        arms=arms,
+        run_root=run_root,
+        ledger_root=ledger_root,
+        workers=workers,
+        shard_deals=shard_deals,
+        planned_seconds=planned_seconds,
+        cap_seconds=cap_seconds,
+        planned_remaining_seconds=planned_remaining_seconds,
+        registry_models=models,
+        expected_games=len(batch.seeds) * len(FINAL2_ARMS),
+        summary_builder=summarize,
+        protocol=FINAL2_PROTOCOL,
+        registry_protocol=registry.TICKET08_PROTOCOL,
+        consume_batch_once=True,
+        registry_metadata_extra={
+            "protocol_detail": FINAL2_PROTOCOL,
+            "final_arms": list(FINAL2_ARMS),
+        },
     )
 
 
@@ -3103,7 +3520,11 @@ __all__ = [
     "DevCheckpointEvaluator",
     "EvaluationError",
     "FINAL_ARMS",
+    "FINAL2_ARMS",
+    "FINAL2_LINE_ARMS",
+    "FINAL2_PROTOCOL",
     "FOCUS_SEAT",
+    "TICKET08_CONTROL_BEST",
     "checkpoint_arm_name",
     "development_game_plan",
     "direct_deal_seats",
@@ -3113,14 +3534,17 @@ __all__ = [
     "evaluation_arms_task",
     "evaluation_direct_task",
     "final_game_plan",
+    "final_game_plan_v2",
     "run_development_baseline",
     "run_development_checkpoint",
     "run_direct_evaluation",
     "run_direct_game",
     "run_eval_game",
     "run_final_evaluation",
+    "run_final_evaluation_v2",
     "summarize_development",
     "summarize_direct",
     "summarize_final",
+    "summarize_final_v2",
     "validate_final_preconditions",
 ]

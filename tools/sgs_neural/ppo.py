@@ -123,6 +123,10 @@ _OPPONENT_MIX_TABLE: tuple[tuple[int, int, int, int], ...] = (
     (20_000, 4, 8, 4),
     (24_000, 4, 8, 5),
 )
+_SNAPSHOT_OFF_TABLE: tuple[tuple[int, int, int, int], ...] = tuple(
+    (upper, 0, 1, 0) for upper, _numerator, _denominator, _pool_size in _OPPONENT_MIX_TABLE
+)
+"""票 08 snapshot-off：同样 24k 分段，但每档 p=0、快照池 0；不替换任何座位。"""
 
 
 class PPOError(RuntimeError):
@@ -217,12 +221,20 @@ def opponent_mix_stream(seed: int) -> RandomSource:
     return RandomSource(int(seed)).substream(OPPONENT_MIX_SUBSTREAM)
 
 
-def opponent_mix_schedule(game_index: int) -> dict[str, Any]:
-    """按本线局序号返回 (p, 可用快照数)。表来自 spec §4.6，半开区间。"""
+def opponent_mix_schedule(
+    game_index: int, *, snapshot_mode: str = "mixed"
+) -> dict[str, Any]:
+    """按本线局序号返回 (p, 可用快照数)。表来自 spec §4.6，半开区间。
+
+    ``snapshot_mode="off"`` 使用票 08 的 p=0 表；默认仍为旧 mixed 表，旧行为不变。
+    """
+    if snapshot_mode not in ("mixed", "off"):
+        raise PPOError(f"未知 snapshot_mode：{snapshot_mode!r}")
     if isinstance(game_index, bool) or not isinstance(game_index, int) or game_index < 0:
         raise PPOError(f"game_index 必须是非负整数：{game_index!r}")
+    table = _OPPONENT_MIX_TABLE if snapshot_mode == "mixed" else _SNAPSHOT_OFF_TABLE
     lower = 0
-    for upper, numerator, denominator, pool_size in _OPPONENT_MIX_TABLE:
+    for upper, numerator, denominator, pool_size in table:
         if lower <= game_index < upper:
             if not 0 <= numerator <= denominator or denominator < 1:
                 raise PPOError("对手混合 p 表非法")
@@ -232,10 +244,18 @@ def opponent_mix_schedule(game_index: int) -> dict[str, Any]:
                 "p_denominator": denominator,
                 "p": numerator / denominator,
                 "pool_size": pool_size,
+                "snapshot_mode": snapshot_mode,
             }
         lower = upper
     raise PPOError(
         f"game_index 超出 24,000 局的对手混合表：{game_index!r}"
+    )
+
+
+def line_opponent_mix_schedule(line: str, game_index: int) -> dict[str, Any]:
+    """按线路规格取对手混合表；fork 的 snapshot-off 全程 p=0。"""
+    return opponent_mix_schedule(
+        game_index, snapshot_mode=line_snapshot_mode(line)
     )
 
 
@@ -282,9 +302,11 @@ def opponent_assignment(
     game_index: int,
     learning_seat: int,
     available_snapshots: Sequence[str],
+    *,
+    snapshot_mode: str = "mixed",
 ) -> dict[str, Any]:
     """按本线局序号 + 本局 seed 的专用流确定对手替换；返回可复现的分配。"""
-    schedule = opponent_mix_schedule(game_index)
+    schedule = opponent_mix_schedule(game_index, snapshot_mode=snapshot_mode)
     pool_size = int(schedule["pool_size"])
     available = tuple(str(item) for item in available_snapshots)
     if pool_size == 0:
@@ -3153,16 +3175,181 @@ PPO_LINE_BATCHES = {
     "ppo-2": "neural-ppo-2",
 }
 PPO_SNAPSHOT_IDS = ("S1", "S2", "S3", "S4", "S5")
+PPO_FORK_PREFIX_BLOCKS = 4
+PPO_FORK_SNAPSHOT_MODE = "off"
+PPO_FORK_LINES = ("ppo-1-nosnap", "ppo-2-nosnap")
+"""票 08 两条 no-snapshot 分支：显示 / 登记名与保留的旧 line RNG 标识。"""
+
+# 票 08 §2/§5 冻结的旧 4k 资产与前缀链。分叉前必须逐项相符；这些值来自票 05 的旧 control，
+# 不得由当前机器上的其他 checkpoint 顶替。
+PPO_FORK_SPECS: dict[str, dict[str, Any]] = {
+    "ppo-1-nosnap": {
+        "source_line": "ppo-1",
+        "batch": "neural-ppo-1",
+        "default_run_name": "neural-ppo-1-nosnap",
+        "line_rng_id": "ppo-1",
+        "snapshot_mode": PPO_FORK_SNAPSHOT_MODE,
+        "source_checkpoint_block": 3,
+        "source_policy_version": "ppo-1-a0003-9fee0bc26e8b",
+        "source_weights_sha256": (
+            "9fee0bc26e8b09a7fd9f59a41832f4cb61ae226f01d1d66ee6638763afbb974b"
+        ),
+        "source_optimizer_sha256": (
+            "10124a5c4234d27faf082962de307978142cc573a842d83254350a31f918edf7"
+        ),
+        "source_optimizer_step": 2_072,
+        "source_prefix_block_digests": (
+            "c43c1037917457f461f42142aa5d638558b45336dadb25be9244ee6bb3722e84",
+            "acb8814dae4f7a076d1e2bda61783a095f51102741aa490c37fbdf3520a0221e",
+            "e81beedb96d766098cc97108646e5e33ca7e03434d87c53e225a99b7c53c904f",
+            "39fefaeb5d00996397f1f888cc24e527f0612aca0745f1c7d5c83dc0c059ccac",
+        ),
+        "source_dev_4k_mean_pp": 0.78125,
+    },
+    "ppo-2-nosnap": {
+        "source_line": "ppo-2",
+        "batch": "neural-ppo-2",
+        "default_run_name": "neural-ppo-2-nosnap",
+        "line_rng_id": "ppo-2",
+        "snapshot_mode": PPO_FORK_SNAPSHOT_MODE,
+        "source_checkpoint_block": 3,
+        "source_policy_version": "ppo-2-a0003-d195390d0a7a",
+        "source_weights_sha256": (
+            "d195390d0a7a4697c197164e8acbad3f875a422a191914cb4a136f665f4bc501"
+        ),
+        "source_optimizer_sha256": (
+            "8c68b9f75f9961f3d5f18b1c93e3773d22d5c4f803c2908f2bab89478e2b6fba"
+        ),
+        "source_optimizer_step": 2_040,
+        "source_prefix_block_digests": (
+            "e951de07564419a05e2a2d193cbeebd513f8110dadb421b5876f9932ae8180e9",
+            "14cf6f2cdec8c5a448c96cdd965bd720c1935fab765252e7f3d6c8d1c960e6a6",
+            "e3ae4bf0c3db54d2f49081dbc20e083a72b45fc21477684ef389b4ea5a1bd19b",
+            "1fcb627633b4ac206d22e1da7f68997ee3b6e312ea2cd60e08c24b5d4508a335",
+        ),
+        "source_dev_4k_mean_pp": 0.5859375,
+    },
+}
 TICKET04_PPO_LINE_PLANNED_SECONDS = 18_000.0
 TICKET04_PPO_LINE_CAP_SECONDS = 19_800.0
 
 
+def ppo_line_spec(line: str) -> dict[str, Any]:
+    """返回一条 PPO 线的冻结规格（旧 mixed 线或票 08 fork 分支）；未知线 fail-closed。"""
+    line = str(line)
+    if line in PPO_LINE_BATCHES:
+        batch = PPO_LINE_BATCHES[line]
+        return {
+            "line": line,
+            "batch": batch,
+            "default_run_name": batch,
+            "line_rng_id": line,
+            "snapshot_mode": "mixed",
+            "fork": False,
+            "prefix_blocks": 0,
+        }
+    spec = PPO_FORK_SPECS.get(line)
+    if spec is None:
+        raise PPOError(f"未知 PPO 线：{line!r}")
+    snapshot_mode = str(spec["snapshot_mode"])
+    if snapshot_mode not in ("mixed", "off"):
+        raise PPOError(f"fork 线路的 snapshot_mode 非法：{snapshot_mode!r}")
+    return {
+        "line": line,
+        "batch": str(spec["batch"]),
+        "default_run_name": str(spec["default_run_name"]),
+        "line_rng_id": str(spec["line_rng_id"]),
+        "snapshot_mode": snapshot_mode,
+        "fork": True,
+        "prefix_blocks": PPO_FORK_PREFIX_BLOCKS,
+    }
+
+
+def line_rng_id(line: str) -> str:
+    """该线用于 PPO epoch 顺序派生的 RNG 标识；fork 保留旧 line 标识。"""
+    return str(ppo_line_spec(line)["line_rng_id"])
+
+
+def line_snapshot_mode(line: str) -> str:
+    return str(ppo_line_spec(line)["snapshot_mode"])
+
+
+def line_start_block(line: str) -> int:
+    """fork 从 4k 后开始；普通线从 block 0 开始。"""
+    return int(ppo_line_spec(line)["prefix_blocks"])
+
+
+def line_new_games(line: str, max_blocks: int = PPO_BLOCKS_PER_LINE) -> int:
+    """该线在 ``max_blocks`` 前真正新跑的对局数；fork 前缀 4k 不计新局。"""
+    if isinstance(max_blocks, bool) or not isinstance(max_blocks, int):
+        raise PPOError(f"max_blocks 必须是整数：{max_blocks!r}")
+    if not 1 <= max_blocks <= PPO_BLOCKS_PER_LINE:
+        raise PPOError(f"max_blocks 必须是 1..24：{max_blocks!r}")
+    start = line_start_block(line)
+    return max(0, max_blocks - start) * PPO_BLOCK_GAMES
+
+
+def line_registration_models(
+    line: str,
+    *,
+    bc_weights_sha256: str,
+    aux_schedule_sha256: str,
+) -> dict[str, Any]:
+    """登记身份里的模型 / 协议绑定；fork 额外绑定来源 4k 与前缀链，防止换绑重试。"""
+    spec = ppo_line_spec(line)
+    models: dict[str, Any] = {
+        "line": str(line),
+        "start_bc": str(bc_weights_sha256),
+        "aux_schedule": str(aux_schedule_sha256),
+    }
+    if spec["fork"]:
+        fork = PPO_FORK_SPECS[str(line)]
+        models.update(
+            {
+                "fork_protocol": "ticket08-4k-fork-prefix-v1",
+                "fork_source_line": str(fork["source_line"]),
+                "fork_source_checkpoint_block": int(fork["source_checkpoint_block"]),
+                "fork_source_weights_sha256": str(fork["source_weights_sha256"]),
+                "fork_source_optimizer_sha256": str(fork["source_optimizer_sha256"]),
+                "fork_source_optimizer_step": int(fork["source_optimizer_step"]),
+                "fork_source_policy_version": str(fork["source_policy_version"]),
+                "fork_prefix_blocks": PPO_FORK_PREFIX_BLOCKS,
+                "fork_prefix_block_digests": list(fork["source_prefix_block_digests"]),
+                "fork_line_rng_id": str(spec["line_rng_id"]),
+                "fork_snapshot_mode": str(spec["snapshot_mode"]),
+            }
+        )
+    return models
+
+
 def training_environment_summary(line: str) -> dict[str, Any]:
-    """训练线环境摘要的唯一构造函数；正式最终 / 直接入口按线路复算同一摘要。"""
+    """训练线环境摘要的唯一构造函数；正式最终 / 直接入口按线路复算同一摘要。
+
+    旧 mixed 线的环境字段保持票 04 原样；fork 分支额外冻结 RNG 标识、快照模式与来源，
+    不改变旧线摘要，也不把分支名混入旧 line RNG。
+    """
+    spec = ppo_line_spec(line)
+    if not spec["fork"]:
+        return storage.environment_summary(
+            {
+                "mode": "ppo-train-line",
+                "line": str(line),
+                "same_face_policy": SAME_FACE_POLICY_SEMANTIC_V2,
+            }
+        )
+    fork = PPO_FORK_SPECS[str(line)]
     return storage.environment_summary(
         {
-            "mode": "ppo-train-line",
+            "mode": "ppo-fork-train-line",
             "line": str(line),
+            "line_rng_id": str(spec["line_rng_id"]),
+            "source_line": str(fork["source_line"]),
+            "snapshot_mode": str(spec["snapshot_mode"]),
+            "prefix_blocks": PPO_FORK_PREFIX_BLOCKS,
+            "source_weights_sha256": str(fork["source_weights_sha256"]),
+            "source_optimizer_sha256": str(fork["source_optimizer_sha256"]),
+            "source_optimizer_step": int(fork["source_optimizer_step"]),
+            "source_prefix_block_digests": list(fork["source_prefix_block_digests"]),
             "same_face_policy": SAME_FACE_POLICY_SEMANTIC_V2,
         }
     )
@@ -3171,9 +3358,8 @@ def training_environment_summary(line: str) -> dict[str, Any]:
 def line_seed_batch(line: str) -> Any:
     from .seeds import derive_neural_batch
 
-    if line not in PPO_LINE_BATCHES:
-        raise PPOError(f"未知 PPO 线：{line!r}")
-    batch = derive_neural_batch(PPO_LINE_BATCHES[line])
+    spec = ppo_line_spec(line)
+    batch = derive_neural_batch(str(spec["batch"]))
     if len(batch.seeds) != PPO_GAMES_PER_LINE:
         raise PPOError(
             f"{batch.name} 种子数 {len(batch.seeds)} != {PPO_GAMES_PER_LINE}"
@@ -3181,13 +3367,22 @@ def line_seed_batch(line: str) -> Any:
     return batch
 
 
-def line_available_snapshot_ids(block_index: int) -> tuple[str, ...]:
-    """第 block_index 个 1k 块开始前已冻结的本线快照（4k 边界）前缀。"""
+def line_available_snapshot_ids(
+    block_index: int, *, line: str | None = None
+) -> tuple[str, ...]:
+    """第 block_index 个 1k 块开始前可参与对手混合的本线快照前缀。
+
+    fork 的 snapshot-off 分支返回空：快照即使作为谱系保存，也不能被选入任何座位。
+    ``line=None`` 保留旧调用口径（旧 mixed 线）。
+    """
     if isinstance(block_index, bool) or not isinstance(block_index, int) or block_index < 0:
         raise PPOError(f"block_index 必须是非负整数：{block_index!r}")
     if block_index >= PPO_BLOCKS_PER_LINE:
         raise PPOError(f"block_index 超出 24k：{block_index!r}")
+    if line is not None and line_snapshot_mode(line) == "off":
+        return ()
     return PPO_SNAPSHOT_IDS[: min(len(PPO_SNAPSHOT_IDS), block_index // 4)]
+
 
 
 def line_block_game_specs(
@@ -3200,14 +3395,19 @@ def line_block_game_specs(
     if isinstance(block_index, bool) or not isinstance(block_index, int) or not 0 <= block_index < PPO_BLOCKS_PER_LINE:
         raise PPOError(f"block_index 必须是 0..23：{block_index!r}")
     batch = batch if batch is not None else line_seed_batch(line)
-    available = line_available_snapshot_ids(block_index)
+    mode = line_snapshot_mode(line)
+    available = line_available_snapshot_ids(block_index, line=line)
     start = block_index * PPO_BLOCK_GAMES
     specs: list[dict[str, Any]] = []
     for game_index in range(start, start + PPO_BLOCK_GAMES):
         seed = int(batch.seeds[game_index])
         learning_seat = game_index % 3
         assignment = opponent_assignment(
-            seed, game_index, learning_seat, available
+            seed,
+            game_index,
+            learning_seat,
+            available,
+            snapshot_mode=mode,
         )
         game: dict[str, Any] = {
             "seed": seed,
@@ -3239,7 +3439,7 @@ def build_ppo_line_block_tasks(
     """把本线一个 1k 块切成 worker 任务；快照池只含本线已冻结的 S1…S5。"""
     if isinstance(shard_games, bool) or not isinstance(shard_games, int) or shard_games < 1:
         raise PPOError(f"shard_games 必须是正整数：{shard_games!r}")
-    available_ids = line_available_snapshot_ids(block_index)
+    available_ids = line_available_snapshot_ids(block_index, line=line)
     frozen_models: dict[str, dict[str, Any]] = {}
     for snapshot_id in available_ids:
         if snapshot_id not in snapshot_specs:
@@ -3369,6 +3569,21 @@ def _read_json_file(path: Path, label: str) -> dict[str, Any]:
     return payload
 
 
+def _read_json_file_with_sha256(path: Path, label: str) -> tuple[dict[str, Any], str]:
+    """同一次读字节得到 manifest 对象与 sha256；避免读后被并发改动造成错绑。"""
+    try:
+        raw = path.read_bytes()
+    except OSError as error:
+        raise PPOError(f"读不到{label}：{path}：{error}") from error
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except ValueError as error:
+        raise PPOError(f"解析不了{label}：{path}：{error}") from error
+    if not isinstance(payload, dict):
+        raise PPOError(f"{label}必须是对象：{path}")
+    return payload, storage.sha256_bytes(raw)
+
+
 def _coerce_dev_metric(payload: Any) -> tuple[float, dict[str, Any]]:
     if isinstance(payload, Mapping):
         if "mean_pp" not in payload:
@@ -3451,6 +3666,396 @@ def _validate_dev_result_entry(
     return metric
 
 
+def _fork_prefix_state_sha256(
+    *,
+    block_digests: Sequence[str],
+    checkpoints: Mapping[str, Any],
+    snapshots: Mapping[str, Any],
+    dev_history: Sequence[Mapping[str, Any]],
+    dev_metric: float,
+    provenance: Mapping[str, Any],
+) -> str:
+    payload = {
+        "protocol": "ticket08-4k-fork-prefix-v1",
+        "block_digests": list(block_digests),
+        "checkpoints": {
+            str(key): value for key, value in sorted(checkpoints.items())
+        },
+        "snapshots": {
+            str(key): value for key, value in sorted(snapshots.items())
+        },
+        "dev_history": [dict(item) for item in dev_history],
+        "dev_metric_4k": float(dev_metric),
+        "provenance": dict(provenance),
+    }
+    return storage.sha256_text(storage.canonical_json(payload))
+
+
+def build_fork_prefix_plan(
+    source_manifest: Mapping[str, Any],
+    *,
+    line: str,
+    source_manifest_sha256: str,
+    source_manifest_path: str | os.PathLike[str],
+    source_run_dir: str | os.PathLike[str],
+) -> dict[str, Any]:
+    """从旧 line manifest 冻结 4k fork 前缀；纯 Python，不读 checkpoint 文件。
+
+    只接受冻结规格里的旧线 / seed 批 / 4k 权重 + AdamW + step / 4 块前缀摘要 / 4k 开发
+    行。返回可写入新 line manifest 的前缀副本与来源绑定；实际 checkpoint 文件与块账本
+    由运行入口另行逐项核验。任何来源或前缀不符都 fail-closed。
+    """
+    spec = PPO_FORK_SPECS.get(str(line))
+    if spec is None:
+        raise PPOError(f"不是已登记的 fork 分支：{line!r}")
+    source_line = str(spec["source_line"])
+    if not isinstance(source_manifest, Mapping):
+        raise PPOError("来源 line manifest 不是对象")
+    if source_manifest.get("kind") != "ppo_line_manifest":
+        raise PPOError("来源 manifest kind 不是 ppo_line_manifest")
+    if source_manifest.get("fork"):
+        raise PPOError("fork 来源只能是旧 mixed control，不能嵌套 fork")
+    if source_manifest.get("line") != source_line:
+        raise PPOError(
+            f"来源 manifest 线路不符：{source_manifest.get('line')!r} != {source_line!r}"
+        )
+    batch = line_seed_batch(source_line)
+    if source_manifest.get("batch") != spec["batch"]:
+        raise PPOError("来源 manifest 的 seed 批不符")
+    if source_manifest.get("batch_seeds_sha256") != batch.sha256:
+        raise PPOError("来源 manifest 的 seed 批摘要不符")
+    digests = list(source_manifest.get("block_digests") or [])
+    expected_digests = tuple(str(item) for item in spec["source_prefix_block_digests"])
+    if len(digests) < PPO_FORK_PREFIX_BLOCKS:
+        raise PPOError("来源 manifest 缺 4k 前缀块摘要")
+    prefix_digests = tuple(str(item) for item in digests[:PPO_FORK_PREFIX_BLOCKS])
+    if prefix_digests != expected_digests:
+        raise PPOError("来源 manifest 的 4k 前缀块摘要与冻结值不符")
+    prefix_chain = registry.completed_blocks_digest(prefix_digests)
+    checkpoints = source_manifest.get("checkpoints")
+    if not isinstance(checkpoints, Mapping):
+        raise PPOError("来源 manifest 缺 checkpoints")
+    prefix_checkpoints: dict[str, Any] = {}
+    for block_index in range(PPO_FORK_PREFIX_BLOCKS):
+        entry = checkpoints.get(str(block_index))
+        if not isinstance(entry, Mapping):
+            raise PPOError(f"来源 manifest 缺 block {block_index} checkpoint")
+        copied = json.loads(storage.canonical_json(entry))
+        binding = copied.get("binding")
+        if not isinstance(binding, Mapping):
+            raise PPOError(f"来源 block {block_index} 缺 checkpoint 绑定")
+        checks = {
+            "weights_sha256": copied.get("weights_sha256"),
+            "optimizer_sha256": copied.get("optimizer_sha256"),
+            "policy_version": copied.get("policy_version"),
+        }
+        for field, expected in checks.items():
+            if binding.get(field) != expected:
+                raise PPOError(
+                    f"来源 block {block_index} 的 {field} 与 checkpoint 绑定不符"
+                )
+        if binding.get("batch_seeds_sha256") != batch.sha256:
+            raise PPOError(f"来源 block {block_index} 的 seed 批绑定不符")
+        if binding.get("completed_blocks") != block_index + 1:
+            raise PPOError(f"来源 block {block_index} 的 completed_blocks 不符")
+        if binding.get("completed_blocks_digest") != registry.completed_blocks_digest(
+            prefix_digests[: block_index + 1]
+        ):
+            raise PPOError(f"来源 block {block_index} 的前缀摘要链不符")
+        if binding.get("block_boundary") is not True:
+            raise PPOError(f"来源 block {block_index} 不在块边界")
+        if (
+            binding.get("line") not in (None, source_line)
+            or copied.get("line") not in (None, source_line)
+        ):
+            raise PPOError(f"来源 block {block_index} 绑定到其他线")
+        prefix_checkpoints[str(block_index)] = copied
+    source_4k = prefix_checkpoints[str(spec["source_checkpoint_block"])]
+    if source_4k.get("weights_sha256") != spec["source_weights_sha256"]:
+        raise PPOError("来源 4k 权重 sha 与冻结值不符")
+    if source_4k.get("optimizer_sha256") != spec["source_optimizer_sha256"]:
+        raise PPOError("来源 4k AdamW sha 与冻结值不符")
+    if source_4k.get("policy_version") != spec["source_policy_version"]:
+        raise PPOError("来源 4k policy_version 与冻结值不符")
+
+    dev_history = source_manifest.get("dev_history")
+    if not isinstance(dev_history, list) or not dev_history:
+        raise PPOError("来源 manifest 缺 4k 开发历史")
+    first_history = dev_history[0]
+    if not isinstance(first_history, Mapping) or first_history.get("checkpoint") != 4:
+        raise PPOError("来源开发历史首项不是 4k")
+    dev_entry = (source_manifest.get("dev_results") or {}).get("4")
+    dev_metric = _validate_dev_result_entry(
+        source_manifest,
+        line=source_line,
+        completed_blocks=4,
+        batch_seeds_sha256=batch.sha256,
+        entry=dev_entry,
+    )
+    expected_metric = float(spec["source_dev_4k_mean_pp"])
+    if abs(dev_metric - expected_metric) > 1e-9:
+        raise PPOError(
+            f"来源 4k 开发结果 {dev_metric!r} != 冻结值 {expected_metric!r}"
+        )
+    if abs(float(first_history.get("mean_pp")) - dev_metric) > 1e-9:
+        raise PPOError("来源 4k 开发历史与 dev_results 不一致")
+    dev_clean = {
+        key: value
+        for key, value in dict(dev_entry).items()
+        if key != "_binding"
+    }
+
+    snapshots = source_manifest.get("snapshots")
+    if not isinstance(snapshots, Mapping):
+        raise PPOError("来源 manifest 缺 snapshots")
+    snapshot_s1 = snapshots.get("S1")
+    if not isinstance(snapshot_s1, Mapping):
+        raise PPOError("来源 manifest 缺 S1（4k 快照谱系）")
+    if int(snapshot_s1.get("block_index", -1)) != 3:
+        raise PPOError("来源 S1 不是 4k 边界快照")
+    snapshot_copy = json.loads(storage.canonical_json(snapshot_s1))
+    prefix_snapshots = {"S1": snapshot_copy}
+    prefix_dev_history = [dict(first_history)]
+    provenance = {
+        "source_manifest_sha256": str(source_manifest_sha256),
+        "source_manifest_path": str(source_manifest_path),
+        "source_run_dir": str(source_run_dir),
+        "source_code_commit": str(source_manifest.get("code_commit") or ""),
+        "source_environment_sha256": str(
+            source_manifest.get("environment_sha256") or ""
+        ),
+        "source_bc_weights_sha256": str(
+            source_manifest.get("bc_weights_sha256") or ""
+        ),
+        "source_aux_schedule_sha256": str(
+            source_manifest.get("aux_schedule_sha256") or ""
+        ),
+    }
+    for field, value in provenance.items():
+        if not value:
+            raise PPOError(f"来源 manifest 缺可冻结的来源字段：{field}")
+    prefix_state_sha = _fork_prefix_state_sha256(
+        block_digests=prefix_digests,
+        checkpoints=prefix_checkpoints,
+        snapshots=prefix_snapshots,
+        dev_history=prefix_dev_history,
+        dev_metric=dev_metric,
+        provenance=provenance,
+    )
+    fork_record = {
+        "protocol": "ticket08-4k-fork-prefix-v1",
+        "source_line": source_line,
+        "source_batch": str(spec["batch"]),
+        **provenance,
+        "source_checkpoint_block": int(spec["source_checkpoint_block"]),
+        "source_weights_sha256": str(spec["source_weights_sha256"]),
+        "source_optimizer_sha256": str(spec["source_optimizer_sha256"]),
+        "source_optimizer_step": int(spec["source_optimizer_step"]),
+        "source_policy_version": str(spec["source_policy_version"]),
+        "prefix_blocks": PPO_FORK_PREFIX_BLOCKS,
+        "prefix_block_digests": list(prefix_digests),
+        "prefix_completed_blocks_digest": prefix_chain,
+        "prefix_state_sha256": prefix_state_sha,
+        "line_rng_id": str(spec["line_rng_id"]),
+        "snapshot_mode": str(spec["snapshot_mode"]),
+        "source_snapshot_ids": ["S1"],
+        "source_dev_4k_mean_pp": dev_metric,
+    }
+    return {
+        "fork": fork_record,
+        "block_digests": list(prefix_digests),
+        "checkpoints": prefix_checkpoints,
+        "snapshots": prefix_snapshots,
+        "dev_history": prefix_dev_history,
+        "dev_metric_4k": dev_metric,
+        "dev_payload_4k": dev_clean,
+    }
+
+
+def _validate_fork_manifest_prefix(
+    manifest: Mapping[str, Any], *, line: str
+) -> dict[str, Any]:
+    """恢复 / 最终资格 / 续跑复核 fork 前缀；只读 manifest，失败即停。"""
+    spec = PPO_FORK_SPECS.get(str(line))
+    if spec is None:
+        raise PPOError(f"不是已登记的 fork 分支：{line!r}")
+    if manifest.get("line") != line:
+        raise PPOError("fork manifest 线路不符")
+    if manifest.get("batch") != spec["batch"]:
+        raise PPOError("fork manifest 的 seed 批不符")
+    if manifest.get("line_rng_id") != spec["line_rng_id"]:
+        raise PPOError("fork manifest 的 line RNG 标识不符")
+    if manifest.get("snapshot_mode") != spec["snapshot_mode"]:
+        raise PPOError("fork manifest 的 snapshot_mode 不符")
+    fork = manifest.get("fork")
+    if not isinstance(fork, Mapping):
+        raise PPOError("fork manifest 缺来源前缀记录")
+    checks = {
+        "protocol": "ticket08-4k-fork-prefix-v1",
+        "source_line": str(spec["source_line"]),
+        "source_batch": str(spec["batch"]),
+        "source_checkpoint_block": int(spec["source_checkpoint_block"]),
+        "source_weights_sha256": str(spec["source_weights_sha256"]),
+        "source_optimizer_sha256": str(spec["source_optimizer_sha256"]),
+        "source_optimizer_step": int(spec["source_optimizer_step"]),
+        "source_policy_version": str(spec["source_policy_version"]),
+        "prefix_blocks": PPO_FORK_PREFIX_BLOCKS,
+        "line_rng_id": str(spec["line_rng_id"]),
+        "snapshot_mode": str(spec["snapshot_mode"]),
+    }
+    for field, expected in checks.items():
+        if fork.get(field) != expected:
+            raise PPOError(f"fork 来源绑定 {field} 不符：{fork.get(field)!r} != {expected!r}")
+    provenance = {
+        "source_manifest_sha256": fork.get("source_manifest_sha256"),
+        "source_manifest_path": fork.get("source_manifest_path"),
+        "source_run_dir": fork.get("source_run_dir"),
+        "source_code_commit": fork.get("source_code_commit"),
+        "source_environment_sha256": fork.get("source_environment_sha256"),
+        "source_bc_weights_sha256": fork.get("source_bc_weights_sha256"),
+        "source_aux_schedule_sha256": fork.get("source_aux_schedule_sha256"),
+    }
+    for field, value in provenance.items():
+        if not isinstance(value, str) or not value:
+            raise PPOError(f"fork 来源绑定缺 {field}")
+    digests = list(manifest.get("block_digests") or [])
+    if len(digests) < PPO_FORK_PREFIX_BLOCKS:
+        raise PPOError("fork manifest 缺 4k 前缀摘要")
+    prefix_digests = tuple(str(item) for item in digests[:PPO_FORK_PREFIX_BLOCKS])
+    expected_digests = tuple(str(item) for item in spec["source_prefix_block_digests"])
+    if prefix_digests != expected_digests:
+        raise PPOError("fork manifest 的 4k 前缀摘要与冻结值不符")
+    if list(fork.get("prefix_block_digests") or []) != list(prefix_digests):
+        raise PPOError("fork manifest 的前缀摘要与来源绑定不符")
+    if registry.completed_blocks_digest(prefix_digests) != fork.get(
+        "prefix_completed_blocks_digest"
+    ):
+        raise PPOError("fork manifest 的前缀摘要链摘要不符")
+    checkpoints = manifest.get("checkpoints")
+    if not isinstance(checkpoints, Mapping):
+        raise PPOError("fork manifest 缺 checkpoints")
+    prefix_checkpoints: dict[str, Any] = {}
+    for block_index in range(PPO_FORK_PREFIX_BLOCKS):
+        entry = checkpoints.get(str(block_index))
+        if not isinstance(entry, Mapping):
+            raise PPOError(f"fork manifest 缺前缀 block {block_index} checkpoint")
+        binding = entry.get("binding")
+        if not isinstance(binding, Mapping):
+            raise PPOError(f"fork manifest 前缀 block {block_index} 缺绑定")
+        if binding.get("completed_blocks") != block_index + 1:
+            raise PPOError(f"fork manifest 前缀 block {block_index} completed_blocks 不符")
+        if binding.get("completed_blocks_digest") != registry.completed_blocks_digest(
+            prefix_digests[: block_index + 1]
+        ):
+            raise PPOError(f"fork manifest 前缀 block {block_index} 摘要链不符")
+        if binding.get("weights_sha256") != entry.get("weights_sha256"):
+            raise PPOError(f"fork manifest 前缀 block {block_index} 权重绑定不符")
+        if binding.get("optimizer_sha256") != entry.get("optimizer_sha256"):
+            raise PPOError(f"fork manifest 前缀 block {block_index} 优化器绑定不符")
+        if binding.get("policy_version") != entry.get("policy_version"):
+            raise PPOError(f"fork manifest 前缀 block {block_index} 策略版本绑定不符")
+        prefix_checkpoints[str(block_index)] = json.loads(
+            storage.canonical_json(entry)
+        )
+    source_4k = prefix_checkpoints[str(spec["source_checkpoint_block"])]
+    if source_4k.get("weights_sha256") != spec["source_weights_sha256"]:
+        raise PPOError("fork manifest 的 4k 权重不是冻结值")
+    if source_4k.get("optimizer_sha256") != spec["source_optimizer_sha256"]:
+        raise PPOError("fork manifest 的 4k AdamW 不是冻结值")
+    if source_4k.get("policy_version") != spec["source_policy_version"]:
+        raise PPOError("fork manifest 的 4k policy_version 不是冻结值")
+    snapshots = manifest.get("snapshots")
+    if not isinstance(snapshots, Mapping) or not isinstance(snapshots.get("S1"), Mapping):
+        raise PPOError("fork manifest 缺 S1 前缀快照")
+    prefix_snapshots = {"S1": json.loads(storage.canonical_json(snapshots["S1"]))}
+    history = manifest.get("dev_history")
+    if not isinstance(history, list) or not history:
+        raise PPOError("fork manifest 缺 4k 开发历史")
+    first_history = history[0]
+    if not isinstance(first_history, Mapping) or first_history.get("checkpoint") != 4:
+        raise PPOError("fork manifest 开发历史首项不是 4k")
+    metric = _validate_dev_result_entry(
+        manifest,
+        line=line,
+        completed_blocks=4,
+        batch_seeds_sha256=str(manifest.get("batch_seeds_sha256")),
+        entry=(manifest.get("dev_results") or {}).get("4"),
+    )
+    if abs(metric - float(spec["source_dev_4k_mean_pp"])) > 1e-9:
+        raise PPOError("fork manifest 的 4k 开发结果与冻结值不符")
+    expected_state_sha = _fork_prefix_state_sha256(
+        block_digests=prefix_digests,
+        checkpoints=prefix_checkpoints,
+        snapshots=prefix_snapshots,
+        dev_history=[dict(first_history)],
+        dev_metric=metric,
+        provenance=provenance,
+    )
+    if fork.get("prefix_state_sha256") != expected_state_sha:
+        raise PPOError("fork manifest 的前缀状态 sha 不符")
+    return dict(fork)
+
+
+def _fork_source_manifest_for_verification(
+    source_manifest: Mapping[str, Any], prefix_plan: Mapping[str, Any]
+) -> dict[str, Any]:
+    """只保留前缀字段，供旧 artifact 逐块核验（不含 4k 之后的块 / 开发历史）。"""
+    return {
+        "kind": "ppo_line_manifest",
+        "line": source_manifest.get("line"),
+        "batch": source_manifest.get("batch"),
+        "batch_seeds_sha256": source_manifest.get("batch_seeds_sha256"),
+        "block_digests": list(prefix_plan["block_digests"]),
+        "checkpoints": dict(prefix_plan["checkpoints"]),
+        "snapshots": dict(prefix_plan["snapshots"]),
+        "dev_history": list(prefix_plan["dev_history"]),
+        "dev_results": {"4": source_manifest.get("dev_results", {}).get("4")},
+    }
+
+
+def _load_fork_source_state(
+    *,
+    line: str,
+    source_run_dir: Path,
+    source_manifest: Mapping[str, Any],
+    prefix_plan: Mapping[str, Any],
+) -> tuple[dict[str, Any], Any, Any]:
+    """核验旧 4k 资产并加载 model + AdamW；返回前缀 manifest 片段。"""
+    spec = PPO_FORK_SPECS[str(line)]
+    source_line = str(spec["source_line"])
+    batch = line_seed_batch(source_line)
+    verification_manifest = _fork_source_manifest_for_verification(
+        source_manifest, prefix_plan
+    )
+    _verify_line_completed_artifacts(
+        verification_manifest,
+        run_dir=source_run_dir,
+        line=source_line,
+        batch_name=str(source_manifest.get("batch")),
+        batch_seeds_sha256=batch.sha256,
+        completed_blocks=PPO_FORK_PREFIX_BLOCKS,
+    )
+    source_4k = prefix_plan["checkpoints"][str(spec["source_checkpoint_block"])]
+    loaded = load_ppo_checkpoint(Path(str(source_4k["dir"])))
+    model = loaded["model"]
+    optimizer = loaded["optimizer"]
+    checkpoint = loaded.get("checkpoint") or {}
+    if str(model.weights_sha256()) != spec["source_weights_sha256"]:
+        raise PPOError("来源 4k 模型权重与冻结值不符")
+    if checkpoint.get("optimizer_sha256") != spec["source_optimizer_sha256"]:
+        raise PPOError("来源 4k 优化器状态 sha 与冻结值不符")
+    if optimizer_state_sha256(optimizer) != spec["source_optimizer_sha256"]:
+        raise PPOError("来源 4k AdamW 状态摘要与冻结值不符")
+    optimizer_manifest = loaded.get("optimizer_manifest") or {}
+    if int(optimizer_manifest.get("step", -1)) != int(spec["source_optimizer_step"]):
+        raise PPOError("来源 4k optimizer_step 与冻结值不符")
+    if int(optimizer.state.step) != int(spec["source_optimizer_step"]):
+        raise PPOError("来源 4k 优化器步数与冻结值不符")
+    if str(source_4k.get("policy_version")) != spec["source_policy_version"]:
+        raise PPOError("来源 4k policy_version 与冻结值不符")
+    return prefix_plan, model, optimizer
+
+
 def _write_game_ledger(
     path: str | os.PathLike[str], rows: Sequence[Mapping[str, Any]]
 ) -> dict[str, Any]:
@@ -3477,12 +4082,16 @@ def _validate_block_game_results(
     block_index: int,
     line: str,
     batch: Any,
+    training_line: str | None = None,
 ) -> dict[str, Any]:
     """按派发任务逐局核验；返回统一逐局账本行与 B/C 分派。
 
     若结果完全没有 game_rows 且决策没有 game_index（旧合成夹具）则退回总数校验；
     一旦出现任一种明细字段，就严格要求任务 / 种子 / 座位 / 快照 / 决策数 / 终局齐全。
     """
+    if training_line is not None and (not isinstance(training_line, str) or not training_line):
+        raise PPOError("training_line 必须是非空字符串")
+    artifact_line = str(training_line if training_line is not None else line)
     task_by_id = {str(task["task_id"]): task for task in tasks}
     results_by_id: dict[str, Mapping[str, Any]] = {}
     for result in task_results:
@@ -3668,7 +4277,7 @@ def _validate_block_game_results(
             ledger_rows.append(
                 {
                     "schema_version": 1,
-                    "line": line,
+                    "line": artifact_line,
                     "block_index": int(block_index),
                     "task_id": task_id,
                     "game_index": game_index,
@@ -3747,8 +4356,21 @@ def _verify_line_completed_artifacts(
     batch_name: str,
     batch_seeds_sha256: str,
     completed_blocks: int,
+    start_block: int = 0,
+    training_line: str | None = None,
 ) -> None:
-    """复核已完成块的 checkpoint / 块报告 / 摘要 / 逐局账本 / 紧凑账本 / 快照。"""
+    """复核块 checkpoint / 块报告 / 摘要 / 逐局账本 / 紧凑账本 / 快照。
+
+    fork 前缀（block < 4）由 :func:`_validate_fork_manifest_prefix` 与来源登记负责；这里
+    默认仍从 0 开始，调用方对 fork 显式传 ``start_block=4``，不重复读旧 control 的块。
+    ``training_line`` 是训练 / RNG 谱系标识（fork 保留旧 line）；块报告与逐局账本用它，
+    派发计划（快照模式 / 座位）仍按分支 ``line``。
+    """
+    if isinstance(start_block, bool) or not isinstance(start_block, int) or start_block < 0:
+        raise PPOError(f"start_block 必须是非负整数：{start_block!r}")
+    if training_line is not None and (not isinstance(training_line, str) or not training_line):
+        raise PPOError("training_line 必须是非空字符串")
+    artifact_line = str(training_line if training_line is not None else line)
     block_digests = list(manifest.get("block_digests", []))
     if len(block_digests) != completed_blocks:
         raise PPOError(
@@ -3758,7 +4380,7 @@ def _verify_line_completed_artifacts(
     if batch.sha256 != batch_seeds_sha256:
         raise PPOError("线路种子批摘要与当前种子不符")
     checkpoints = manifest.get("checkpoints", {})
-    for block_index in range(completed_blocks):
+    for block_index in range(start_block, completed_blocks):
         entry = checkpoints.get(str(block_index))
         if not isinstance(entry, Mapping):
             raise PPOError(f"缺 block {block_index} checkpoint 条目")
@@ -3804,7 +4426,7 @@ def _verify_line_completed_artifacts(
         if not isinstance(block_report, dict):
             raise PPOError(f"block {block_index} block-report 不是对象")
         if (
-            block_report.get("line") != line
+            block_report.get("line") != artifact_line
             or block_report.get("block_index") != block_index
             or block_report.get("completed_blocks") != block_index + 1
         ):
@@ -3818,7 +4440,7 @@ def _verify_line_completed_artifacts(
         expected_digest = storage.sha256_text(
             storage.canonical_json(
                 _block_digest_payload(
-                    line=line,
+                    line=artifact_line,
                     batch_name=batch_name,
                     batch_seeds_sha256=batch_seeds_sha256,
                     block_index=block_index,
@@ -3882,7 +4504,7 @@ def _verify_line_completed_artifacts(
             if not isinstance(game_row, Mapping):
                 raise PPOError(f"block {block_index} 逐局账本行不是对象")
             if (
-                game_row.get("line") != line
+                game_row.get("line") != artifact_line
                 or game_row.get("block_index") != block_index
             ):
                 raise PPOError(f"block {block_index} 逐局账本 line / block 不符")
@@ -3901,7 +4523,7 @@ def _verify_line_completed_artifacts(
                 manifest["checkpoints"][str(block_index - 1)]["weights_sha256"]
             )
         )
-        behavior_policy_version = f"{line}-b{block_index:04d}-{behavior_sha[:12]}"
+        behavior_policy_version = f"{artifact_line}-b{block_index:04d}-{behavior_sha[:12]}"
         group_counts: Counter[str] = Counter()
         total_learning_decisions = 0
         for spec in expected_specs:
@@ -4120,6 +4742,11 @@ def best_checkpoint_model_from_line(
         raise PPOError("线路没有已完成块，不能进入最终评测")
     if len(manifest.get("block_digests", [])) != completed_blocks:
         raise PPOError("线路已完成块摘要数不符")
+    spec = ppo_line_spec(line)
+    if spec["fork"]:
+        _validate_fork_manifest_prefix(manifest, line=line)
+    elif manifest.get("fork"):
+        raise PPOError("旧 mixed 线路的 manifest 不应带 fork 记录")
     _verify_line_completed_artifacts(
         manifest,
         run_dir=run_dir,
@@ -4127,6 +4754,8 @@ def best_checkpoint_model_from_line(
         batch_name=str(manifest.get("batch")),
         batch_seeds_sha256=str(manifest.get("batch_seeds_sha256")),
         completed_blocks=completed_blocks,
+        start_block=int(spec["prefix_blocks"]),
+        training_line=str(spec["line_rng_id"]),
     )
     eligibility = _validate_line_final_eligibility(
         manifest,
@@ -4184,6 +4813,7 @@ def _run_ppo_line_locked(
     planned_seconds: float = TICKET04_PPO_LINE_PLANNED_SECONDS,
     cap_seconds: float = TICKET04_PPO_LINE_CAP_SECONDS,
     planned_remaining_seconds: float | None = None,
+    fork_source_run_dir: str | os.PathLike[str] | None = None,
     _prepared_dir: bool = False,
 ) -> dict[str, Any]:
     """线锁已由 ``run_ppo_line`` 持有；本函数负责 manifest / 登记 / 训练主体。
@@ -4200,10 +4830,10 @@ def _run_ppo_line_locked(
     if isinstance(shard_games, bool) or not isinstance(shard_games, int) or shard_games < 1:
         raise PPOError(f"shard_games 必须是正整数：{shard_games!r}")
     line = str(line)
-    batch_name = PPO_LINE_BATCHES.get(line)
-    if batch_name is None:
-        raise PPOError(f"未知 PPO 线：{line!r}")
-    run_name = run_name or batch_name
+    spec = ppo_line_spec(line)
+    training_line = str(spec["line_rng_id"])
+    batch_name = str(spec["batch"])
+    run_name = run_name or str(spec["default_run_name"])
     batch = line_seed_batch(line)
     frozen = load_ticket03_models(bc_run_dir)
     bc_model = frozen["models"]["bc"]
@@ -4227,18 +4857,27 @@ def _run_ppo_line_locked(
         batch_name=batch_name,
         batch_seeds_sha256=batch.sha256,
         stage="train",
-        models={
-            "line": line,
-            "start_bc": bc_model["sha256"],
-            "aux_schedule": schedule_sha,
-        },
+        models=line_registration_models(
+            line,
+            bc_weights_sha256=bc_model["sha256"],
+            aux_schedule_sha256=schedule_sha,
+        ),
         code_commit=code_commit,
         environment_sha256=environment_sha,
     )
+    registry_protocol = (
+        registry.TICKET08_FORK_REGISTRY_PROTOCOL
+        if spec["fork"]
+        else registry.DEFAULT_PROTOCOL
+    )
     ledger = storage.ExecutionLedger(ledger_root)
     registry_root = Path(ledger.root).parent / "registry"
-    registry_handle = registry.RunRegistry([resolved_root], index_root=registry_root)
-    run_key = registry.run_key(identity)
+    registry_handle = registry.RunRegistry(
+        [resolved_root],
+        index_root=registry_root,
+        protocol=registry_protocol,
+    )
+    run_key = registry.run_key(identity, protocol=registry_protocol)
     manifest_path = _line_manifest_path(run_dir)
     existing_registry: dict[str, Any] | None = None
     manifest: dict[str, Any]
@@ -4258,6 +4897,14 @@ def _run_ppo_line_locked(
             raise PPOError("续跑代码 commit 与训练时不一致")
         if manifest.get("environment_sha256") != environment_sha:
             raise PPOError("续跑环境摘要与训练时不一致")
+        if spec["fork"]:
+            if manifest.get("line_rng_id") != spec["line_rng_id"]:
+                raise PPOError("续跑 manifest 的 line RNG 标识不符")
+            if manifest.get("snapshot_mode") != spec["snapshot_mode"]:
+                raise PPOError("续跑 manifest 的 snapshot_mode 不符")
+            _validate_fork_manifest_prefix(manifest, line=line)
+        elif manifest.get("fork") or manifest.get("line_rng_id") not in (None, line):
+            raise PPOError("非 fork 线路的 manifest 不应带 fork / 异线 RNG 前缀")
         if manifest.get("status") not in {"running", "failed"}:
             raise PPOError(f"续跑 manifest 状态不允许：{manifest.get('status')!r}")
         existing_registry = registry_handle.find_primary(run_key)
@@ -4270,6 +4917,11 @@ def _run_ppo_line_locked(
         completed_blocks_manifest = int(manifest.get("completed_blocks", 0))
         if completed_blocks_manifest < 0:
             raise PPOError("续跑 manifest 的 completed_blocks 非法")
+        if completed_blocks_manifest < int(spec["prefix_blocks"]):
+            raise PPOError(
+                f"fork 续跑 completed_blocks={completed_blocks_manifest} 小于前缀 "
+                f"{spec['prefix_blocks']}"
+            )
         in_progress_block = manifest.get("block_in_progress")
         if in_progress_block is not None:
             if (
@@ -4336,6 +4988,8 @@ def _run_ppo_line_locked(
                 batch_name=batch_name,
                 batch_seeds_sha256=batch.sha256,
                 completed_blocks=completed_blocks_manifest,
+                start_block=int(spec["prefix_blocks"]),
+                training_line=training_line,
             )
             model = loaded["model"]
             optimizer = loaded["optimizer"]
@@ -4358,13 +5012,17 @@ def _run_ppo_line_locked(
             metadata={
                 "line": line,
                 "batch": batch_name,
-                "protocol": "ticket04-ppo-line-v1",
+                "protocol": (
+                    "ticket08-ppo-fork-v1"
+                    if spec["fork"]
+                    else "ticket04-ppo-line-v1"
+                ),
             },
         )
         existing_registry = registry_record
         manifest = {
             "kind": "ppo_line_manifest",
-            "schema_version": 1,
+            "schema_version": 2 if spec["fork"] else 1,
             "status": "running",
             "line": line,
             "batch": batch_name,
@@ -4387,13 +5045,85 @@ def _run_ppo_line_locked(
             "status_detail": None,
             "started_utc": storage.now_iso(),
         }
-        model = load_model(bc_model["dir"])
-        if str(model.weights_sha256()) != bc_model["sha256"]:
-            raise PPOError("BC 起点模型 weights_sha256 不符")
-        optimizer = _new_ppo_optimizer(model)
-        start_block = 0
-        invocation = 1
-        tracker = stats.CheckpointTracker(early_stop_threshold_pp())
+        if spec["fork"]:
+            if fork_source_run_dir is None:
+                raise PPOError("fork 分支必须提供旧 control run 目录")
+            source_run_dir = Path(fork_source_run_dir).expanduser().resolve()
+            if not source_run_dir.is_dir():
+                raise PPOError(f"fork 来源 run 目录不存在：{source_run_dir}")
+            source_manifest_path = _line_manifest_path(source_run_dir)
+            source_manifest, source_manifest_sha256 = _read_json_file_with_sha256(
+                source_manifest_path, "来源线 manifest"
+            )
+            if (
+                source_manifest.get("bc_weights_sha256") != bc_model["sha256"]
+                or source_manifest.get("aux_schedule_sha256") != schedule_sha
+            ):
+                raise PPOError("fork 来源的 BC 起点或辅助批表与本次不一致")
+            prefix_plan = build_fork_prefix_plan(
+                source_manifest,
+                line=line,
+                source_manifest_sha256=source_manifest_sha256,
+                source_manifest_path=source_manifest_path,
+                source_run_dir=source_run_dir,
+            )
+            _prefix_plan, model, optimizer = _load_fork_source_state(
+                line=line,
+                source_run_dir=source_run_dir,
+                source_manifest=source_manifest,
+                prefix_plan=prefix_plan,
+            )
+            inherited_payload = dict(prefix_plan["dev_payload_4k"])
+            inherited_payload["inherited_from"] = {
+                "source_line": source_manifest["line"],
+                "source_manifest_sha256": prefix_plan["fork"][
+                    "source_manifest_sha256"
+                ],
+                "source_checkpoint_block": int(
+                    PPO_FORK_SPECS[line]["source_checkpoint_block"]
+                ),
+                "prefix_blocks": PPO_FORK_PREFIX_BLOCKS,
+            }
+            _inherited_metric, inherited_entry = _dev_result_entry(
+                line=line,
+                completed_blocks=4,
+                batch_seeds_sha256=batch.sha256,
+                checkpoint_entry=prefix_plan["checkpoints"][
+                    str(int(PPO_FORK_SPECS[line]["source_checkpoint_block"]))
+                ],
+                payload=inherited_payload,
+            )
+            manifest.update(
+                {
+                    "line_rng_id": str(spec["line_rng_id"]),
+                    "snapshot_mode": str(spec["snapshot_mode"]),
+                    "fork": dict(prefix_plan["fork"]),
+                    "completed_blocks": PPO_FORK_PREFIX_BLOCKS,
+                    "block_digests": list(prefix_plan["block_digests"]),
+                    "checkpoints": dict(prefix_plan["checkpoints"]),
+                    "snapshots": dict(prefix_plan["snapshots"]),
+                    "dev_history": list(prefix_plan["dev_history"]),
+                    "dev_results": {"4": inherited_entry},
+                    "policy_version": str(
+                        PPO_FORK_SPECS[line]["source_policy_version"]
+                    ),
+                    "best_checkpoint": 4,
+                }
+            )
+            _validate_fork_manifest_prefix(manifest, line=line)
+            start_block = PPO_FORK_PREFIX_BLOCKS
+            invocation = 1
+            tracker = stats.CheckpointTracker(early_stop_threshold_pp())
+            for entry in manifest["dev_history"]:
+                tracker.record(int(entry["checkpoint"]), float(entry["mean_pp"]))
+        else:
+            model = load_model(bc_model["dir"])
+            if str(model.weights_sha256()) != bc_model["sha256"]:
+                raise PPOError("BC 起点模型 weights_sha256 不符")
+            optimizer = _new_ppo_optimizer(model)
+            start_block = 0
+            invocation = 1
+            tracker = stats.CheckpointTracker(early_stop_threshold_pp())
     manifest["invocations"] = invocation
     manifest["status"] = "running"
     _save_line_manifest(manifest_path, manifest)
@@ -4404,8 +5134,11 @@ def _run_ppo_line_locked(
     checkpoints_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_eval = checkpoint_evaluator
     # 账本：续跑用独立 invocation / resume 标记的执行键，不计成原块的重跑。
+    ledger_protocol = (
+        "ticket08-ppo-fork-v1" if spec["fork"] else "ticket04-ppo-line-v1"
+    )
     ledger_identity = {
-        "protocol": "ticket04-ppo-line-v1",
+        "protocol": ledger_protocol,
         "line": line,
         "batch": batch_name,
         "batch_seeds_sha256": batch.sha256,
@@ -4414,6 +5147,21 @@ def _run_ppo_line_locked(
         "invocation": invocation,
         "resume_from_block": start_block if resume else None,
     }
+    if spec["fork"]:
+        ledger_identity.update(
+            {
+                "line_rng_id": str(spec["line_rng_id"]),
+                "prefix_blocks": PPO_FORK_PREFIX_BLOCKS,
+                "source_line": str(PPO_FORK_SPECS[line]["source_line"]),
+                "source_weights_sha256": str(
+                    PPO_FORK_SPECS[line]["source_weights_sha256"]
+                ),
+                "source_optimizer_sha256": str(
+                    PPO_FORK_SPECS[line]["source_optimizer_sha256"]
+                ),
+                "snapshot_mode": str(spec["snapshot_mode"]),
+            }
+        )
     remaining_blocks = max(0, max_blocks - start_block)
     ledger_handle = ledger.begin(
         identity=ledger_identity,
@@ -4429,6 +5177,8 @@ def _run_ppo_line_locked(
             "batch": batch_name,
             "start_block": start_block,
             "max_blocks": max_blocks,
+            "reused_prefix_blocks": int(spec["prefix_blocks"]),
+            "reused_prefix_games": int(spec["prefix_blocks"]) * PPO_BLOCK_GAMES,
         },
     )
     progress = {
@@ -4600,6 +5350,10 @@ def _run_ppo_line_locked(
         for checkpoint_number in PPO_DEV_CHECKPOINT_BLOCKS:
             if checkpoint_number > completed_before_loop:
                 break
+            if spec["fork"] and checkpoint_number <= int(spec["prefix_blocks"]):
+                # 4k 行来自旧 control 前缀：已由 fork 前缀绑定复核；它没有新分支的
+                # dev_report，不得要求当前 evaluator 重新验真或重评。
+                continue
             checkpoint_entry = manifest.get("checkpoints", {}).get(
                 str(checkpoint_number - 1)
             )
@@ -4714,9 +5468,11 @@ def _run_ppo_line_locked(
                     "sha256": str(previous_entry["weights_sha256"]),
                 }
             behavior_sha = str(behavior_model_spec["sha256"])
-            behavior_policy_version = f"{line}-b{block_index:04d}-{behavior_sha[:12]}"
+            behavior_policy_version = (
+                f"{training_line}-b{block_index:04d}-{behavior_sha[:12]}"
+            )
             snapshot_specs: dict[str, dict[str, Any]] = {}
-            for snapshot_id in line_available_snapshot_ids(block_index):
+            for snapshot_id in line_available_snapshot_ids(block_index, line=line):
                 entry = manifest["snapshots"].get(snapshot_id)
                 if not isinstance(entry, Mapping):
                     raise PPOError(f"缺少本线快照 {snapshot_id} 的 manifest 记录")
@@ -4813,6 +5569,7 @@ def _run_ppo_line_locked(
                 block_index=block_index,
                 line=line,
                 batch=batch,
+                training_line=training_line,
             )
             if not game_validation["strict"] and PPO_BLOCK_GAMES >= 1000:
                 raise PPOError(
@@ -4833,7 +5590,7 @@ def _run_ppo_line_locked(
             game_group_counts = dict(game_validation["group_counts"])
             cache_binding = {
                 "protocol": "ticket04-ppo-line-v1",
-                "line": line,
+                "line": training_line,
                 "batch": batch_name,
                 "batch_seeds_sha256": batch.sha256,
                 "block_index": block_index,
@@ -4875,7 +5632,7 @@ def _run_ppo_line_locked(
                 active_ppo_cache,
                 model,
                 optimizer,
-                line=line,
+                line=training_line,
                 block_index=block_index,
                 aux_provider=aux_provider,
             )
@@ -4883,11 +5640,13 @@ def _run_ppo_line_locked(
             active_ppo_cache = None
             model_sha = str(model.weights_sha256())
             optimizer_sha = optimizer_state_sha256(optimizer)
-            after_policy_version = f"{line}-a{block_index:04d}-{model_sha[:12]}"
+            after_policy_version = (
+                f"{training_line}-a{block_index:04d}-{model_sha[:12]}"
+            )
             block_digest = storage.sha256_text(
                 storage.canonical_json(
                     _block_digest_payload(
-                        line=line,
+                        line=training_line,
                         batch_name=batch_name,
                         batch_seeds_sha256=batch.sha256,
                         block_index=block_index,
@@ -4915,7 +5674,7 @@ def _run_ppo_line_locked(
             )
             binding.update(
                 {
-                    "line": line,
+                    "line": training_line,
                     "batch": batch_name,
                     "protocol": "ticket04-ppo-line-v1",
                 }
@@ -4978,7 +5737,7 @@ def _run_ppo_line_locked(
             storage.atomic_write_json(
                 block_dir / "block-report.json",
                 {
-                    "line": line,
+                    "line": training_line,
                     "block_index": block_index,
                     "completed_blocks": completed,
                     "games": PPO_BLOCK_GAMES,
@@ -5184,14 +5943,25 @@ def run_ppo_line(
     planned_seconds: float = TICKET04_PPO_LINE_PLANNED_SECONDS,
     cap_seconds: float = TICKET04_PPO_LINE_CAP_SECONDS,
     planned_remaining_seconds: float | None = None,
+    fork_source_run_dir: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
-    """一条 PPO 线的公开入口：先拿线锁，再读取 / 校验 / 写入 manifest 与账本。"""
+    """一条 PPO 线的公开入口：先拿线锁，再读取 / 校验 / 写入 manifest 与账本。
+
+    fork 线（票 08）必须提供旧 control 的 run 目录；未指定时默认使用同一 run root 下旧线
+    的规范 run 目录。fork 只读旧 4k，不修改来源。非 fork 线拒绝该参数以免错绑。
+    """
     line = str(line)
-    batch_name = PPO_LINE_BATCHES.get(line)
-    if batch_name is None:
-        raise PPOError(f"未知 PPO 线：{line!r}")
-    effective_run_name = run_name or batch_name
+    spec = ppo_line_spec(line)
+    if not spec["fork"] and fork_source_run_dir is not None:
+        raise PPOError("只有 fork 分支可以指定 fork_source_run_dir")
     resolved_root = storage.require_run_root(storage.resolve_run_root(run_root))
+    effective_run_name = run_name or str(spec["default_run_name"])
+    source_dir: str | os.PathLike[str] | None = fork_source_run_dir
+    if spec["fork"] and source_dir is None:
+        source_spec = ppo_line_spec(
+            str(PPO_FORK_SPECS[line]["source_line"])
+        )
+        source_dir = resolved_root / str(source_spec["default_run_name"])
     run_dir = storage.run_directory(resolved_root, effective_run_name)
     if resume:
         if not run_dir.is_dir():
@@ -5218,6 +5988,7 @@ def run_ppo_line(
             planned_seconds=planned_seconds,
             cap_seconds=cap_seconds,
             planned_remaining_seconds=planned_remaining_seconds,
+            fork_source_run_dir=source_dir,
             _prepared_dir=not resume,
         )
     finally:
@@ -5291,6 +6062,9 @@ __all__ = [
     "PPO_CACHE_SCHEMA_VERSION",
     "PPO_LEDGER_SCHEMA_VERSION",
     "PPO_LINE_BATCHES",
+    "PPO_FORK_LINES",
+    "PPO_FORK_PREFIX_BLOCKS",
+    "PPO_FORK_SPECS",
     "PPO_PROTOCOL",
     "PPO_SNAPSHOT_IDS",
     "PPO_GAMES_PER_LINE",
@@ -5323,6 +6097,7 @@ __all__ = [
     "aux_pairs_for_block",
     "aux_probe_batches",
     "best_checkpoint_model_from_line",
+    "build_fork_prefix_plan",
     "build_ppo_feature_cache",
     "build_ppo_line_block_tasks",
     "build_short_test_tasks",
@@ -5333,7 +6108,14 @@ __all__ = [
     "load_ppo_feature_cache",
     "line_available_snapshot_ids",
     "line_block_game_specs",
+    "line_new_games",
+    "line_opponent_mix_schedule",
+    "line_registration_models",
+    "line_rng_id",
     "line_seed_batch",
+    "line_snapshot_mode",
+    "line_start_block",
+    "ppo_line_spec",
     "load_ticket03_models",
     "make_aux_provider",
     "measure_eval_forward",

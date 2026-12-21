@@ -1,7 +1,8 @@
 """研究试点命名批登记（ai-neural-pilot 票 02 / spec §4.8）。
 
 本模块在票 02 一次登记全部已签 ``neural-*`` 种子批，票 03/04 只使用 / 校验，不再改批名或
-副数。派生沿用仓库的命名批规则：``sha256("named:<name>")`` 取前 16 字节作 LCG 初态，
+副数；票 08 按同一派生次序追加已签的 ``neural-final-2`` 六臂确认集。派生沿用仓库的命名批
+规则：``sha256("named:<name>")`` 取前 16 字节作 LCG 初态，
 同一套 LCG 常数，跳过 ``< 97``、批内间距 ``< 97`` 和已登记种子带；另外**跳过既有命名批**
 （Q 尺子 / V 验证 / 教师训练）以及先前登记的 ``neural-*`` 批，保证新批两两不交。
 
@@ -64,6 +65,7 @@ NEURAL_BATCH_ORDER: tuple[str, ...] = (
     "neural-dev-1",
     "neural-final-1",
     "neural-direct-1",
+    "neural-final-2",
 )
 
 NEURAL_BATCHES: dict[str, int] = {
@@ -74,6 +76,7 @@ NEURAL_BATCHES: dict[str, int] = {
     "neural-dev-1": 512,
     "neural-final-1": 4_096,
     "neural-direct-1": 512,
+    "neural-final-2": 4_096,
 }
 """全部已签 ``neural-*`` 命名批（名字 → 副数）；新名字必须先改 spec 再改这里。"""
 
@@ -85,8 +88,9 @@ NEURAL_BATCH_SHA256: dict[str, str] = {
     "neural-dev-1": "170bf7472ccf94669c07b1fa663e743fe0246aa7c688b491e3d43fac555fbb85",
     "neural-final-1": "34e6b16759db12faff1c0a75bde32fdaf1251387074a15dcbfc4aa2a4157f888",
     "neural-direct-1": "07bb692f47d81c41e3e6e8f313fd3fa9e90e80bdf9a035de246c384a5ee8278e",
+    "neural-final-2": "4c80db3dae9c743083b31e9ab2eb98b5d3dcf1243c45b1cef3c7a5618f352f4e",
 }
-"""票 02 冻结的每批排序种子 sha256（实现时计算，测试钉住）。"""
+"""票 02 / 08 冻结的每批排序种子 sha256（实现时计算，测试钉住）。"""
 
 BC_SPLIT_NAMES: tuple[str, ...] = ("train", "val", "quality")
 BC_SPLIT_DEALS: dict[str, int] = {"train": 10_000, "val": 1_000, "quality": 1_000}

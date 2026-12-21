@@ -153,6 +153,7 @@ EXPECTED_SEED_BATCH_SHA256 = {
     "neural-dev-1": "170bf7472ccf94669c07b1fa663e743fe0246aa7c688b491e3d43fac555fbb85",
     "neural-final-1": "34e6b16759db12faff1c0a75bde32fdaf1251387074a15dcbfc4aa2a4157f888",
     "neural-direct-1": "07bb692f47d81c41e3e6e8f313fd3fa9e90e80bdf9a035de246c384a5ee8278e",
+    "neural-final-2": "4c80db3dae9c743083b31e9ab2eb98b5d3dcf1243c45b1cef3c7a5618f352f4e",
 }
 EXPECTED_PPO_HYPERPARAMS = {
     "games_per_line": 24_000,
