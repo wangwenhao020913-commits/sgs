@@ -173,6 +173,8 @@ tier_patterns() {
       # （stats / registry / ppo / eval；纯 Python，模型加载与训练在训练 venv 的受控入口跑）。
       # ai-neural-pilot 票 06：独立复算（统计 / 账本 / 冻结证据 / 快照 / 防重；
       # 纯 Python，使用合成夹具，不读 .scratch 产物）。
+      # ai-neural-pilot 票 07：固定 val 训练行为只读诊断（候选语义键分类 / 概率口径；
+      # 纯函数测试，不 import numpy，不读 .scratch 产物）。
       printf '%s\n' \
         'tests/test_web.py' \
         'tests/test_doudizhu_web.py' \
@@ -196,6 +198,7 @@ tier_patterns() {
         'tests/test_sgs_neural_ticket04_r2_review.py' \
         'tests/test_sgs_neural_ticket04_r3_review.py' \
         'tests/test_sgs_neural_recompute.py' \
+        'tests/test_sgs_neural_behavior_diagnosis.py' \
         'tests/test_exchange_visibility.py' \
         'tests/test_web_card_events.py' \
         'tests/test_web_damage_events.py' \
