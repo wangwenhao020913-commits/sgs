@@ -169,6 +169,8 @@ tier_patterns() {
       # （纯 Python，不 import numpy；数值梯度与早测由 verify_numeric.py 在训练 venv 跑）。
       # ai-neural-pilot 票 03：D 盘存储根 / 采集计划与记录 schema / BC 与 BC+ 批表、
       # 质量门与 guardrail 公式（纯 Python，不 import numpy；正式 12k / 训练单独授权运行）。
+      # ai-neural-pilot 票 04：PPO / 自博弈快照 / 检查点 / 防重与统计
+      # （stats / registry / ppo / eval；纯 Python，模型加载与训练在训练 venv 的受控入口跑）。
       printf '%s\n' \
         'tests/test_web.py' \
         'tests/test_doudizhu_web.py' \
@@ -185,6 +187,12 @@ tier_patterns() {
         'tests/test_sgs_neural_model.py' \
         'tests/test_sgs_neural_bc.py' \
         'tests/test_sgs_neural_stress.py' \
+        'tests/test_sgs_neural_stats.py' \
+        'tests/test_sgs_neural_registry.py' \
+        'tests/test_sgs_neural_ppo.py' \
+        'tests/test_sgs_neural_ticket04_review.py' \
+        'tests/test_sgs_neural_ticket04_r2_review.py' \
+        'tests/test_sgs_neural_ticket04_r3_review.py' \
         'tests/test_exchange_visibility.py' \
         'tests/test_web_card_events.py' \
         'tests/test_web_damage_events.py' \
