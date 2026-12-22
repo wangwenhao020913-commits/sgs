@@ -19,11 +19,22 @@
 
 from __future__ import annotations
 
-from sgs.data import Color, Identity, RuleConfig, color_of_suit, load_content_pack
+from typing import Any
+
+from sgs.data import Color, Identity, RuleConfig, Suit, color_of_suit, load_content_pack
 from sgs.engine import Engine
 from sgs.skills import hero_card_zone_key
+from sgs.skills.zhengsu import (
+    ZHENGJUN,
+    ZhengsuKind,
+    impossible,
+    new_marker,
+    succeeded,
+    zhengsu_markers,
+)
 from sgs.state import (
     ActivateSkill,
+    DiscardCards,
     Phase,
     QueryKind,
     WindowCause,
@@ -1701,6 +1712,166 @@ def test_mou_tuxi_stops_after_two_activations_in_my_turn() -> None:
     run_turns(engine, [Scripted(user), Scripted()], turns=1)
     assert accepted["n"] == 2, "本回合只发动了两次"
     assert asks["n"] == 2, f"两次之后连问都不问（实得 {asks['n']} 次询问）"
+
+
+def test_zhengsu_reward_draw_does_not_rewrite_mingzhi_or_replay_the_tuxi_discard() -> None:
+    """整肃【鸣止】的结算期边界（bug-batch-2026q6 票 08，复现 = 奖励摸牌触发【突袭】）。
+
+    正常弃 2 张异花色（成功）→ 弃牌阶段结束发奖励、摸 2 张 → 【突袭】把刚摸到的 2 张
+    置入弃牌堆。这 2 张**发生在弃牌阶段结束之后**，不得改写已判定的鸣止任务；同时
+    奖励摸牌的重入不能让同一次摸牌 / 同一批 held 牌再跑一遍（旧实现会出现第二次摸牌、
+    ``discard→discard`` 搬牌、重复的座位询问，并把 payload 变成 4/3、6/3）。
+    """
+    spade = next(
+        card_id
+        for card_id, card in enumerate(PACK.deck.cards)
+        if card.suit is Suit.SPADE
+    )
+    heart = next(
+        card_id
+        for card_id, card in enumerate(PACK.deck.cards)
+        if card.suit is Suit.HEART and card_id != spade
+    )
+    club = next(
+        card_id
+        for card_id, card in enumerate(PACK.deck.cards)
+        if card.suit is Suit.CLUB and card_id not in (spade, heart)
+    )
+    extra_spade = next(
+        card_id
+        for card_id, card in enumerate(PACK.deck.cards)
+        if card.suit is Suit.SPADE and card_id not in (spade, heart, club)
+    )
+    used = {spade, heart, club, extra_spade}
+    spares = tuple(
+        card_id
+        for card_id in range(len(PACK.deck.cards))
+        if card_id not in used
+    )[:6]
+    draw1, draw2, filler0, filler1, foe0, foe1 = spares
+    hand = (spade, heart, filler0, filler1)
+    foe_hand = (foe0, foe1)
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=ZHANGLIAO, hp=4, hp_max=4, hand=hand),
+            SeatSpec(hp=4, hp_max=4, hand=foe_hand),
+        ],
+        # 摸牌阶段摸 draw1 / draw2；整肃奖励摸 club / extra_spade（4 张时共 3 种花色）。
+        deck=_deck(draw1, draw2, club, extra_spade, exclude=(*hand, *foe_hand)),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2),
+    )
+    state.player(0).markers = (
+        new_marker(
+            ZhengsuKind.MINGZHI.value,
+            source_seat=0,
+            source_skill_id=ZHENGJUN,
+        ),
+    )
+    engine = Engine.from_state(state, seed=5)
+
+    reward_asks: list[Any] = []
+    tuxi_seat_asks: list[Any] = []
+    tuxi_card_asks: list[Any] = []
+    snapshots: list[tuple[int | None, bool | None, bool | None]] = []
+    discard_answered = False
+
+    def _marker_snapshot() -> tuple[int | None, bool | None, bool | None]:
+        markers = zhengsu_markers(engine.state.player(0))
+        marker = markers[0] if markers else None
+        return (
+            marker.payload if marker else None,
+            succeeded(marker) if marker else None,
+            impossible(marker) if marker else None,
+        )
+
+    def user(query):
+        nonlocal discard_answered
+        if query.kind == QueryKind.DISCARD:
+            discard_answered = True
+            return _find(
+                query,
+                lambda a: isinstance(a, DiscardCards)
+                and {card.card_id for card in a.cards} == {spade, heart},
+            )
+        if query.kind == QueryKind.PLAY_PHASE:
+            return _find(query, lambda a: isinstance(a, EndPhase))
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            if query.skill_id == MOU_TUXI and discard_answered:
+                return _find(
+                    query,
+                    lambda a: isinstance(a, ActivateSkill) and a.skill_id == MOU_TUXI,
+                )
+            return _find(query, lambda a: isinstance(a, Pass))
+        if query.kind == QueryKind.SELECT_CARDS:
+            tuxi_card_asks.append(query)
+            picks = tuple(
+                index for index, slot in enumerate(query.slots) if slot.card is not None
+            )
+            return _find(
+                query,
+                lambda a: isinstance(a, SelectCards) and tuple(a.picks) == picks,
+            )
+        if query.kind == QueryKind.SELECT_OPTIONS:
+            if str(getattr(query, "skill_id", "")).startswith("mou_tuxi:seat"):
+                tuxi_seat_asks.append(query)
+                snapshots.append(_marker_snapshot())
+                return _zl_seat_set(query, (1,))
+        if query.kind == QueryKind.SELECT_OPTION:
+            label = str(getattr(query, "skill_id", ""))
+            if label == "zhengjun:reward":
+                reward_asks.append(query)
+                snapshots.append(_marker_snapshot())
+                return _find(
+                    query,
+                    lambda a: isinstance(a, SelectOption)
+                    and a.choice == "zhengjun:draw_two",
+                )
+            if label == "zhengjun:give":
+                return _find(query, lambda a: isinstance(a, Pass))
+        return None
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+
+    assert discard_answered, "普通弃牌阶段真的发生了"
+    assert len(reward_asks) == 1, f"整肃奖励只问一次：{len(reward_asks)}"
+    assert len(tuxi_card_asks) == 1, "奖励摸牌触发的【突袭】只铺一次选牌面"
+    assert len(tuxi_seat_asks) == 1, f"【突袭】的座位询问不能被重入重问：{len(tuxi_seat_asks)}"
+    assert snapshots[0][1] is True and snapshots[0][2] is False, (
+        "判定时鸣止是成功且仍可能"
+    )
+    assert snapshots == [snapshots[0], snapshots[0]], (
+        f"结算期的额外弃置不得改写已判定的任务 / payload：{snapshots}"
+    )
+
+    moves = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "card_move"
+    ]
+    reward_cards = {club, extra_spade}
+    reward_moves = [
+        record
+        for record in moves
+        if {card.card_id for card in record.cards} & reward_cards
+    ]
+    assert [
+        (record.from_zone.zone, record.to_zone.zone, record.reason)
+        for record in reward_moves
+    ] == [
+        (Zone.DECK, Zone.HAND, MoveReason.DRAW),
+        (Zone.HAND, Zone.DISCARD, MoveReason.DISCARD),
+    ], "奖励牌只搬一次（牌堆→手→弃牌堆）；不得出现 discard→discard 的重复搬牌"
+    draws = [
+        record
+        for record in moves
+        if record.reason is MoveReason.DRAW and record.to_zone.seat == 0
+    ]
+    assert len(draws) == 2, (
+        "摸牌阶段 1 次 + 整肃奖励 1 次；奖励摸牌不得被承载帧重入再摸一遍："
+        f"{[[card.card_id for card in record.cards] for record in draws]}"
+    )
 
 
 def _zl_deng_answers(*, option: str, seat: int = 1):

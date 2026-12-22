@@ -66,6 +66,7 @@ from sgs.skills.zhengsu import (
 from sgs.state import (
     ActivateSkill,
     ArrangeCards,
+    DiscardCards,
     Player,
     EndPhase,
     FrameKind,
@@ -499,6 +500,108 @@ def test_zhengsu_mingzhi_needs_two_discarded_cards_of_different_suits() -> None:
     _one(player, ZhengsuKind.MINGZHI.value)
     note_discard(player, [PACK.deck.cards[spade], PACK.deck.cards[spade]])
     assert not succeeded(_one_marker(player)), "两张同花色 ⇒ 失败"
+
+
+def _distinct_suit_cards(suits: tuple[Suit, ...]) -> tuple[int, ...]:
+    """按花色序取**互不相同**的牌 id（同一花色出现两次时取两张不同的牌）。"""
+    used: set[int] = set()
+    picked: list[int] = []
+    for suit in suits:
+        card_id = next(
+            index
+            for index, card in enumerate(PACK.deck.cards)
+            if card.suit is suit and index not in used
+        )
+        used.add(card_id)
+        picked.append(card_id)
+    return tuple(picked)
+
+
+def test_the_ordinary_discard_phase_keeps_the_mingzhi_card_count_criterion() -> None:
+    """**普通弃牌阶段**的鸣止判据钉死（bug-batch-2026q6 票 08）：花色互不相同 = 张数等于花色数。
+
+    一次弃 4 张、其中 3 种花色（两张同花色）必须失败；4 张 4 花色成功；3 张 2 花色失败。
+    成功才发整肃奖励询问，失败那一支连询问都不产生。判据本身一字不改——本测试只钉住
+    既有 ``succeeded`` 的 ``discarded == popcount(mask)``，防止被误改成"至少两张不同花色"。
+    """
+    cases: tuple[tuple[str, tuple[Suit, ...], bool], ...] = (
+        ("4 张 3 花色", (Suit.SPADE, Suit.HEART, Suit.CLUB, Suit.SPADE), False),
+        ("4 张 4 花色", (Suit.SPADE, Suit.HEART, Suit.CLUB, Suit.DIAMOND), True),
+        ("3 张 2 花色", (Suit.SPADE, Suit.HEART, Suit.SPADE), False),
+    )
+    for label, suits, expected_success in cases:
+        targets = _distinct_suit_cards(suits)
+        # 弃牌阶段先摸 2 张、上限 4：起始手牌 = 要弃的张数 + 2 ⇒ 弃牌询问恰好要 targets 这几张。
+        fillers = tuple(
+            index for index in range(len(PACK.deck.cards)) if index not in targets
+        )[:2]
+        hand = (*targets, *fillers)
+        state = build_state(
+            pack=PACK,
+            seats=[SeatSpec(hp=4, hand=hand), SeatSpec(hp=4)],
+            deck=tuple(
+                index
+                for index in range(len(PACK.deck.cards))
+                if index not in set(hand)
+            ),
+            turn_seat=0,
+        )
+        state.player(0).markers = (
+            new_marker(
+                ZhengsuKind.MINGZHI.value,
+                source_seat=0,
+                source_skill_id=ZHENGJUN,
+            ),
+        )
+        engine = Engine.from_state(state, seed=1)
+        discard_counts: list[int] = []
+        reward_asks: list[str] = []
+
+        class _Driver:
+            def respond(self, query: Any) -> Any:
+                if query.kind == QueryKind.DISCARD:
+                    discard_counts.append(int(query.count))
+                    return next(
+                        action
+                        for action in query.legal_actions
+                        if isinstance(action, DiscardCards)
+                        and {card.card_id for card in action.cards} == set(targets)
+                    )
+                if query.kind == QueryKind.PLAY_PHASE:
+                    return next(
+                        action
+                        for action in query.legal_actions
+                        if isinstance(action, EndPhase)
+                    )
+                if query.kind == QueryKind.SELECT_OPTION:
+                    label = str(getattr(query, "skill_id", ""))
+                    if label == "zhengjun:reward":
+                        reward_asks.append(label)
+                        return next(
+                            action
+                            for action in query.legal_actions
+                            if isinstance(action, SelectOption)
+                            and action.choice == "zhengjun:draw_two"
+                        )
+                    if label == "zhengjun:give":
+                        return next(
+                            action
+                            for action in query.legal_actions
+                            if isinstance(action, Pass)
+                        )
+                for action in query.legal_actions:
+                    if isinstance(action, Pass):
+                        return action
+                return query.legal_actions[0]
+
+        run_turns(engine, [_Driver(), PassPlayer()], turns=1)
+
+        assert discard_counts == [len(targets)], (
+            f"{label}：弃牌阶段只发一次、要弃 {len(targets)} 张：{discard_counts}"
+        )
+        assert reward_asks == (["zhengjun:reward"] if expected_success else []), (
+            f"{label}：成功才发奖励询问；实得 {reward_asks}"
+        )
 
 
 def test_a_virtual_card_counts_but_does_not_break_the_rank_chain() -> None:

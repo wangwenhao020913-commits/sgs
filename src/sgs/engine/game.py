@@ -10465,13 +10465,21 @@ class Engine:
         zhengsu_note_use(player, card)
 
     def _note_zhengsu_discard(self, owner: int | None, cards: Any) -> None:
-        """整肃（鸣止）记一次弃置：只数**当前回合角色自己**在弃牌阶段里的弃置。"""
+        """整肃（鸣止）记一次弃置：只数**当前回合角色自己**在弃牌阶段里的弃置。
+
+        **弃牌阶段结束即关上记账窗口**（bug-batch-2026q6 票 08）：`PHASE_DISCARD_END` 里
+        奖励摸牌触发的【突袭】弃置仍是 `MoveReason.DISCARD`，但已不属于「弃牌阶段内」；
+        此时任务成败已判定、奖励已发，再记只会把成功改写成"不可能 / 失败"。窗口的右界
+        由 :meth:`_phase_discard_end` 在派发前落进 `_turn_data`（阶段体挂起重入也不会丢）。
+        """
         from sgs.skills import zhengsu_note_discard
 
         if owner is None:
             return
         seat = int(owner)
         if self.state.phase is not Phase.DISCARD or self.state.turn_seat != seat:
+            return
+        if self._turn_data.get("discard_phase_over"):
             return
         player = self.state.player(seat)
         if not player.markers:
@@ -12798,7 +12806,13 @@ class Engine:
         与 ``_phase_finish`` 同形：没有注册在该时机上的实例时只落一条时机记录
         （与 ``emit_timing`` 的旧实现逐字节相同），有则惰性建阶段体帧、把"本阶段
         弃置的手牌数"交给钩子条件。【琴音】是第一个消费者。
+
+        **弃牌阶段到此结束**（bug-batch-2026q6 票 08）：先关掉整肃（鸣止）的弃置记账窗口，
+        再派发这个时机。本时机里的奖励摸牌可能触发额外弃置（【突袭】等），它们不属于
+        「弃牌阶段内」，不得改写已经判定的整肃任务（见 :meth:`_note_zhengsu_discard`）。
+        标志住 `_turn_data`：阶段体挂起后承载帧会原地重入，瞬时状态靠不住。
         """
+        self._turn_data["discard_phase_over"] = True
         return self._dispatch_phase_body(
             Timing.PHASE_DISCARD_END,
             "phase_discard_end",
