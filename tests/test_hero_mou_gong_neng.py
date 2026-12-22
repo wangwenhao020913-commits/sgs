@@ -56,6 +56,7 @@ HUANSHI = "hero.mou_zhugejin.huanshi"
 HONGYUAN = "hero.mou_zhugejin.hongyuan"
 MINGZHE = "hero.mou_zhugejin.mingzhe"
 JIE_FANJIAN = "hero.jie_zhouyu.fanjian"
+ZHIHENG = "hero.sunquan.zhiheng"
 
 INDULGENCE = cards_of_type(PACK, "indulgence")[0]
 BARBARIAN = cards_of_type(PACK, "barbarian_invasion")[0]
@@ -2383,3 +2384,83 @@ def test_mou_wusheng_draw_announce_is_not_duplicated_for_a_converted_slash() -> 
         event for event in engine.skill_activations if event.skill_id == MOU_WUSHENG
     ]
     assert len(events) == 1, f"同一次转化使用只公告一次（实得 {len(events)} 次）"
+
+
+def test_zhiheng_cross_zone_discard_is_one_operation() -> None:
+    """票 09：制衡弃"手牌一张 + 装备一张"仍是**一条操作、一次 ``MOVE_AFTER`` 派发**。
+
+    本票只把清俭 / 英魂 / 界放逐② / 威临四处手写按区循环迁到 ``_move_by_source``；
+    制衡早已走该实现，这里补一条跨区回归，确认不是本轮引入的单操作行为。
+    """
+    hand = cards_of_type(PACK, "peach")[0]
+    equip = cards_of_type(PACK, "chitu")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="sunquan", hand=(hand,), equip=(equip,)),
+            SeatSpec(hero=HERO),
+        ],
+        deck=_deck(exclude=(hand, equip)),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    activated = False
+
+    def play(query):
+        nonlocal activated
+        if (
+            query.kind == QueryKind.PLAY_PHASE
+            and query.actor == 0
+            and not activated
+        ):
+            activated = True
+            return ActivateSkill(
+                skill_id=ZHIHENG,
+                picks=(hand, equip),
+                choices=(),
+                answers_seq=query.seq,
+            )
+        return None
+
+    players = [
+        Scripted(play),
+        Scripted(lambda query: _confirm(query, skill="hongyuan:activate_loss")),
+    ]
+    run_until(
+        engine,
+        players,
+        lambda e: hand in e.state.discard
+        and equip in e.state.discard
+        and not e.stack,
+    )
+
+    moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.DISCARD
+        and record.from_zone.seat == 0
+    ]
+    assert len(moves) == 2, "按来源区两条 card_move（手牌一条 / 装备一条）"
+    assert {record.from_zone.zone for record in moves} == {Zone.HAND, Zone.EQUIP}
+    assert all(record.owner == 0 for record in moves)
+
+    asks = [
+        record
+        for record in engine.records
+        if record.kind == "query"
+        and str(getattr(record.query, "skill_id", "")).startswith(
+            "hongyuan:activate_loss"
+        )
+    ]
+    assert len(asks) == 1, "跨区一次失去 2 张 ⇒ 弘援② 只被问一次"
+
+    dispatches = [
+        record
+        for record in engine.records
+        if record.kind == "timing"
+        and record.timing is Timing.MOVE_AFTER
+        and any(card.card_id in {hand, equip} for card in record.cards)
+    ]
+    assert len(dispatches) == 1, "整批一次 MOVE_AFTER 派发"
