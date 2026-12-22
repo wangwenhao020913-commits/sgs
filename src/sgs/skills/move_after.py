@@ -69,7 +69,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sgs.data import Color, SkillType, card_category, hero_skill_id
-from sgs.effects import CarrierKind, FinalZone, behavior_for, locate
+from sgs.effects import CarrierKind, FinalZone, behavior_for
 from sgs.resolution import Control
 from sgs.state import (
     Cause,
@@ -93,6 +93,7 @@ from .catalog import (
     SkillInstance,
     SkillSource,
     SkillSourceKind,
+    _move_by_source,
     dispatch_timing,
     mark_skill_used_this_turn,
     resolve_instances,
@@ -583,14 +584,12 @@ _QINGJIAN_REVEALED_KEY = "qingjian_revealed"
 """帧私有：那批牌已经展示过（重入不重复落 ``card_reveal``）。"""
 
 _QINGJIAN_GROUPS_KEY = "qingjian_groups"
-"""帧私有：选中的牌按**来源区域**分组后的 ``[(zone, (card_id, ...)), ...]``。
+"""帧私有：交出那批牌的移动游标命名空间（交给 :func:`_move_by_source` 的 ``key``）。
 
-``move_card`` 一次只能有一个来源区（手牌 / 装备区各一批）；分组也在帧内定格，
-重入不重算。
+手牌 / 装备区按来源区分组、plan / done 两个游标都住在这条前缀下（
+``qingjian_groups:plan`` / ``qingjian_groups:done``）：分组在帧内定格，重入不重算；
+``begin_operation`` / ``end_operation`` 把整批登记成**一条操作、一次派发**。
 """
-
-_QINGJIAN_MOVED_KEY = "qingjian_moved"
-"""帧私有：已搬完的来源组数（搬牌内联挂起后据此续搬，不重搬已完成的组）。"""
 
 
 def _other_alive_seats(
@@ -834,28 +833,20 @@ def _qingjian_effect(host: Any, frame: Any, answers: Any) -> Any:
         # 手牌 + 装备混选时按区分组）。
         host.reveal_cards(frame, owner, state.refs(cards))
     if not frame.data.get(_QINGJIAN_GIVEN_KEY):
-        groups = frame.data.get(_QINGJIAN_GROUPS_KEY)
-        if groups is None:
-            buckets: dict[Zone, list[int]] = {}
-            for card_id in cards:
-                buckets.setdefault(locate(state, card_id).zone, []).append(card_id)
-            groups = tuple((zone, tuple(ids)) for zone, ids in buckets.items())
-            frame.data[_QINGJIAN_GROUPS_KEY] = groups
-        moved = int(frame.data.get(_QINGJIAN_MOVED_KEY, 0))
-        while moved < len(groups):
-            _zone, card_ids = groups[moved]
-            control = host.move_in_frame(
+        if (
+            _move_by_source(
+                host,
                 frame,
-                state.refs(card_ids),
+                cards,
                 to_zone=ZoneRef(Zone.HAND, target),
-                reason=MoveReason.PUT,
                 owner=target,
+                key=_QINGJIAN_GROUPS_KEY,
+                reason=MoveReason.PUT,
                 actor=owner,
             )
-            if control == "stay":
-                return "stay"
-            moved += 1
-            frame.data[_QINGJIAN_MOVED_KEY] = moved
+            == "stay"
+        ):
+            return "stay"
         frame.data[_QINGJIAN_GIVEN_KEY] = True
     if not frame.data.get(_QINGJIAN_BONUS_KEY):
         frame.data[_QINGJIAN_BONUS_KEY] = True

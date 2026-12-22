@@ -68,6 +68,7 @@ from sgs.skills.catalog import (
     MATCH_OWNER_KEY,
     Hook,
     SkillDef,
+    _move_by_source,
     instance_key,
     limited_skill_used,
     mark_limited_skill_used,
@@ -628,15 +629,12 @@ _WEILIN_GIVEN = "weilin_given"
 _WEILIN_CHOICE = "weilin_choice"
 """当前收牌者的二选一答案（一收一个游标）。"""
 
-_WEILIN_GROUPS = "weilin_groups"
-"""帧私有：选项①要交出的牌，按**来源区**分组的定格清单（``((ZoneRef, (card_id, …)), …)``）。
+_WEILIN_MATCHED = "weilin_matched"
+"""帧私有：选项①要交出的牌 id **定格清单**（手牌 + 装备区里与收到牌同色的那些）。
 
-手牌 + 装备区是两个区，``move_card`` 只认同一个来源区域 ⇒ 分组逐条搬（用户 2026-12-07
-报障：选了①却没交出牌）。定格 = "展示自己所有牌"指的是**那一刻**的牌。
+定格 = "展示自己所有牌"指的是**那一刻**的牌。来源区分组与已搬完成组的游标交给
+:func:`_move_by_source`（用户 2026-12-07 报障：选了①却没交出牌；票 09 起整批一条操作）。
 """
-
-_WEILIN_MOVED = "weilin_moved"
-"""帧私有：上面那组分群里**已经搬完**的组数（挂起续跑游标）。"""
 
 _WEILIN_DONE = "weilin_done"
 """当前收牌者的二选一已经结算完（交出下一张）。"""
@@ -822,41 +820,36 @@ def _weilin_choice_for(host: Any, frame: Any, seat: int, anchor: Any) -> Any:
             # 牌面是「展示自己所有牌」、没写"依次展示" ⇒ 一次全展示：手牌 / 装备区各一条
             # `show`，各带该区全部牌（来源区不同，`Engine.reveal_cards` 按区分组）。
             host.reveal_cards(frame, seat, state.refs((*player.hand, *player.equip)))
-        # 要交的牌在**首次进入**时定格（手牌 + 装备区两个区），并按**来源区**分组：
-        # ``move_card`` 只认同一个来源区域，手牌 + 装备区混在一批里会抛
-        # ``一次 move_card 只能有一个来源区域``（报障的根因）。分组 + 游标住帧私有，
-        # 与 ``Engine._move_virtual_sources`` / 主公弃牌同一姿态：每组各一条 ``card_move``，
-        # 挂起续跑不重搬（尚未前进的那组由 ``_OPERATION_CURSOR`` 挡掉）。
-        groups = frame.data.get(_WEILIN_GROUPS)
-        if groups is None:
-            found: list[tuple[ZoneRef, tuple[int, ...]]] = []
-            for source_ref in (ZoneRef(Zone.HAND, seat), ZoneRef(Zone.EQUIP, seat)):
-                ids = tuple(
-                    int(card_id)
-                    for card_id in state.zone(source_ref)
-                    if state.card(card_id).color is not None
-                    and state.card(card_id).color == anchor.color
-                )
-                if ids:
-                    found.append((source_ref, ids))
-            groups = tuple(found)
-            frame.data[_WEILIN_GROUPS] = groups
+        # 要交的牌在**首次进入**时定格（手牌 + 装备区两个区），再交给 `_move_by_source`
+        # 按**来源区**分组、整批登记成**一条操作**：``move_card`` 只认同一个来源区域，
+        # 手牌 + 装备区混在一批里会抛 ``一次 move_card 只能有一个来源区域``（报障的根因）。
+        # 每组各一条 ``card_move``，``MOVE_AFTER`` 在全部落地之后只派发一次；plan / done
+        # 游标让挂起续跑不重搬。
+        matched = frame.data.get(_WEILIN_MATCHED)
+        if matched is None:
+            matched = tuple(
+                int(card_id)
+                for source_ref in (ZoneRef(Zone.HAND, seat), ZoneRef(Zone.EQUIP, seat))
+                for card_id in state.zone(source_ref)
+                if state.card(card_id).color is not None
+                and state.card(card_id).color == anchor.color
+            )
+            frame.data[_WEILIN_MATCHED] = matched
         given_to = int(frame.data["source"])
-        moved = int(frame.data.get(_WEILIN_MOVED, 0))
-        while moved < len(groups):
-            _source_ref, card_ids = groups[moved]
-            control = host.move_in_frame(
+        if (
+            _move_by_source(
+                host,
                 frame,
-                state.refs(card_ids),
+                matched,
                 to_zone=ZoneRef(Zone.HAND, given_to),
-                reason=MoveReason.PUT,
                 owner=given_to,
+                key="weilin:give:move",
+                reason=MoveReason.PUT,
                 actor=seat,
             )
-            if control == "stay":
-                return "stay"
-            moved += 1
-            frame.data[_WEILIN_MOVED] = moved
+            == "stay"
+        ):
+            return "stay"
         frame.data[_WEILIN_DONE] = True
         return None
     return None
@@ -920,8 +913,7 @@ def weilin_effect(host: Any, frame: Any, answers: Any) -> Any:
         frame.data.pop(_WEILIN_CHOICE, None)
         frame.data.pop(_WEILIN_DONE, None)
         frame.data.pop("weilin_reveal", None)
-        frame.data.pop(_WEILIN_GROUPS, None)
-        frame.data.pop(_WEILIN_MOVED, None)
+        frame.data.pop(_WEILIN_MATCHED, None)
         frame.data.pop("weilin_flipped", None)
         frame.data.pop("weilin_hp", None)
         if given < len(assigned):

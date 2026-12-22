@@ -2392,3 +2392,103 @@ def test_jie_yiji_draws_only_after_the_activation_is_accepted():
     assert min(index for index, _card_id in draws) > min(accepted), (
         "记录序：DRAW 在**接受**之后（改前它在第一问之前）"
     )
+
+
+def test_jie_fangzhu_cross_zone_discard_is_one_operation() -> None:
+    """票 09：界【放逐】②弃"手牌一张 + 装备一张" ⇒ **一条操作、一次 ``MOVE_AFTER`` 派发**。
+
+    记录流仍按来源区两条 ``card_move``；座位 2 的【弘援】② 只被问一次（整批 2 张失去）。
+    旧实现按区手写循环 ⇒ 两条操作各 1 张 ⇒ 弘援② 不触发、时机被派发两次。
+    """
+    hand = _cards("dodge")[0]
+    equip = cards_of_type(PACK, "chitu")[0]
+    slash = _cards("slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=(hand,), equip=(equip,)),
+            SeatSpec(hero="jie_caopi_mobile", hp=4, hp_max=5),
+            SeatSpec(hp=4, hero="mou_zhugejin"),
+        ],
+        deck=_deck_excluding(hand, equip, slash),
+        processing=(slash,),
+    )
+    engine = Engine.from_state(state, seed=7)
+
+    def target_select(query, _index):
+        if query.kind == "SELECT_OPTION":
+            return next(
+                action
+                for action in query.legal_actions
+                if isinstance(action, SelectOption)
+                and str(action.choice) == "fangzhu_discard_hp"
+            )
+        return next(
+            action
+            for action in query.legal_actions
+            if isinstance(action, SelectCards) and len(action.picks) == 2
+        )
+
+    def caopi_select(query, _index):
+        if query.kind == "SELECT_OPTION":
+            return next(
+                action
+                for action in query.legal_actions
+                if isinstance(action, SelectOption)
+                and str(action.choice) == "seat:0"
+            )
+        return _pass_or_first(query)
+
+    players = [
+        Scripted(select=target_select),
+        Scripted(select=caopi_select),
+        Scripted(),
+    ]
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        _damage_frame(state, slash, amount=1, source=0),
+        timing=Timing.DAMAGE_DEAL,
+    )
+    _advance(
+        engine,
+        players,
+        lambda e: any(
+            record.kind == "timing" and record.timing is Timing.DAMAGE_END
+            for record in e.records
+        ),
+    )
+
+    moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.DISCARD
+        and record.from_zone.seat == 0
+        and record.to_zone == ZoneRef(Zone.DISCARD)
+    ]
+    assert len(moves) == 2, "按来源区两条 card_move（手牌一条 / 装备一条）"
+    assert {record.from_zone.zone for record in moves} == {Zone.HAND, Zone.EQUIP}
+    assert all(record.owner == 0 for record in moves), "归属 = 弃置者（座位 0）"
+    assert hand in engine.state.discard and equip in engine.state.discard
+    assert equip not in engine.state.player(0).equip
+
+    asks = [
+        record
+        for record in engine.records
+        if record.kind == "query"
+        and str(getattr(record.query, "skill_id", "")).startswith(
+            "hongyuan:activate_loss"
+        )
+    ]
+    assert len(asks) == 1, "跨区一次失去 2 张 ⇒ 弘援② 只被问一次"
+
+    dispatches = [
+        record
+        for record in engine.records
+        if record.kind == "timing"
+        and record.timing is Timing.MOVE_AFTER
+        and any(card.card_id in {hand, equip} for card in record.cards)
+    ]
+    assert len(dispatches) == 1, "整批一次 MOVE_AFTER 派发"
+    assert dispatches[0].actor == 0, "操使者 = 弃置者（座位 0）"
