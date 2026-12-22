@@ -1017,10 +1017,17 @@ class _JieFanjianDriver:
         return _pass_or_first(query)
 
 
-def _jie_fanjian_engine(*, choice: str):
+def _jie_fanjian_engine(
+    *,
+    choice: str,
+    target_equip: tuple[int, ...] = (),
+    target_judge: tuple[int, ...] = (),
+):
     """座位 0 = 界周瑜（反间），座位 1 = 目标（手里有同花色 + 异花色各一张）。
 
-    座位 0 的出牌阶段里发动反间：交出一张**红桃**给座位 1。
+    座位 0 的出牌阶段里发动反间：交出一张**红桃**给座位 1。``target_equip`` /
+    ``target_judge`` 给目标摆上装备区 / 判定区的牌（票 07：弃置口径要覆盖装备区、
+    不覆盖判定区）。
     """
     given = _heart_card()
     other = _spade_card(exclude={given})
@@ -1030,9 +1037,20 @@ def _jie_fanjian_engine(*, choice: str):
         pack=PACK,
         seats=[
             SeatSpec(hand=(given, other)),
-            SeatSpec(hand=(same_suit, different_suit)),
+            SeatSpec(
+                hand=(same_suit, different_suit),
+                equip=target_equip,
+                judge=target_judge,
+            ),
         ],
-        deck=_deck_excluding(given, other, same_suit, different_suit),
+        deck=_deck_excluding(
+            given,
+            other,
+            same_suit,
+            different_suit,
+            *target_equip,
+            *target_judge,
+        ),
         turn_seat=0,
     )
     state.player(0).granted_skills.append(JIE_FANJIAN)
@@ -1079,6 +1097,75 @@ def test_jie_fanjian_choice_one_discards_every_card_of_the_same_suit():
     assert different_suit in engine.state.player(1).hand, "异花色留下"
     assert engine.state.player(1).hp == 4, "选①不掉体力"
     assert engine.state.player(1).hand == [different_suit]
+
+
+def test_jie_fanjian_choice_one_discards_same_suit_equipment_but_not_judge_zone():
+    """票 07：目标**手牌 + 装备区**的同花色牌都弃置；判定区的同花色牌不算。
+
+    展示记录仍只包含手牌（不把装备并进 ``show``）；跨区弃置按来源区仍拆成两条
+    ``card_move``（手牌一条 / 装备一条），但属于同一条操作（由弘援②的用例钉住）。
+    """
+    heart_equip = cards_of_type(PACK, "chitu")[0]  # ♥5
+    spade_equip = cards_of_type(PACK, "double_sword")[0]  # ♠2
+    heart_judge = cards_of_type(PACK, "indulgence")[0]  # ♥6
+    assert PACK.deck.cards[heart_equip].suit is Suit.HEART
+    assert PACK.deck.cards[spade_equip].suit is Suit.SPADE
+    assert PACK.deck.cards[heart_judge].suit is Suit.HEART
+    engine, _driver, given, same_suit, different_suit = _jie_fanjian_engine(
+        choice="discard_suit",
+        target_equip=(heart_equip, spade_equip),
+        target_judge=(heart_judge,),
+    )
+    target = engine.state.player(1)
+
+    assert given in engine.state.discard
+    assert same_suit in engine.state.discard
+    assert heart_equip in engine.state.discard, "装备区同花色装备也弃置"
+    assert spade_equip in target.equip, "异花色装备留下"
+    assert heart_judge in target.judge, "判定区同花色牌不算（用户 2026-12-22 口径）"
+    assert target.hand == [different_suit], "手牌里只剩异花色"
+    assert target.equip == [spade_equip]
+    assert target.judge == [heart_judge]
+
+    shows = [
+        record
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "show"
+    ]
+    revealed = {card.card_id for record in shows for card in record.cards}
+    assert heart_equip not in revealed, "展示只展示手牌，不扩到装备区"
+    assert heart_judge not in revealed
+    target_shows = [
+        record
+        for record in shows
+        if record.from_zone == ZoneRef(Zone.HAND, 1)
+    ]
+    assert len(target_shows) == 1, "目标的全部手牌仍是一条 show"
+    assert {card.card_id for card in target_shows[0].cards} == {
+        same_suit,
+        different_suit,
+        given,
+    }, "目标展示的仍是这一刻的三张手牌"
+
+    discards = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.DISCARD
+        and record.to_zone == ZoneRef(Zone.DISCARD)
+    ]
+    assert len(discards) == 2, (
+        f"按来源区拆成两条 card_move（手牌 / 装备各一条）；实得 {len(discards)} 条"
+    )
+    by_from = {
+        record.from_zone: {card.card_id for card in record.cards}
+        for record in discards
+    }
+    assert by_from == {
+        ZoneRef(Zone.HAND, 1): {given, same_suit},
+        ZoneRef(Zone.EQUIP, 1): {heart_equip},
+    }, "判定区那张既不在弃牌记录里，也没有离开判定区"
 
 
 def test_jie_fanjian_choice_two_loses_one_hp_and_keeps_the_cards():
