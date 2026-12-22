@@ -11338,6 +11338,155 @@ check("㉿P7 提交的正是 seat:2 那条原候选",
           ui.state.liveView = null;
         }
       }
+
+      /* ---- bug-batch 2026q6 票 04（用户 2026-12-22 报障）：额外手牌区刷新滞后 ----
+       *
+       * 契约：只改 `player.deck_top`（鹰视顶牌）/ `player.borrowed_hand`（借来的手牌）/
+       * 铃（`hero_zones` 的 `hand_equivalent` 区）时，`#t-hand-extra` 当场重画；真手牌、
+       * `hero_zones`、容器宽度都不变时**真手牌行不重建**（节点身份不变 ⇒ 悬停 / 选中态不丢）。
+       * 额外区的条目由 `table.js:extraHandEntries` 唯一派生、渲染与指纹同读，
+       * 指纹是额外区自己的（`table.js:extraHandRenderKey`），不是真手牌指纹的附庸。 */
+      {
+        const selfPlayer = (view) => view.snapshot.players.find((item) => item.seat === 0);
+        const extraIds = () => Array.from(extra.children).map((slot) => {
+          const chip = descendants(
+            slot, (node) => node.getAttribute("data-card-id") !== undefined)[0];
+          return chip ? String(chip.getAttribute("data-card-id")) : "";
+        });
+        const extraTags = () => Array.from(extra.children).map((slot) => {
+          const tag = descendants(slot, (node) => node.classList.contains("extra-tag"))[0];
+          return tag ? tag.textContent : "";
+        });
+        const borrowedGroup = (source, sourceName, ids) => ({
+          skill_id: "hero.bingshi_lusu.haoshi", skill_name: "好施",
+          source, source_name: sourceName, count: ids.length,
+          cards: ids.map((id) => synthCard(id, "杀")), hand_equivalent: true,
+        });
+        pin();
+        const view = viewZones([]);
+        selfPlayer(view).deck_top = null;
+        selfPlayer(view).borrowed_hand = null;
+        ui.state.view = view;
+        ui.resetSelection();
+        ui.renderTable();
+        const handNodes = Array.from(hand.children);
+        const handKeyAtStart = hand.dataset.renderKey;
+        const handUntouched = () => {
+          const now = Array.from(hand.children);
+          return now.length === handNodes.length
+            && now.every((node, index) => node === handNodes[index]);
+        };
+        check("U-HX-12a 起始：额外区空 ⇒ hidden；8 张手牌已画好",
+          extra.hidden === true && extra.children.length === 0 && handNodes.length === 8,
+          `hidden=${extra.hidden} 额外=${extra.children.length} 手牌=${handNodes.length}`);
+
+        // 鹰视 1 级：牌堆顶**看得见**但还不能当手牌用 ⇒ 载荷没有 hand_equivalent ⇒ 不进额外区。
+        selfPlayer(view).deck_top = {
+          skill_id: "hero.feng_simayi.yingshi", skill_name: "鹰视", count: 2,
+          cards: [synthCard(31, "杀"), synthCard(32, "闪")],
+        };
+        ui.renderTable();
+        check("U-HX-12b 鹰视 1 级（无 hand_equivalent）仍不进额外区；真手牌行不重建",
+          extra.hidden === true && extra.children.length === 0
+            && handUntouched() && hand.dataset.renderKey === handKeyAtStart,
+          `hidden=${extra.hidden} 额外=${extra.children.length} 手牌同节点=${handUntouched()} `
+            + `key同=${hand.dataset.renderKey === handKeyAtStart}`);
+
+        // 鹰视 2 级出现（hand_equivalent）：只改 deck_top、手牌 / 宽度 / hero_zones 都没动。
+        selfPlayer(view).deck_top = {
+          skill_id: "hero.feng_simayi.yingshi", skill_name: "鹰视", count: 2,
+          cards: [synthCard(31, "杀"), synthCard(32, "闪")], hand_equivalent: true,
+        };
+        ui.renderTable();
+        check("U-HX-12c 鹰视 1→2 级：deck_top 单独变化 ⇒ 额外区当场出现两张、标签「鹰视」；真手牌行不重建",
+          extra.hidden === false
+            && JSON.stringify(extraIds()) === JSON.stringify(["31", "32"])
+            && extraTags().every((text) => text === "鹰视")
+            && handUntouched() && hand.dataset.renderKey === handKeyAtStart,
+          `ids=${JSON.stringify(extraIds())} tags=${JSON.stringify(extraTags())} `
+            + `手牌同节点=${handUntouched()} key同=${hand.dataset.renderKey === handKeyAtStart}`);
+
+        // 换牌（张数不变 ⇒ 容器宽度不变）：同一张牌位从 32 换成 33。
+        selfPlayer(view).deck_top = {
+          skill_id: "hero.feng_simayi.yingshi", skill_name: "鹰视", count: 2,
+          cards: [synthCard(31, "杀"), synthCard(33, "桃")], hand_equivalent: true,
+        };
+        ui.renderTable();
+        check("U-HX-12d 鹰视顶牌换牌（同张数）：额外区当场换成 31/33；真手牌行不重建",
+          JSON.stringify(extraIds()) === JSON.stringify(["31", "33"])
+            && handUntouched() && hand.dataset.renderKey === handKeyAtStart,
+          `ids=${JSON.stringify(extraIds())} 手牌同节点=${handUntouched()}`);
+
+        // 2 → 1 张。
+        selfPlayer(view).deck_top = {
+          skill_id: "hero.feng_simayi.yingshi", skill_name: "鹰视", count: 1,
+          cards: [synthCard(31, "杀")], hand_equivalent: true,
+        };
+        ui.renderTable();
+        check("U-HX-12e 鹰视 2→1 张：额外区当场剩一张；真手牌行不重建",
+          JSON.stringify(extraIds()) === JSON.stringify(["31"])
+            && handUntouched() && hand.dataset.renderKey === handKeyAtStart,
+          `ids=${JSON.stringify(extraIds())} 手牌同节点=${handUntouched()}`);
+
+        // 置 null（鹰视失效 / 顶牌用完）。
+        selfPlayer(view).deck_top = null;
+        ui.renderTable();
+        check("U-HX-12f 鹰视 deck_top 置 null：额外区整块 hidden；真手牌行不重建",
+          extra.hidden === true && extra.children.length === 0
+            && handUntouched() && hand.dataset.renderKey === handKeyAtStart,
+          `hidden=${extra.hidden} 额外=${extra.children.length} 手牌同节点=${handUntouched()}`);
+
+        // 借来的手牌：增加 / 减少 / 来源换人（标签变）/ 来源阵亡（服务端收回 ⇒ null）。
+        selfPlayer(view).borrowed_hand = [borrowedGroup(1, "张飞", [41, 42])];
+        ui.renderTable();
+        check("U-HX-13a 借来的手牌出现：只改 borrowed_hand ⇒ 额外区当场出现 41/42、标签「好施·张飞」；真手牌行不重建",
+          JSON.stringify(extraIds()) === JSON.stringify(["41", "42"])
+            && extraTags().every((text) => text === "好施·张飞")
+            && handUntouched() && hand.dataset.renderKey === handKeyAtStart,
+          `ids=${JSON.stringify(extraIds())} tags=${JSON.stringify(extraTags())} `
+            + `手牌同节点=${handUntouched()}`);
+
+        selfPlayer(view).borrowed_hand = [borrowedGroup(1, "张飞", [41])];
+        ui.renderTable();
+        check("U-HX-13b 借来的手牌减少（来源手牌变少）：额外区当场只剩 41；真手牌行不重建",
+          JSON.stringify(extraIds()) === JSON.stringify(["41"])
+            && handUntouched() && hand.dataset.renderKey === handKeyAtStart,
+          `ids=${JSON.stringify(extraIds())} 手牌同节点=${handUntouched()}`);
+
+        selfPlayer(view).borrowed_hand = [borrowedGroup(2, "貂蝉", [41])];
+        ui.renderTable();
+        check("U-HX-13c 借牌来源换人（同牌、标签变）：额外区标签当场变「好施·貂蝉」；真手牌行不重建",
+          JSON.stringify(extraIds()) === JSON.stringify(["41"])
+            && extraTags().every((text) => text === "好施·貂蝉")
+            && handUntouched() && hand.dataset.renderKey === handKeyAtStart,
+          `tags=${JSON.stringify(extraTags())} 手牌同节点=${handUntouched()}`);
+
+        selfPlayer(view).borrowed_hand = null;
+        ui.renderTable();
+        check("U-HX-13d 借牌来源阵亡（服务端收回 borrowed_hand）：额外区整块 hidden；真手牌行不重建",
+          extra.hidden === true && extra.children.length === 0
+            && handUntouched() && hand.dataset.renderKey === handKeyAtStart,
+          `hidden=${extra.hidden} 额外=${extra.children.length} 手牌同节点=${handUntouched()}`);
+
+        // 铃（hero_zones）内容变化同样只重画额外区：旧实现把它塞在 handRenderKey 里，
+        // 会连带把真手牌整行重建（悬停态丢失）。
+        selfPlayer(view).hero_zones = [zoneOf([21, 22])];
+        ui.renderTable();
+        check("U-HX-14a 铃出现（只改 hero_zones）：额外区当场画出 21/22；真手牌行**不**重建",
+          JSON.stringify(extraIds()) === JSON.stringify(["21", "22"])
+            && extraTags().every((text) => text === "锦帆")
+            && handUntouched() && hand.dataset.renderKey === handKeyAtStart,
+          `ids=${JSON.stringify(extraIds())} 手牌同节点=${handUntouched()} `
+            + `key同=${hand.dataset.renderKey === handKeyAtStart}`);
+
+        selfPlayer(view).hero_zones = [zoneOf([21, 23])];
+        ui.renderTable();
+        check("U-HX-14b 铃换牌（同张数、只改 hero_zones）：额外区当场换成 21/23；真手牌行不重建",
+          JSON.stringify(extraIds()) === JSON.stringify(["21", "23"])
+            && handUntouched() && hand.dataset.renderKey === handKeyAtStart,
+          `ids=${JSON.stringify(extraIds())} 手牌同节点=${handUntouched()} `
+            + `key同=${hand.dataset.renderKey === handKeyAtStart}`);
+      }
     } finally {
       ui.state.view = saved.view;
       ui.state.keepMode = saved.keepMode;
@@ -40748,6 +40897,96 @@ check("VT-07e 收尾干净：无存档、本地预设已删",
     ui.state.effectCards = [];
     ui.state.revealedCards = [];
     ui.resetSelection();
+  }
+}
+
+/* ---- bug-batch 2026q6 票 04：`/answer` 与观战「继续」都带显示事实投递游标 ----
+ *
+ * 服务端 `_display_after` 按**投递计数**切 `display_facts`；不带 `display` 就是缺省 0 ⇒
+ * 每次提交都重发本局全部历史事实（旧事实挂到本批第一条记录重复应用）。`fetchView` 已经
+ * 带这个游标，`submitAction` / `watchContinue` 是同一通道上缺的两处。这里用「不存在的
+ * 会话」让请求照发、404 被前端吃掉（只读 URL，不碰真实会话状态）。 */
+{
+  const saved = {
+    sessionId: ui.state.sessionId,
+    view: ui.state.view,
+    cursor: ui.state.cursor,
+    logSeq: ui.state.logSeq,
+    displaySeq: ui.state.displaySeq,
+    submitBusy: ui.state.submitBusy,
+    selectedOption: ui.state.selectedOption,
+    focusCardId: ui.state.focusCardId,
+    picks: ui.state.picks.slice(),
+    selectedTargets: ui.state.selectedTargets.slice(),
+    preactivation: ui.state.preactivation,
+  };
+  try {
+    // ① 普通提交：合成出牌阶段 + 唯一候选 ⇒ `submitAction` 真的发出 `/answer`。
+    const playPending = {
+      kind: "PLAY_PHASE", actor: 0, seq: 8401, prompt: "出牌阶段",
+      legal_actions: [{
+        kind: "UseCard", answers_seq: 8401, card: synthCard(8401, "杀"), targets: [],
+      }],
+      candidate_index: {}, virtual_index: {}, option_seats: {}, context: null,
+    };
+    ui.state.sessionId = "u-display-cursor-missing";
+    ui.state.view = synthView(playPending);
+    ui.state.cursor = 8400;
+    ui.state.logSeq = 5;
+    ui.state.displaySeq = 37;
+    ui.state.submitBusy = false;
+    ui.state.playback = null;
+    ui.resetSelection();
+    ui.state.selectedOption = 0;
+    const beforeAnswer = calls.length;
+    await ui.submitAction();
+    const answerCall = calls.slice(beforeAnswer).find((call) => call.path.includes("/answer"));
+    const expectedAnswer = "/api/sessions/u-display-cursor-missing/answer"
+      + "?after=8400&logs=5&display=37";
+    check("U-DSP-01 普通提交 `/answer` 带当前 displaySeq（与 fetchView 同一条投递游标）",
+      !!answerCall && answerCall.path === expectedAnswer,
+      `path=${answerCall && answerCall.path} 期望=${expectedAnswer}`);
+
+    // ② 观战「继续」：也走 `/answer`，但 URL 在 watch.js 自己那条里（手写 `post`）。
+    const watchView = {
+      ...synthView(null),
+      watch: { paused: true, action: { kind: "Pass" }, caption: "观战题注", detail: "观战详情" },
+    };
+    ui.state.view = watchView;
+    ui.state.cursor = 8500;
+    ui.state.logSeq = 6;
+    ui.state.displaySeq = 43;
+    ui.state.submitBusy = false;
+    const watchButton = $("t-watch-continue");
+    const beforeWatch = calls.length;
+    const watchHandler = (watchButton.listeners.click || [])[0];
+    const watchPending = watchHandler ? watchHandler({ target: watchButton }) : null;
+    if (watchPending && typeof watchPending.then === "function") await watchPending;
+    const watchCall = calls.slice(beforeWatch).find((call) => call.path.includes("/answer"));
+    const expectedWatch = "/api/sessions/u-display-cursor-missing/answer"
+      + "?after=8500&logs=6&display=43";
+    check("U-DSP-02 观战「继续」的 `/answer` 也带当前 displaySeq",
+      !!watchCall && watchCall.path === expectedWatch,
+      `path=${watchCall && watchCall.path} 期望=${expectedWatch}`);
+  } finally {
+    ui.state.sessionId = saved.sessionId;
+    ui.state.view = saved.view;
+    ui.state.cursor = saved.cursor;
+    ui.state.logSeq = saved.logSeq;
+    ui.state.displaySeq = saved.displaySeq;
+    ui.state.submitBusy = saved.submitBusy;
+    ui.state.selectedOption = saved.selectedOption;
+    ui.state.focusCardId = saved.focusCardId;
+    ui.state.picks = saved.picks;
+    ui.state.selectedTargets = saved.selectedTargets;
+    ui.state.preactivation = saved.preactivation;
+    ui.state.playback = null;
+    if (typeof ui.resetAskChoice === "function") ui.resetAskChoice();
+    const watchButton = $("t-watch-continue");
+    if (watchButton) {
+      watchButton.disabled = false;
+      watchButton.hidden = true;
+    }
   }
 }
 

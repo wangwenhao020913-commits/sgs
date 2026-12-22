@@ -607,7 +607,7 @@ async function submitAction(restoreSelection = null) {
   state.submitBusy = true;
   try {
     const body = await post(
-      `/api/sessions/${state.sessionId}/answer?after=${state.cursor}&logs=${state.logSeq}`,
+      `/api/sessions/${state.sessionId}/answer?after=${state.cursor}&logs=${state.logSeq}&display=${Number(state.displaySeq) || 0}`,
       { action },
     );
     state.submitBusy = false;
