@@ -2026,11 +2026,13 @@ def charge_capability(state: GameState, seat: int) -> ChargePool | None:
 
 
 def charge_cap(state: GameState, seat: int, total: int | None = None) -> int:
-    """``seat`` 的蓄力点上限 = ``ceil(Σy / 2**k)``（k = :attr:`Player.charge_cap_halvings`）。
+    """``seat`` 的蓄力点上限 = ``ceil(Σy / 2**k) + bonus``。
 
+    ``k`` = :attr:`Player.charge_cap_halvings`，``bonus`` = :attr:`Player.charge_cap_bonus`。
     ``total`` 缺省现算（与 :func:`charge_capability` 同一份实例集合）；给定时只做修正，
     供测试直接对账。**纯函数**：不写状态、不看点数。向上取整用整数运算
-    （``-(-a // b)``），``Σy = 0`` / 已经减到 0 ⇒ 0。
+    （``-(-a // b)``），``Σy = 0`` / 已经减到 0 ⇒ 0；bonus **加在最终值上**（不参与减半，
+    用户 2026-12-23 签 Q2 / Q5）。
 
     用户 2026-12-06 的 Q1 裁定：**上限算到 0 时池照常返回**（``ChargePool(cap=0)``）——
     ``None`` 的语义仍然只是"没有蓄力技"；组件由前端既有的"上限 0 不画"隐藏，
@@ -2045,9 +2047,12 @@ def charge_cap(state: GameState, seat: int, total: int | None = None) -> int:
     halvings = max(0, int(getattr(state.player(seat), "charge_cap_halvings", 0) or 0))
     total = max(0, int(total))
     if halvings == 0:
-        return total
-    divisor = 1 << halvings
-    return -(-total // divisor)
+        base = total
+    else:
+        divisor = 1 << halvings
+        base = -(-total // divisor)
+    bonus = max(0, int(getattr(state.player(seat), "charge_cap_bonus", 0) or 0))
+    return base + bonus
 
 
 def charge_initial(state: GameState, seat: int) -> int:

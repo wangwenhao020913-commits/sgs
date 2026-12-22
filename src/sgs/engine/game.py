@@ -8129,6 +8129,32 @@ class Engine:
         player.charge_cap_halvings = int(player.charge_cap_halvings) + 1
         return self._trim_charge_pool(frame, seat)
 
+    def increase_charge_cap(self, frame: Frame | None, seat: int, amount: int = 1) -> bool:
+        """**加 / 减蓄力点上限**：``charge_cap_bonus += amount``（可累积、座位级、整局保留）。
+
+        唯一写入口（bingshi-qi-dengai 票 03；势邓艾【屯田】③ 是首个调用者，用户 2026-12-23
+        签 Q2 / Q5）。上限 = ``ceil(Σy / 2**k) + bonus``；``bonus`` 加在最终值上（不参与减半），
+        与 :attr:`Player.charge_cap_halvings` 同姿态：**不发 delta、不进记录流**，失去 / 失效
+        蓄力技不回退；当前没有蓄力技时 `charge_capability` 仍返回 `None`（池的 `None` 语义不变）。
+
+        本入口按**增量**设计：正数只加上限；负数把 bonus 压到 0 并按同一道
+        ``min(points, cap)`` 夹点数（走 :meth:`_trim_charge_pool`，与 ``gain_charge`` /
+        ``spend_charge`` / ``reduce_charge_cap`` 同一份判据）。返回值 = **bonus 有没有变**
+        （``False`` = amount 为 0，或负数把 bonus 夹在 0 没变）；点数若被夹会照常落
+        ``charge_point`` delta（由 ``_trim_charge_pool`` 发）。
+        """
+        if int(amount) == 0:
+            return False
+        player = self.state.player(seat)
+        before = int(player.charge_cap_bonus)
+        after = max(0, before + int(amount))
+        if after == before:
+            return False
+        player.charge_cap_bonus = after
+        if after < before:
+            self._trim_charge_pool(frame, seat)
+        return True
+
     def reduce_hp_max(self, frame: Frame, seat: int, amount: int = 1) -> Control:
         """**减体力上限**（唯一入口；bingshi-shi-zhonghui 票 06 起是**压帧**入口）。
 

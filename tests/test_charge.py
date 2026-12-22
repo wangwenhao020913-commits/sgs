@@ -42,6 +42,9 @@ CHARGE_C = "hero.fake.charge_c"
 CHARGE_ZERO = "hero.fake.charge_zero"
 """合成蓄力技：x=0 / y=4 / cost=1（首个真实载体 = 谋刘备【仁德】；授予以 0 点为 no-op）。"""
 
+CHARGE_VOID = "hero.fake.charge_void"
+"""合成蓄力技：x=0 / y=0 / cost=1（纯占位：上限 0 时池仍存在；bingshi-qi-dengai 票 03）。"""
+
 PLAIN = "hero.fake.plain"
 """合成普通技：没有 ``charge`` 声明。"""
 
@@ -50,6 +53,7 @@ _DECLS = {
     CHARGE_B: (2, 2, 1),
     CHARGE_C: (1, 1, 2),
     CHARGE_ZERO: (0, 4, 1),
+    CHARGE_VOID: (0, 0, 1),
 }
 
 
@@ -299,3 +303,119 @@ def test_granting_a_charge_skill_whose_x_is_zero_does_not_raise():
         assert pool is not None
         assert (pool.points, pool.cap) == (0, 4), "拿 0 点、上限照常 +4"
         assert _charge_deltas(engine) == [], "0 点不落 delta"
+
+
+# ---------------------------------------------------------------------------
+# 蓄力点上限的**加式修正**（bingshi-qi-dengai 票 03；势邓艾【屯田】③ 的首个载体，
+# 用户 2026-12-23 签 Q2 / Q5）：``cap = ceil(Σy / 2**k) + bonus``；bonus 加在最终值上、
+# 整局保留、不发 delta、不进公开载荷。
+# ---------------------------------------------------------------------------
+
+
+def test_charge_cap_bonus_adds_to_the_cap_and_stacks() -> None:
+    """+1 后上限立刻 +1；再 +1 累积；点数不动（只改上限）。"""
+    with _with_skills(CHARGE_A):
+        engine = _engine(skills=(CHARGE_A,))  # Σy = 3
+        engine._step()
+        assert charge_capability(engine.state, 1).cap == 3
+        before_points = engine.state.player(1).charge_points
+
+        assert engine.increase_charge_cap(None, 1, 1) is True
+        assert charge_capability(engine.state, 1).cap == 4
+        assert engine.state.player(1).charge_points == before_points
+
+        assert engine.increase_charge_cap(None, 1, 1) is True
+        pool = charge_capability(engine.state, 1)
+        assert pool is not None and pool.cap == 5
+        assert engine.state.player(1).charge_cap_bonus == 2
+
+
+def test_increase_charge_cap_returns_false_for_zero_and_clamps_a_negative_bonus() -> None:
+    """amount=0 ⇒ False；负数压到 0 并按同一道夹取削点数；夹到 0 之后再减 ⇒ False。"""
+    with _with_skills(CHARGE_A):
+        engine = _engine(skills=(CHARGE_A,))
+        engine._step()
+        assert engine.increase_charge_cap(None, 1, 0) is False
+
+        engine.gain_charge(None, 1, 2)  # 1 → 3（满）
+        assert engine.increase_charge_cap(None, 1, 2) is True  # cap 3 → 5
+        assert charge_capability(engine.state, 1).cap == 5
+        assert engine.state.player(1).charge_points == 3
+
+        assert engine.increase_charge_cap(None, 1, -99) is True  # bonus 2 → 0
+        assert charge_capability(engine.state, 1).cap == 3
+        assert engine.state.player(1).charge_cap_bonus == 0
+        assert engine.state.player(1).charge_points == 3
+        # 已经 0 后再减：bonus 没变 ⇒ False，点数不动
+        before = engine.state.player(1).charge_points
+        assert engine.increase_charge_cap(None, 1, -1) is False
+        assert engine.state.player(1).charge_points == before
+
+
+def test_the_cap_bonus_is_added_after_halving() -> None:
+    """A1 次序：bonus **不参与减半**（``ceil(Σy/2**k) + bonus``）。"""
+    with _with_skills(CHARGE_A):
+        engine = _engine(skills=(CHARGE_A,))  # Σy = 3
+        engine._step()
+        engine.increase_charge_cap(None, 1, 2)  # 3 + 2 = 5
+        engine.reduce_charge_cap(None, 1)  # ceil(3/2) + 2 = 2 + 2 = 4
+        pool = charge_capability(engine.state, 1)
+        assert pool is not None and pool.cap == 4, "不是 ceil((3 + 2) / 2) = 3"
+
+
+def test_the_cap_bonus_survives_losing_the_charge_skill_and_reapplies() -> None:
+    """失去全部蓄力技 ⇒ 池 ``None``、bonus 仍在；重新获得 ⇒ 上限带同一个 bonus。"""
+    with _with_skills(CHARGE_A):
+        engine = _engine(skills=(CHARGE_A,))
+        engine._step()
+        engine.increase_charge_cap(None, 1, 2)
+        assert engine.lose_skill(1, CHARGE_A) is True
+        assert charge_capability(engine.state, 1) is None
+        assert engine.state.player(1).charge_cap_bonus == 2, "失去技能不回退"
+
+        assert engine.grant_skill(1, CHARGE_A) is True  # y = 3
+        pool = charge_capability(engine.state, 1)
+        assert pool is not None and pool.cap == 5, "3 + 2"
+
+
+def test_a_zero_y_charge_skill_with_a_bonus_still_has_a_pool() -> None:
+    """``y = 0`` 的蓄力技 + bonus > 0：池不是 ``None``（``None`` 只表示没有蓄力技）。"""
+    with _with_skills(CHARGE_VOID):
+        engine = _engine(skills=(CHARGE_VOID,))
+        engine._step()
+        pool = charge_capability(engine.state, 1)
+        assert pool is not None and pool.cap == 0, "0/0 的池存在"
+        assert engine.increase_charge_cap(None, 1, 2) is True
+        pool = charge_capability(engine.state, 1)
+        assert pool is not None and (pool.points, pool.cap) == (0, 2)
+
+
+def test_the_cap_bonus_is_not_public_and_does_not_emit_a_delta() -> None:
+    """bonus 与 ``k`` 同姿态：不进公开载荷、不发它自己的 delta。"""
+    with _with_skills(CHARGE_A):
+        engine = _engine(skills=(CHARGE_A,))
+        engine._step()
+        before = len(_charge_deltas(engine))
+        assert engine.increase_charge_cap(None, 1, 1) is True
+        assert len(_charge_deltas(engine)) == before, "加上限不改点数 ⇒ 不发 delta"
+        view = project(engine.state, 0)
+        assert "charge_cap_bonus" not in view.players[1].model_dump(), (
+            "与 charge_cap_halvings 同姿态：不进 PlayerView / 记录流"
+        )
+
+
+def test_lowering_the_cap_bonus_below_the_points_trims_the_points() -> None:
+    """负增量把上限压到点数之下 ⇒ 同一道夹取削点数，并落一条 ``charge_point``。"""
+    with _with_skills(CHARGE_A):
+        engine = _engine(skills=(CHARGE_A,))  # Σy = 3
+        engine._step()
+        engine.gain_charge(None, 1, 2)  # 3 点（满）
+        engine.increase_charge_cap(None, 1, 4)  # cap 7
+        engine.gain_charge(None, 1, 4)  # points 7
+        assert engine.state.player(1).charge_points == 7
+        before = len(_charge_deltas(engine))
+        assert engine.increase_charge_cap(None, 1, -3) is True  # cap 4、bonus 1
+        assert charge_capability(engine.state, 1).cap == 4
+        assert engine.state.player(1).charge_points == 4
+        assert len(_charge_deltas(engine)) == before + 1
+        assert _charge_deltas(engine)[-1].after == 4

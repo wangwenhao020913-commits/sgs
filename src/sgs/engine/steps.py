@@ -486,6 +486,14 @@ class FrameHost(StepHost, Protocol):
         """
         ...
 
+    def increase_charge_cap(self, frame: Frame | None, seat: int, amount: int = 1) -> bool:
+        """**加 / 减蓄力点上限**（``charge_cap_bonus += amount``；bingshi-qi-dengai 票 03）。
+
+        唯一写入口 = :meth:`~sgs.engine.game.Engine.increase_charge_cap`（势邓艾【屯田】③
+        是首个调用者）：正数只加上限，负数把 bonus 压到 0 并夹点数；返回值 = bonus 有没有变。
+        """
+        ...
+
     def skill_level(self, seat: int, skill_id: str) -> int:
         """``seat`` 的 ``skill_id`` 这条技能**当前是几级**（bingshi-shi-zhonghui 票 05）。
 

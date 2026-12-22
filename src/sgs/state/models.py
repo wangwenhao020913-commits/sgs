@@ -782,6 +782,21 @@ class Player(BaseModel):
     上限本身已经显示在「蓄力点：X/Y」里），与 ``attack_range_bonus`` 同一条纪律。
     """
 
+    charge_cap_bonus: int = 0
+    """**蓄力点上限的加式修正**（bingshi-qi-dengai 票 03；势邓艾【屯田】③ 的首个载体，用户 2026-12-23 签）。
+
+    上限仍是**派生量**，现在带两段修正：``cap = ceil(Σy / 2 ** k) + bonus``（``k`` = 上一个
+    字段、``bonus`` = 本字段）。与 ``k`` 同姿态：座位级、**整局保留**、失去 / 失效蓄力技
+    不回退；当前无蓄力技时 ``charge_capability`` 仍返回 ``None``（``None`` 的语义只是
+    "没有蓄力技"，不因 bonus 而有池）；之后重新获得蓄力技时按那时的 ``Σy`` + 同一个 bonus
+    再算。叠加次序：bonus **加在最终值上**（不参与减半；用户 2026-12-23 签 Q2/Q5）。
+
+    唯一写入口 = :meth:`~sgs.engine.game.Engine.increase_charge_cap`（增量为正时只加上限；
+    为负时同一道 ``min(points, cap)`` 把点数夹到新上限）。
+    **不发 delta、不进 ``PlayerView`` / ``PlayerPublic`` / 记录流**（与 ``charge_cap_halvings``
+    同一条纪律；上限本身由座位卡的「蓄力点：X/Y」显示）。
+    """
+
     alive: bool = True
     death_time_skills_active: bool = False
     """死亡时技能窗口（票 10）：死者本人的技能在阵亡结算里**暂时**可解析。
