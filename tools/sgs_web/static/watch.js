@@ -185,7 +185,7 @@ async function watchContinue() {
   state.submitBusy = true;
   try {
     const body = await post(
-      `/api/sessions/${state.sessionId}/answer?after=${state.cursor}&logs=${state.logSeq}`,
+      `/api/sessions/${state.sessionId}/answer?after=${state.cursor}&logs=${state.logSeq}&display=${Number(state.displaySeq) || 0}`,
       { action: watch.action },
     );
     state.submitBusy = false;

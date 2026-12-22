@@ -18710,3 +18710,99 @@ def test_the_table_watch_bar_and_entry_are_wired() -> None:
     assert "watchView" in _js_function(modal_js, "syncDialog"), "只读观战不弹询问窗"
     main_js = (STATIC_DIR / "main.js").read_text(encoding="utf-8")
     assert "watchBootFromQuery" in main_js, "启动时接上 `?watch=` URL 入口"
+
+
+# ---------------------------------------------------------------------------
+# bug-batch 2026q6 票 04（用户 2026-12-22）：额外手牌区（鹰视 / 借牌 / 铃）刷新滞后
+# ---------------------------------------------------------------------------
+
+
+def test_the_extra_hand_zone_refreshes_through_one_derived_plan_and_its_own_key() -> None:
+    """额外手牌区的条目只有一个派生、指纹只认那一份计划，且与真手牌指纹解耦。
+
+    票面根因：`handRenderKey` 只序列化真手牌 / 宽度 / `hero_zones`，没带
+    `deck_top` / `borrowed_hand` / 每张牌的 `cardFace`；`renderExtraHand` 又只挂在真手牌
+    重建分支里 ⇒ 只改鹰视顶牌或借牌时额外区停在旧 DOM。修法是一个**单一派生**：
+
+    - `extraHandEntries` = `hero_zones` 的 `hand_equivalent` 区 + `deck_top` +
+      `borrowed_hand`（三个显示来源只在这里出现一次）；
+    - `extraHandPlan` 把条目配上 `cardFace` 现算的四态（渲染与指纹共用这一份计划）；
+    - `renderExtraHand` 只画计划（不再自己读来源）；`extraHandRenderKey` 只给计划 +
+      `state.playback` / pending 身份 / `state.preactivation` 做指纹（标签 / 牌面 /
+      cardFace 四态都在计划里，新增显示来源只要进 `extraHandEntries` 就自动进指纹）；
+    - `renderTable` 按额外区自己的 `extraRenderKey` 独立重画，并同步两份堆叠步长（额外区
+      宽度会改变真手牌可用宽）；
+    - 真手牌的 `handRenderKey` 不再携带额外区内容（否则额外区一变就重建整行手牌、丢悬停）。
+    """
+    table = _strip_js_comments(_TABLE_JS.read_text(encoding="utf-8"))
+
+    entries = _js_function_body(table, "extraHandEntries")
+    for needle in ("hero_zones", "hand_equivalent", "deck_top", "borrowed_hand"):
+        assert needle in entries, (
+            f"额外区条目派生必须覆盖 {needle}（三个显示来源只有这一处）：{entries}"
+        )
+
+    plan = _js_function_body(table, "extraHandPlan")
+    assert "extraHandEntries(" in plan, f"额外区渲染计划必须读那份唯一派生：{plan}"
+    assert "cardFace(" in plan, (
+        f"每张额外牌的四态（selectable / selected / picked / slotIndex）要进计划、供指纹共用：{plan}"
+    )
+
+    render = _js_function_body(table, "renderExtraHand")
+    for forbidden in ("hero_zones", "deck_top", "borrowed_hand"):
+        assert forbidden not in render, (
+            f"renderExtraHand 只画计划、不许再各读一份显示来源（{forbidden}）：{render}"
+        )
+
+    key = _js_function_body(table, "extraHandRenderKey")
+    for needle in ("state.playback", "state.preactivation", "pendingNow", "seq"):
+        assert needle in key, f"额外区指纹必须覆盖 {needle}：{key}"
+    assert "JSON.stringify(plan)" in key, (
+        "标签 / 每张牌内容 / cardFace 四态都随计划整体进指纹（新增来源免登记）：" + key
+    )
+
+    render_table = _js_function_body(table, "renderTable")
+    for needle in (
+        "extraHandPlan(view, pendingNow)",
+        "extraHandRenderKey(extraPlan, pendingNow)",
+        "extra.dataset.extraRenderKey",
+        "renderExtraHand(extraPlan, pendingNow)",
+        "applyExtraHandStack()",
+        "applyHandStack()",
+    ):
+        assert needle in render_table, f"renderTable 缺额外区独立刷新的一环：{needle}"
+    assert render_table.index("renderExtraHand(extraPlan, pendingNow)") < render_table.index(
+        "applyHandStack()"
+    ), "量序单向：额外区先铺好，再量真手牌可用宽"
+
+    hand_key = _js_function_body(table, "handRenderKey")
+    assert "hero_zones" not in hand_key, (
+        "真手牌指纹不许再携带额外区内容（会把额外区刷新变成整行手牌重建）：" + hand_key
+    )
+
+
+def test_the_answer_and_watch_posts_carry_the_display_delivery_cursor() -> None:
+    """`/answer` 与观战「继续」也要带 `display=<state.displaySeq>`（与 `fetchView` 对齐）。
+
+    服务端 `serve.py:_display_after` 按**投递计数**切片；请求不带 `display` ⇒ 缺省
+    `display_after=0` ⇒ 每次提交都把本局全部历史 `display_facts` 重发一遍，旧事实被挂到
+    本批第一条记录重复应用。`fetchView` 已经带这个游标，缺的是 `answer.js:submitAction`
+    与 `watch.js:watchContinue` 这两条手写的 POST URL。
+    """
+    session = _strip_js_comments((STATIC_DIR / "session.js").read_text(encoding="utf-8"))
+    answer = _strip_js_comments((STATIC_DIR / "answer.js").read_text(encoding="utf-8"))
+    watch = _strip_js_comments((STATIC_DIR / "watch.js").read_text(encoding="utf-8"))
+    expected = "?after=${state.cursor}&logs=${state.logSeq}&display=${Number(state.displaySeq) || 0}"
+
+    submit = _js_function(answer, "submitAction")
+    assert expected in submit, (
+        "普通提交 /answer 的 URL 要带显示事实投递游标（与 fetchView 同一条）：" + submit
+    )
+    continuing = _js_function(watch, "watchContinue")
+    assert expected in continuing, (
+        "观战「继续」/answer 的 URL 也要带显示事实投递游标：" + continuing
+    )
+    fetch_view = _js_function(session, "fetchView")
+    assert "Number(state.displaySeq) || 0" in fetch_view, (
+        "取增量的游标仍从 state.displaySeq 读（三处同一口径）：" + fetch_view
+    )
