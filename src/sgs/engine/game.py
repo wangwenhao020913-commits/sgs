@@ -12068,6 +12068,10 @@ class Engine:
             # 重复 +1；额外回合照常经过这里 ⇒ 也算一个回合；翻面跳过 / 被跳过的回合没有
             # ``TURN_START`` ⇒ 不算（"回合真正开始"）。
             self.state.turn_seq += 1
+            # **结束阶段结束时的窗口位**（bug-batch-2026q6 票 12）：作用域 = 一个回合，
+            # 每个真实回合（含额外回合）起点复位 ⇒ 新回合的弃置窗口重新在前方；翻面跳过 /
+            # 被跳过的回合不经这里，上回合已置真的位保持真（那个回合本来就没有弃置窗口）。
+            self.state.turn_finish_phase_end_passed = False
             # **附随技能的到期清扫**（同票）：排在 ``TURN_START`` 钩子派发**之前**（Q3），
             # 故「直到势鲁肃的下个回合开始」在那一刻的钩子里已经读不到 B；清扫不发 delta。
             self._sweep_attached_skills()
@@ -12803,6 +12807,11 @@ class Engine:
         """
         from sgs.skills import timing_hooks_present
 
+        # **窗口到达**（bug-batch-2026q6 票 12）：先于派发置真——`PHASE_FINISH_END` 这一刻
+        # 就是【自书】①弃置窗口的右界；窗口内的获得（含自书自己弃置引发的获得）属于
+        # "窗口已到"，不再打「自书」标记（否则它们等不到下一次弃置，违背"本回合获得"）。
+        # 这一步是确定性回合步骤、不发 delta，回放按同一串动作重建。
+        self.state.turn_finish_phase_end_passed = True
         if not timing_hooks_present(self.state, Timing.PHASE_FINISH_END):
             return None
         return self._dispatch_phase_body(Timing.PHASE_FINISH_END, "phase_finish_end")
@@ -12828,6 +12837,11 @@ class Engine:
         return self._dispatch_phase_body(Timing.TURN_END, "turn_end_body")
 
     def _turn_after_end(self) -> str | None:
+        # **窗口不会再来**的兜底（bug-batch-2026q6 票 12）：正常回合里本步已在
+        # `_phase_finish_end` 之后（位早已置真）；阵亡 / 翻面跳过整段结束阶段时，本回合的
+        # 结束阶段结束时点永远不会到 ⇒ 这里置真，使紧接着的归还段（`return_hero_card_zones`）
+        # 里获得的牌不再被当成"还在窗口之前"而打上「自书」标记。
+        self.state.turn_finish_phase_end_passed = True
         # 回合彻底走完（含"回合内阵亡 ⇒ 跳过整段、直接落到本步"的路径）：
         # M6 票 10 先把"当前回合结束时归还"的武将牌放置区整批还回去。它走帧外移动，
         # 钩子提问会挂起 ⇒ 返回 "stay" 让回合环原地重入本步（已还完的区是空区，天然
