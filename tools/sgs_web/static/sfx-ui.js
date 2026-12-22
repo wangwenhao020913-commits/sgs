@@ -642,7 +642,7 @@ function letterSfxPlay(kind) {
   return lane;
 }
 
-/** 一幕收尾（画面摘层 / 换局时由 `letter-fx.js` 调）：这一声停掉。 */
+/** 一幕收声（换幕 / 换局时由 `letter-fx.js` 调；画面自然淡出**不**停声）。 */
 function letterSfxStop() {
   if (!letterSfxLane) return;
   if (typeof letterSfxLane.player.stop === "function") letterSfxLane.player.stop();

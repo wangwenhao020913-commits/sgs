@@ -18557,6 +18557,26 @@ def test_letter_fx_is_a_pure_show_that_lands_on_the_opening_batch_and_game_end()
     )
 
 
+def test_letter_fx_visual_finish_does_not_cut_off_the_audio() -> None:
+    """画面收场 ≠ 收声：三幕 wav 比画面 `clear` 长，画面淡出完时音轨必须继续播。
+
+    用户 2026-12-22 报障：开战 / 大捷 / 惜败的声音被画面计时器截断。根因是
+    `letterFxFinish → letterFxStop()` 顺手调了 `letterSfxStop()`；这里钉住只有
+    **换幕 / 换局** 才收声，画面自然收场不收声。
+    """
+    source = _strip_js_comments(_LETTER_FX_JS.read_text(encoding="utf-8"))
+    stop = _js_function(source, "letterFxStop")
+    assert "letterSfxStop" not in stop, "letterFxStop 只清画面，不能再收声"
+    finish = _js_function(source, "letterFxFinish")
+    assert "letterFxStopSound" not in finish, "画面自然收场不收声"
+    assert "letterFxStop()" in finish, "画面收场仍要清画布 / 计时器"
+    clear = _js_function(source, "clearLetterFx")
+    assert "letterFxStopSound" in clear, "换局 / 离桌必须收声"
+    play = _js_function(source, "letterFxPlay")
+    assert "letterFxStopSound" in play, "换幕前必须收掉上一幕的声音"
+    assert "letterSfxPlay(kind)" in play, "新一幕照常起声"
+
+
 def test_the_terminal_exit_is_a_battle_end_panel_with_only_the_board_for_script_battles() -> None:
     source = _strip_js_comments(_LETTER_FX_JS.read_text(encoding="utf-8"))
     assert 'LETTER_FX_EXIT_DIALOG = "battle-end"' in source, (

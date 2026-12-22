@@ -10,6 +10,8 @@
 
    - **三幕都按素材原样淡出**，不常驻：开战 1.48s / 大捷 1.99s / 惜败 1.92s 清空（秒数读
      `SGSLetterFX.timing`，本文件不另写一份）。
+   - **画面淡出 != 收声**：三幕 wav 比画面长（1.60 / 2.56 / 2.32s），画面收场只清画布，
+     声音播到自身 `ended`；换幕 / 换局 / 关「♪」才收声。
    - **不阻断操作**：层 `pointer-events: none`，不吃点击、不动记录流、**不登记**回放等待
      （与血量 / 伤害那些"要停住记录流"的演出是两种东西）。
    - **开战**钉在「开局批」（`session.js:applyView` 的 `opening`）；**结局**钉在 `game_end`
@@ -126,7 +128,11 @@ function letterFxEnsure() {
   return letterFxApi;
 }
 
-/** 停掉在播的那一幕（摘 rAF / 计时器 / 清画布 / 收声），**不**开终局出口。 */
+/** 停掉在播的**画面**（摘 rAF / 计时器 / 清画布），**不**开终局出口。
+ *
+ * 画面寿命由 `timing.clear` 决定，音轨寿命由 wav 自身的 `ended` 决定：三幕的 wav 都比
+ * 画面长（开战 1.60 > 1.48 / 大捷 2.56 > 1.99 / 惜败 2.32 > 1.92），画面收场不能顺手把
+ * 声音停掉，否则每次都会在结尾前被截断。收声只在换局 / 开新一幕 / 关「♪」时发生。 */
 function letterFxStop() {
   const playing = letterFxPlaying;
   if (playing) {
@@ -147,6 +153,10 @@ function letterFxStop() {
     }
   }
   letterFxMark("");
+}
+
+/** 收掉战斗字效那一幕的**声音**（换局 / 开新一幕时用；画面自然收场不调它）。 */
+function letterFxStopSound() {
   if (typeof letterSfxStop === "function") letterSfxStop();
 }
 
@@ -256,6 +266,8 @@ function letterFxPlay(kind) {
   // 减弱动效：**开战不出**（整局开头没有交代，玩家直接看到发牌即可）。
   if (letterFxReduced() && kind === "start") return null;
   letterFxStop();
+  // 换幕才收声：画面自然收场（letterFxFinish）只清画面，音轨必须播到 wav 自己的 ended。
+  letterFxStopSound();
   letterFxCloseExit();
   const fx = letterFxEnsure();
   if (!fx) return null;
@@ -329,6 +341,7 @@ function letterFxSync(view) {
 /** 换局 / 离桌清场：停 rAF 与计时器、清画布、收声、关掉终局出口。 */
 function clearLetterFx() {
   letterFxStop();
+  letterFxStopSound();
   letterFxCloseExit();
 }
 
