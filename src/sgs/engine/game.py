@@ -283,6 +283,7 @@ from .steps import (
     MAXLIFE_INCREASE,
     RANK_COMPARE_BOOST,
     build_steps,
+    damage_is_prevented,
 )
 from .victory import DeathFact, Side, Victory, solve_identity_outcome, solve_pve_outcome
 
@@ -3581,10 +3582,13 @@ class Engine:
             # 只落记录、不派发（票 04）：没有"这一个时机实例"要续跑，故不碰
             # ``_pending_timing``——它属于真正派发的那一趟。
             return None
-        if timing is Timing.DAMAGE_AFTER_TAKE and has_tag(frame, Tag.PREVENTED):
-            # **伤害被减为 0 ⇒ B 族一次都不触发**（票 05 §验收 2）：时机记录照落一条
-            # （M2 的【寒冰剑】路径就是这样，改它会动既有基准），但一个钩子都不派发——
-            # "防止伤害"的既有语义不被"受到伤害后"的时点绕开。
+        if timing in (Timing.DAMAGE_AFTER_DEAL, Timing.DAMAGE_AFTER_TAKE) and damage_is_prevented(
+            frame
+        ):
+            # **伤害没有落地 ⇒ 造伤后 / 受到伤害后一次都不触发**（票 05 §验收 2；票 14
+            # 统一到 :func:`damage_is_prevented`）：标签 ``PREVENTED`` 与"定稿数值 ≤ 0"
+            # 两条路同一判据。时机记录照落一条（M2 的【寒冰剑】路径就是这样，改它会动
+            # 既有基准），但一个钩子都不派发——"防止伤害"的既有语义不被这两个时点绕开。
             frame.data.pop("_pending_timing", None)
             return None
         # 这一次派发的对象（韬·刘备【从讨】）：逐目标的时机每次只服务一个目标，而

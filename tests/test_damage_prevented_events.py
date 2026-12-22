@@ -21,13 +21,17 @@
 
 from __future__ import annotations
 
+from types import MappingProxyType
+
 import pytest
 
 from sgs.data import load_content_pack
+from sgs.effects import CarrierKind
 from sgs.engine import Engine
 from sgs.engine.game import DamagePreventedEvent
 from sgs.resolution import Tag, add_tag
-from sgs.skills import SeamKind
+from sgs.skills import Hook, SeamKind, SkillDef
+from sgs.skills import catalog as catalog_module
 from sgs.state import ActivateSkill, FrameKind, Pass, SelectCards
 from sgs.timing import Timing
 
@@ -89,6 +93,99 @@ def _damage_until_end(engine: Engine) -> Engine:
         [PassPlayer(), PassPlayer()],
         lambda e: ran_timing(e, Timing.DAMAGE_END),
     )
+
+
+def _timings(engine: Engine, timing: Timing) -> list:
+    return [
+        record
+        for record in engine.records
+        if record.kind == "timing" and record.timing is timing
+    ]
+
+
+_AFTER_HOOKS_SKILL = "test.damage_prevented_after_hooks"
+
+
+def _engine_with_after_hooks(
+    monkeypatch, *, amount: int = 1, prevented: bool = True
+) -> tuple[Engine, list[Timing]]:
+    """``DAMAGE_AFTER_DEAL`` / ``DAMAGE_AFTER_TAKE`` 各挂一条**测试钩子**。
+
+    临时注入一条锁定技（与 ``test_damage_events._rewrite_engine`` 同一姿态）：
+    ``calls`` 按派发顺序记下实际跑到的时机。锁定技不问 ⇒ 钩子命中即执行。
+    """
+    calls: list[Timing] = []
+
+    def record(timing: Timing):
+        def handler(host, frame):
+            del host, frame
+            calls.append(timing)
+            return None
+
+        return handler
+
+    definition = SkillDef(
+        skill_id=_AFTER_HOOKS_SKILL,
+        locked=True,
+        carrier=CarrierKind.HERO,
+        hooks=(
+            Hook(Timing.DAMAGE_AFTER_DEAL, handler=record(Timing.DAMAGE_AFTER_DEAL)),
+            Hook(Timing.DAMAGE_AFTER_TAKE, handler=record(Timing.DAMAGE_AFTER_TAKE)),
+        ),
+    )
+    monkeypatch.setattr(
+        catalog_module,
+        "CATALOG",
+        MappingProxyType({**catalog_module.CATALOG, _AFTER_HOOKS_SKILL: definition}),
+    )
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hp=4, hp_max=4), SeatSpec(hp=4, hp_max=4)],
+        deck=deck_excluding(PACK),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.grant_skill(0, _AFTER_HOOKS_SKILL)
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        _prevented_frame(amount=amount),
+        timing=Timing.DAMAGE_DEAL,
+    )
+    if prevented:
+        add_tag(engine.stack.top, Tag.PREVENTED)
+    return engine, calls
+
+
+@pytest.mark.parametrize(
+    ("amount", "prevented"),
+    [(1, True), (0, False)],
+    ids=["prevented-tag", "final-amount-zero"],
+)
+def test_a_prevented_hit_dispatches_neither_after_deal_nor_after_take(
+    monkeypatch, amount: int, prevented: bool
+):
+    """防止伤害（标签 / 定稿 0）⇒ 造伤后、受到伤害后的钩子一个都不派发。
+
+    两个时机各仍只是**一条**时机记录（既有记录形状不变）。
+    """
+    engine, calls = _engine_with_after_hooks(
+        monkeypatch, amount=amount, prevented=prevented
+    )
+
+    _damage_until_end(engine)
+
+    assert calls == [], f"被防止的伤害不许派发造伤后 / 受到伤害后钩子，实得 {calls}"
+    assert len(_timings(engine, Timing.DAMAGE_AFTER_DEAL)) == 1, "时机记录照旧一条"
+    assert len(_timings(engine, Timing.DAMAGE_AFTER_TAKE)) == 1, "时机记录照旧一条"
+
+
+def test_a_normal_hit_still_dispatches_both_after_hooks(monkeypatch):
+    """正面对照：这两条测试钩子确实挂上了 ⇒ 普通伤害照常派发。"""
+    engine, calls = _engine_with_after_hooks(monkeypatch, amount=1, prevented=False)
+
+    _damage_until_end(engine)
+
+    assert calls == [Timing.DAMAGE_AFTER_DEAL, Timing.DAMAGE_AFTER_TAKE]
+    assert engine.state.player(1).hp == 3, "普通伤害照常扣血"
 
 
 # ---------------------------------------------------------------------------
