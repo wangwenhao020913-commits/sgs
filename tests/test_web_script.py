@@ -2849,18 +2849,90 @@ def test_the_backpack_endpoint_writes_immediately_and_is_idempotent(
     assert status == 200 and again["revision"] == 1, "同内容 ⇒ 不写真、不 +1"
 
 
-def test_the_backpack_endpoint_refuses_duplicates_and_edits_inside_a_node(registry) -> None:
+def test_the_backpack_endpoint_writes_duplicates_and_keeps_them_editable(
+    registry, runs_dir: Path
+) -> None:
+    """含重复技能的旧档 / 客户端状态仍可交换、移动、丢弃并立即落盘（票 06a）。"""
     created = _from_create(registry)
     duplicate = [None] * 24
     duplicate[0] = duplicate[1] = "hero.liubei.rende"
+    duplicate[5] = "hero.guanyu.wusheng"
+
     status, body = call(
         registry,
         "PUT",
         f"/api/script-runs/{created['run_id']}/backpack",
         {"expected_revision": 0, "slots": duplicate},
     )
-    assert status == 400 and "重复" in body["error"], body
+    assert status == 200, body
+    assert body["revision"] == 1
+    assert body["run"]["backpack"]["slots"] == duplicate
+    saved = json.loads(save_path(runs_dir).read_text(encoding="utf-8"))
+    assert saved["run"]["backpack"]["slots"] == duplicate, "含重复也立即落盘"
 
+    status, again = call(
+        registry,
+        "PUT",
+        f"/api/script-runs/{created['run_id']}/backpack",
+        {"expected_revision": 1, "slots": duplicate, "equipped_slots": [0, 1, 2, 3]},
+    )
+    assert status == 200 and again["revision"] == 1, "重复状态下同内容 PUT 仍幂等"
+
+    swapped = list(duplicate)
+    swapped[1], swapped[5] = swapped[5], swapped[1]
+    status, body = call(
+        registry,
+        "PUT",
+        f"/api/script-runs/{created['run_id']}/backpack",
+        {"expected_revision": 1, "slots": swapped},
+    )
+    assert status == 200 and body["revision"] == 2, body
+    assert body["run"]["backpack"]["slots"] == swapped
+    assert (
+        json.loads(save_path(runs_dir).read_text(encoding="utf-8"))["run"]["backpack"][
+            "slots"
+        ]
+        == swapped
+    ), "交换含重复副本也立即落盘"
+
+    moved = list(swapped)
+    moved[9] = moved[5]
+    moved[5] = None
+    status, body = call(
+        registry,
+        "PUT",
+        f"/api/script-runs/{created['run_id']}/backpack",
+        {"expected_revision": 2, "slots": moved},
+    )
+    assert status == 200 and body["revision"] == 3, body
+    assert body["run"]["backpack"]["slots"] == moved
+    assert (
+        json.loads(save_path(runs_dir).read_text(encoding="utf-8"))["run"]["backpack"][
+            "slots"
+        ]
+        == moved
+    ), "移动含重复副本也立即落盘"
+
+    discarded = list(moved)
+    discarded[9] = None
+    status, body = call(
+        registry,
+        "PUT",
+        f"/api/script-runs/{created['run_id']}/backpack",
+        {"expected_revision": 3, "slots": discarded},
+    )
+    assert status == 200 and body["revision"] == 4, body
+    assert body["run"]["backpack"]["slots"] == discarded
+    assert (
+        json.loads(save_path(runs_dir).read_text(encoding="utf-8"))["run"]["backpack"][
+            "slots"
+        ]
+        == discarded
+    ), "丢弃重复副本也立即落盘"
+
+
+def test_the_backpack_endpoint_refuses_edits_inside_a_node(registry) -> None:
+    created = _from_create(registry)
     entered_body = entered(registry, created["run_id"], "event", created["revision"])[1]
     status, body = call(
         registry,

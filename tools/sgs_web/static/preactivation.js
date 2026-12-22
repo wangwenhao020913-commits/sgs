@@ -204,10 +204,15 @@ function preactivationPoolRow(pa, index) {
  *  （`pa.previewError`）：那时既不自动推进也不许提交，候选退回"没有"（fail-closed，
  *  取不到就是点不了，绝不兜底成"全都点得动"，spec §6 #5）。
  *
+ *  **票 05：过期预览同样不许用**。`previewToken === previewVersion` 才算描述"此刻"；
+ *  新的一版已经排期时手里那份旧回包只是上一刻的快照，候选 / 置灰退回清单静态池（旧载荷
+ *  的既有兜底；没有静态池 ⇒ `null` = 点不了）。同一判据也住在
+ *  :func:`preactivationDisabled`——"能点谁"与"画不画灰"不能一份新、一份旧。
+ *
  *  `null` = 这一步**没有**候选索引：界面必须当成"点不了"。
  */
 function preactivationOptions(pa, index) {
-  if (pa && pa.preview && !pa.previewError && pa.preview.cursor === index) {
+  if (preactivationPreviewCurrent(pa, index)) {
     return (pa.preview.options || []).map(String);
   }
   const row = preactivationPoolRow(pa, index);
@@ -221,7 +226,7 @@ function preactivationOptions(pa, index) {
  *  里的项）。`null` = 没有置灰信息（与"空置灰表"同义）。
  */
 function preactivationDisabled(pa, index) {
-  if (pa && pa.preview && !pa.previewError && pa.preview.cursor === index) {
+  if (preactivationPreviewCurrent(pa, index)) {
     return (pa.preview.disabled || []).map(String);
   }
   const row = preactivationPoolRow(pa, index);
