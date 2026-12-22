@@ -121,6 +121,8 @@ __all__ = [
     "CARD_REQUEST_WINDOWS",
     "CARD_RESOLUTION_VISIBILITY",
     "CATALOG",
+    "CHARGE_SPENT_KEY",
+    "ChargeSpent",
     "DAMAGE_POINT_KEY",
     "DAMAGE_RECORDED_KEY",
     "DAMAGE_DEAL_POINT_KEY",
@@ -229,6 +231,17 @@ class SeamKind(str, Enum):
     接缝只为**会进入弃牌堆的装备区移动**派发（结构过滤，见 ``Engine.move_in_frame``）；
     "谁在弃置"由载荷 :attr:`~sgs.skills.move_after.MoveEvent.causer` 给出，技能回调据此
     判"其他角色"。事件帧无效的机制符号住 :mod:`sgs.resolution.events`。"""
+
+    CHARGE_SPENT = "CHARGE_SPENT"
+    """**消耗蓄力点**（bingshi-qi-dengai 票 02；首个载体 = 势邓艾【凿险】）。
+
+    派发点 = :meth:`~sgs.engine.game.Engine.spend_charge` 扣点 + 发 delta 之后：先压一个
+    :class:`~sgs.state.FrameKind.CHARGE_SPENT` 子帧，由它的单步步骤表在这里派发；载荷是帧私有的
+    :class:`ChargeSpent`（``seat`` / ``amount`` / ``before`` / ``after``），不进记录流。
+
+    ````Seam.condition```` 负责「消耗者 = 技能持有者」这类过滤（例如【凿险】只在自己消耗时
+    触发）；无监听者时 ``spend_charge`` 不压帧（既有录像逐字节不变）。接缝本身不发时机记录。
+    """
 
 
 class SkillSourceKind(str, Enum):
@@ -611,10 +624,37 @@ class Seam:
     handler: SeamHandler | None = None
     flow: SkillFlow | None = None
     forced: bool = False
+    condition: HookCondition | None = None
+    """**出现条件**（bingshi-qi-dengai 票 02 的加法；缺省 ``None`` = 恒成立）。
+
+    与 :attr:`Hook.condition` 逐字同形：``(host, frame) -> bool``；``_matching_seams`` 求值前
+    把 ``instance.owner`` 写进 :data:`MATCH_OWNER_KEY`。首个消费者 = 势邓艾【凿险】（只在自己
+    消耗且一次性 ≥3 点时出现）。它**不**改 ``forced`` / ``locked`` 的语义——条件假 ⇒ 连候选都
+    不产出、不落公告。
+    """
 
     def __post_init__(self) -> None:
         if (self.handler is None) == (self.flow is None):
             raise ValueError(f"{self.kind.value} 上的接缝必须恰有 handler / flow 之一")
+
+
+@dataclass(frozen=True, slots=True)
+class ChargeSpent:
+    """一次**消耗蓄力点**的事件载荷（bingshi-qi-dengai 票 02；帧私有，不进记录流）。
+
+    ``before`` / ``after`` 是扣点前后的 ``Player.charge_points``；``amount`` 是这一次
+    ``spend_charge`` 的实付点数（即「一次性消耗」的量）。数值与公开的 `charge_point` delta
+    同源，但载荷本身只挂在 :attr:`CHARGE_SPENT_KEY` 的帧私有槽里。
+    """
+
+    seat: int
+    amount: int
+    before: int
+    after: int
+
+
+CHARGE_SPENT_KEY = "charge_spent"
+"""帧私有槽名：本次 :class:`~sgs.state.FrameKind.CHARGE_SPENT` 的子帧载荷 :class:`ChargeSpent`。"""
 
 
 class RejudgeOriginal(str, Enum):
@@ -2397,6 +2437,21 @@ def timing_hooks_present(state: GameState, timing: Timing) -> bool:
     )
 
 
+def seam_present(state: GameState, kind: SeamKind, *, seat: int | None = None) -> bool:
+    """当前局面有没有注册在 ``kind`` 上的接缝实例（bingshi-qi-dengai 票 02 的惰性守卫）。
+
+    ``seat`` 给定时只看该座位的实例（"你消耗蓄力点"的调用点用这个）；缺省看全部。
+    与 :func:`timing_hooks_present` 同姿态：走 :func:`resolve_instances`（载体并集 ∪ 身份门控
+    的唯一真源），失效 / 失去的实例不算。
+    """
+    return any(
+        seam.kind is kind
+        for instance in resolve_instances(state)
+        if seat is None or instance.owner == seat
+        for seam in instance.definition.seams
+    )
+
+
 ACTIVATE_TRIGGER = "activate"
 """**无流水线主动技**的触发点名（ai-view 票 04 / spec §2.5）。
 
@@ -3274,8 +3329,21 @@ def _matching_hooks(instance: SkillInstance, timing: Timing, host: Any, frame: F
     )
 
 
-def _matching_seams(instance: SkillInstance, kind: SeamKind) -> tuple[Seam, ...]:
-    return tuple(seam for seam in instance.definition.seams if seam.kind is kind)
+def _matching_seams(
+    instance: SkillInstance, kind: SeamKind, host: Any, frame: Frame
+) -> tuple[Seam, ...]:
+    """本实例在 ``kind`` 上**条件成立**的接缝（与 :func:`_matching_hooks` 同姿态）。
+
+    求值前写 :data:`MATCH_OWNER_KEY`（bingshi-qi-dengai 票 02 的 ``Seam.condition``）；
+    既有接缝无 condition ⇒ 行为逐字不变。
+    """
+    frame.data[MATCH_OWNER_KEY] = instance.owner
+    return tuple(
+        seam
+        for seam in instance.definition.seams
+        if seam.kind is kind
+        and (seam.condition is None or seam.condition(host, frame))
+    )
 
 
 def _instances_for(
@@ -4684,7 +4752,7 @@ def dispatch_seam(host: Any, frame: Frame, kind: SeamKind) -> Control:
     return _dispatch(
         host,
         frame,
-        match=lambda instance: _matching_seams(instance, kind),
+        match=lambda instance: _matching_seams(instance, kind, host, frame),
         timing=Timing.RESOLVE_BEFORE_EFFECT,
         key=f"seam:{kind.value}",
     )

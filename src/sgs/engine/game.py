@@ -99,6 +99,8 @@ from sgs.skills import (
     conversion_voice_variant,
     MO_CHOULI_VOICE_ID,
     MO_YOUSIJING,
+    CHARGE_SPENT_KEY,
+    ChargeSpent,
     MOVE_EVENT_KEY,
     RUNNING_SKILL_KEY,
     SUSPENDED_SKILL_KEY,
@@ -125,6 +127,7 @@ from sgs.skills import (
     character_deltas,
     dispatch_move_after,
     dispatch_seam,
+    seam_present,
     dispatch_timing,
     conversion_preactivations,
     conversion_skill_ids,
@@ -8066,7 +8069,7 @@ class Engine:
         )
         return True
 
-    def spend_charge(self, frame: Frame | None, seat: int, amount: int = 1) -> bool:
+    def spend_charge(self, frame: Frame | None, seat: int, amount: int = 1) -> bool | Control:
         """花掉 ``seat`` 的 ``amount`` 点蓄力点（唯一写入口之二）。
 
         付不起 ⇒ **拒绝**：零变化、返回 ``False``（不发 delta、不抛错）——技能侧必须先查
@@ -8087,6 +8090,29 @@ class Engine:
             frame_id=frame_id,
             depth=self.stack.depth,
         )
+        if (
+            frame is not None
+            and self.pending_outcome is None
+            and seam_present(self.state, SeamKind.CHARGE_SPENT, seat=seat)
+        ):
+            # bingshi-qi-dengai 票 02：把「消耗蓄力点」交给子帧派发。子帧让凿险的获得牌
+            # （及其「获得牌后」插入结算）可以挂起；调用方拿到 "stay" 必须原样返回，
+            # 并用 _PAID 游标防止重付。无监听者时零转帧、零记录。
+            self.push_frame(
+                FrameKind.CHARGE_SPENT,
+                {
+                    "source": seat,
+                    "targets": (),
+                    CHARGE_SPENT_KEY: ChargeSpent(
+                        seat=seat,
+                        amount=int(amount),
+                        before=before,
+                        after=after,
+                    ),
+                },
+                timing=Timing.RESOLVE_BEFORE_EFFECT,
+            )
+            return "stay"
         return True
 
     def _trim_charge_pool(self, frame: Frame | None, seat: int) -> bool:

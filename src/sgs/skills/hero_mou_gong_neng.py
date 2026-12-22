@@ -176,12 +176,14 @@ _HONGYUAN_CONFIRM = "activate"
 """两条子句各自的确认步里那个唯一选项的取值（单选项 + Pass = 提交 / 放弃）。"""
 
 _HONGYUAN_LOSS_PAID = "hongyuan_loss_paid"
+_HONGYUAN_LOSS_ANNOUNCED = "hongyuan_loss_announced"
 """帧私有：② 的 1 点已经付掉（挂起续跑不重复花）。"""
 
 _HONGYUAN_LOSS_DRAWN = "hongyuan_loss_drawn"
 """帧私有：② 的摸两张已经结算（重入不重摸）。"""
 
 _HONGYUAN_GAIN_PAID = "hongyuan_gain_paid"
+_HONGYUAN_GAIN_ANNOUNCED = "hongyuan_gain_announced"
 """帧私有：① 的 1 点已经付掉。"""
 
 _HONGYUAN_GAIN_DRAWN = "hongyuan_gain_drawn"
@@ -342,11 +344,17 @@ def _hongyuan_loss_effect(host: Any, frame: Frame, answers: Any) -> Control:
     if seat is None:
         return None
     paid_key = f"{_HONGYUAN_LOSS_PAID}:{victim}"
+    announced_key = f"{_HONGYUAN_LOSS_ANNOUNCED}:{victim}"
     drawn_key = f"{_HONGYUAN_LOSS_DRAWN}:{victim}"
     if not frame.data.get(paid_key):
         frame.data[paid_key] = True
-        if not host.spend_charge(frame, owner, _hongyuan_cost()):
+        paid = host.spend_charge(frame, owner, _hongyuan_cost())
+        if paid == "stay":
+            return "stay"
+        if not paid:
             return None
+    if not frame.data.get(announced_key):
+        frame.data[announced_key] = True
         _announce_hongyuan(host, owner)
     if frame.data.get(drawn_key):
         return None
@@ -381,8 +389,13 @@ def _hongyuan_gain_effect(host: Any, frame: Frame, answers: Any) -> Control:
     owner = int(frame.data["skill_owner"])
     if not frame.data.get(_HONGYUAN_GAIN_PAID):
         frame.data[_HONGYUAN_GAIN_PAID] = True
-        if not host.spend_charge(frame, owner, _hongyuan_cost()):
+        paid = host.spend_charge(frame, owner, _hongyuan_cost())
+        if paid == "stay":
+            return "stay"
+        if not paid:
             return None
+    if not frame.data.get(_HONGYUAN_GAIN_ANNOUNCED):
+        frame.data[_HONGYUAN_GAIN_ANNOUNCED] = True
         _announce_hongyuan(host, owner)
     drawn: list[int] = frame.data.setdefault(_HONGYUAN_GAIN_DRAWN, [])
     for raw in tuple(answers["seat"]):
@@ -701,6 +714,8 @@ _YC_CHOICE_KEY = "yicong_choice"
 """帧私有：这次选定的一项（重入不重问）。"""
 
 _YC_PAID_KEY = "yicong_paid"
+_YC_ACTIVATED_KEY = "yicong_activated"
+"""帧私有：义从的距离/标记已落（spend_charge 可能压 CHARGE_SPENT 子帧挂起）。"""
 """帧私有：点数已付、位段已落（付点数与写位段之间没有挂起点，仍需标记挡住重入）。"""
 
 _YC_TARGET_KEY = "yicong_target"
@@ -872,9 +887,14 @@ def _yicong_effect(host: Any, frame: Frame) -> Any:
         frame.data[_YC_CHOICE_KEY] = choice
     choice = str(choice)
     if not frame.data.get(_YC_PAID_KEY):
-        if not host.spend_charge(frame, owner, amount):
-            return None
         frame.data[_YC_PAID_KEY] = True
+        paid = host.spend_charge(frame, owner, amount)
+        if paid == "stay":
+            return "stay"
+        if not paid:
+            return None
+    if not frame.data.get(_YC_ACTIVATED_KEY):
+        frame.data[_YC_ACTIVATED_KEY] = True
         _yicong_activate(state, owner, defense=choice == _YC_DEFENSE)
     target = frame.data.get(_YC_TARGET_KEY)
     if target is None:

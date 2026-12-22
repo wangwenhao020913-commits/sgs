@@ -499,6 +499,15 @@ class FrameKind(str, Enum):
     ``subject`` / ``seat`` / ``skill_id`` / ``old`` / ``new`` / ``original_to``。
     """
 
+    CHARGE_SPENT = "CHARGE_SPENT"
+    """**消耗蓄力点事件帧**（bingshi-qi-dengai 票 02；首个载体 = 势邓艾【凿险】）。
+
+    由 :meth:`~sgs.engine.game.Engine.spend_charge` 在扣点后压入；单步步骤表派发
+    ``SeamKind.CHARGE_SPENT`` 接缝，帧私有载荷是 :class:`~sgs.skills.ChargeSpent`。子帧让
+    凿险的「获得牌」及其「获得牌后」插入结算可以挂起，跑完再回到消耗它的技能（调用方
+    返回 ``"stay"``、用 ``_PAID`` 游标防止重付）。无监听者时不压帧。
+    """
+
 
 LIFE_DECREASE_DAMAGE_KEY = "life_decrease_from_damage"
 """``FrameKind.LIFE_DECREASE`` 帧的**来源判据**（实机报障 2026-10-31）：``True`` = 这次体力

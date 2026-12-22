@@ -23,10 +23,22 @@ from types import MappingProxyType
 from sgs.data import ChargeDecl, load_content_pack
 from sgs.engine import Engine
 from sgs.effects import CarrierKind
-from sgs.skills import CATALOG, SkillDef, charge_capability
-from sgs.state import ChargePointDelta, project
+from sgs.skills import (
+    CATALOG,
+    CHARGE_SPENT_KEY,
+    ChargeSpent,
+    MATCH_OWNER_KEY,
+    Seam,
+    SeamKind,
+    SkillDef,
+    charge_capability,
+)
+from sgs.resolution import Frame
+from sgs.state import ChargePointDelta, FrameKind, SelectOption, project
+from sgs.timing import Timing
 
 from support import SeatSpec, build_state
+from support.scripts import run_queries
 
 PACK = load_content_pack(deck_profile="standard_108")
 
@@ -45,6 +57,12 @@ CHARGE_ZERO = "hero.fake.charge_zero"
 CHARGE_VOID = "hero.fake.charge_void"
 """合成蓄力技：x=0 / y=0 / cost=1（纯占位：上限 0 时池仍存在；bingshi-qi-dengai 票 03）。"""
 
+CHARGE_SEAM = "hero.fake.charge_seam"
+"""合成蓄力技 + ``CHARGE_SPENT`` 接缝（bingshi-qi-dengai 票 02 的框架夹具）。"""
+
+_SEAM_CALLS: list[ChargeSpent] = []
+_SEAM_DONE: list[bool] = []
+
 PLAIN = "hero.fake.plain"
 """合成普通技：没有 ``charge`` 声明。"""
 
@@ -54,6 +72,7 @@ _DECLS = {
     CHARGE_C: (1, 1, 2),
     CHARGE_ZERO: (0, 4, 1),
     CHARGE_VOID: (0, 0, 1),
+    CHARGE_SEAM: (1, 3, 1),
 }
 
 
@@ -61,12 +80,74 @@ def _definition(skill_id: str) -> SkillDef:
     if skill_id == PLAIN:
         return SkillDef(skill_id=skill_id, locked=False, carrier=CarrierKind.HERO)
     x, y, cost = _DECLS[skill_id]
+    if skill_id == CHARGE_SEAM:
+        return SkillDef(
+            skill_id=skill_id,
+            locked=False,
+            carrier=CarrierKind.HERO,
+            charge=ChargeDecl(x=x, y=y, cost=cost),
+            seams=(
+                Seam(
+                    SeamKind.CHARGE_SPENT,
+                    handler=_seam_handler,
+                    forced=True,
+                    condition=_seam_condition,
+                ),
+            ),
+        )
     return SkillDef(
         skill_id=skill_id,
         locked=False,
         carrier=CarrierKind.HERO,
         charge=ChargeDecl(x=x, y=y, cost=cost),
     )
+
+
+def _seam_condition(host, frame):
+    event = frame.data.get(CHARGE_SPENT_KEY)
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if not isinstance(event, ChargeSpent) or owner is None:
+        return False
+    return int(event.seat) == int(owner) and int(event.amount) >= 2
+
+
+def _seam_handler(host, frame):
+    event = frame.data.get(CHARGE_SPENT_KEY)
+    if isinstance(event, ChargeSpent):
+        _SEAM_CALLS.append(event)
+    return None
+
+
+class _SeamPlayer:
+    """用给定选项应答接缝里的 ``ask_option``；其余询问取第一个候选。"""
+
+    def __init__(self, choice: str) -> None:
+        self.choice = choice
+
+    def respond(self, query):
+        for action in query.legal_actions:
+            if isinstance(action, SelectOption) and action.choice == self.choice:
+                return action
+        return query.legal_actions[0]
+
+
+class _SeamAskHandler:
+    """带一个询问的接缝 handler：用来钉「子帧挂起后续跑、不重付」（票 02）。"""
+
+    @staticmethod
+    def handler(host, frame):
+        if not frame.data.get("seam_asked"):
+            frame.data["seam_asked"] = True
+            host.ask_option(
+                frame,
+                int(frame.data[MATCH_OWNER_KEY]),
+                Timing.RESOLVE_BEFORE_EFFECT,
+                skill_id="fake:seam:ask",
+                options=("ok",),
+                optional=False,
+            )
+        _SEAM_DONE.append(True)
+        return None
 
 
 @contextmanager
@@ -419,3 +500,91 @@ def test_lowering_the_cap_bonus_below_the_points_trims_the_points() -> None:
         assert engine.state.player(1).charge_points == 4
         assert len(_charge_deltas(engine)) == before + 1
         assert _charge_deltas(engine)[-1].after == 4
+
+
+# ---------------------------------------------------------------------------
+# 消耗蓄力点事件（bingshi-qi-dengai 票 02）：``SeamKind.CHARGE_SPENT`` +
+# ``FrameKind.CHARGE_SPENT`` 子帧；首个载体 = 势邓艾【凿险】。
+# ---------------------------------------------------------------------------
+
+
+def _drain_frames(engine) -> None:
+    """把当前栈上的（无询问的）子帧跑完；用于框架夹具。"""
+    for _ in range(20):
+        if not engine.stack:
+            return
+        engine._step()
+    raise AssertionError("子帧没有在 20 步内出栈")
+
+
+def test_charge_spent_seam_runs_when_the_owner_spends_and_condition_matches() -> None:
+    """条件成立（本人 ∧ amount≥2）⇒ 子帧派发接缝；消耗者不是持有者 ⇒ 不派发。"""
+    _SEAM_CALLS.clear()
+    with _with_skills(CHARGE_SEAM):
+        engine = _engine(skills=(CHARGE_SEAM,))  # x=1 / y=3
+        engine._step()
+        engine.gain_charge(None, 1, 2)  # 3 点
+        frame = Frame(kind=FrameKind.SKILL, data={"source": 1}, frame_id=0)
+        assert engine.spend_charge(frame, 1, 1) == "stay", "有监听者 ⇒ 压子帧"
+        _drain_frames(engine)
+        assert _SEAM_CALLS == [], "amount=1 条件不成立 ⇒ 接缝不出现"
+        assert engine.spend_charge(frame, 1, 2) == "stay"
+        _drain_frames(engine)
+    assert _SEAM_CALLS == [ChargeSpent(seat=1, amount=2, before=2, after=0)]
+
+
+def test_charge_spent_seam_does_not_fire_for_another_seats_spend() -> None:
+    """别人消耗蓄力点：``seam_present(seat=...)`` 为假 ⇒ 不压子帧、不触发。"""
+    _SEAM_CALLS.clear()
+    with _with_skills(CHARGE_SEAM, CHARGE_A):
+        engine = _engine(skills=(CHARGE_SEAM,))
+        engine._step()
+        engine.grant_skill(0, CHARGE_A)  # 座位 0 有蓄力技、但没有 CHARGE_SPENT 接缝
+        frame = Frame(kind=FrameKind.SKILL, data={"source": 0}, frame_id=0)
+        assert engine.spend_charge(frame, 0, 1) is True
+        assert not engine.stack, "别人消耗不压 CHARGE_SPENT 子帧"
+        engine._step()
+    assert _SEAM_CALLS == []
+
+
+def test_charge_spent_seam_suspends_and_resumes_through_its_subframe() -> None:
+    """接缝 handler 提问 ⇒ 子帧挂起；应答后续跑、handler 只收一次（不重付）。"""
+    _SEAM_DONE.clear()
+    with _with_skills(CHARGE_SEAM):
+        # 把 handler 换成会提问的版本（同名 SkillDef 临时替换）。
+        engine = _engine(skills=(CHARGE_SEAM,))
+        engine._step()
+        engine.gain_charge(None, 1, 2)  # 3 点
+        saved = engine.spend_charge
+        # 直接给 CATALOG 里的合成技能换 handler：_definition 里塞进来的 Seam 是 static；
+        # 这里用一个局部定义的 SkillDef 替换（与生产同一条解析链）。
+        import sgs.skills.catalog as catalog_module
+        import sgs.skills as skills_module
+
+        definition = SkillDef(
+            skill_id=CHARGE_SEAM,
+            locked=False,
+            carrier=CarrierKind.HERO,
+            charge=ChargeDecl(x=1, y=3, cost=1),
+            seams=(
+                Seam(
+                    SeamKind.CHARGE_SPENT,
+                    handler=_SeamAskHandler.handler,
+                    forced=True,
+                    condition=_seam_condition,
+                ),
+            ),
+        )
+        injected = MappingProxyType({**CATALOG, CHARGE_SEAM: definition})
+        catalog_module.CATALOG = injected
+        skills_module.CATALOG = injected
+        try:
+            frame = Frame(kind=FrameKind.SKILL, data={"source": 1}, frame_id=0)
+            assert saved(frame, 1, 2) == "stay"
+            players = [_SeamPlayer("ok"), _SeamPlayer("ok")]
+            run_queries(engine, players, lambda e: not e.stack)
+            assert engine.state.player(1).charge_points == 1
+        finally:
+            catalog_module.CATALOG = CATALOG
+            skills_module.CATALOG = CATALOG
+    assert _SEAM_DONE == [True], "handler 只跑完一次（挂起续跑不重复）"

@@ -1015,6 +1015,8 @@ _RENDE_MOU_ASK_TARGET = f"{RENDE_MOU}.target"
 """手写询问位置：③ 主动档里【杀】的目标（`seat:N` 选项，照界【仁德】）。"""
 
 _RENDE_MOU_PROVIDER_KEY = "mou_rende:provider_name"
+_RENDE_MOU_PROVIDER_PAID = "mou_rende:provider_paid"
+"""帧私有：提供者那一侧的 2 点已经付过（spend_charge 可能压 CHARGE_SPENT 子帧挂起）。"""
 """帧私有：③ 提供者那一次选定的牌名（挂起续跑不重问）。"""
 
 
@@ -1155,10 +1157,13 @@ def _rende_mou_use_basic(host: Any, frame: Frame, owner: int) -> Any:
     else:
         targets = (owner,)
     if not frame.data.get("mou_rende:paid"):
-        if not host.spend_charge(frame, owner, _RENDE_MOU_CHARGE.cost):
+        frame.data["mou_rende:paid"] = True
+        paid = host.spend_charge(frame, owner, _RENDE_MOU_CHARGE.cost)
+        if paid == "stay":
+            return "stay"
+        if not paid:
             frame.data[_RENDE_MOU_USED_KEY] = True
             return None
-        frame.data["mou_rende:paid"] = True
     mark_skill_used_this_turn(state, owner, RENDE_MOU)
     frame.data[_RENDE_MOU_USED_KEY] = True
     host.start_use(
@@ -1362,9 +1367,14 @@ def rende_mou_provider(host: Any, frame: Any, actor: int, timing: Timing) -> Con
                 return None
             name = str(answer.choice)
         frame.data[_RENDE_MOU_PROVIDER_KEY] = name
-    if not host.spend_charge(frame, actor, _RENDE_MOU_CHARGE.cost):
-        provider_give_up(frame)
-        return None
+    if not frame.data.get(_RENDE_MOU_PROVIDER_PAID):
+        frame.data[_RENDE_MOU_PROVIDER_PAID] = True
+        paid = host.spend_charge(frame, actor, _RENDE_MOU_CHARGE.cost)
+        if paid == "stay":
+            return "stay"
+        if not paid:
+            provider_give_up(frame)
+            return None
     mark_skill_used_this_turn(state, actor, RENDE_MOU)
     provider_deliver(frame, pure_virtual_card(state, str(name)))
     return None
@@ -8676,6 +8686,8 @@ _ASK_MOU_TAOXIN_GIVE = "hero.mou_jiangwei.taoxin.give"
 """手写询问位置：被挑衅者「交给你一张牌」（`ask_selection` 的询问位置，逐处唯一）。"""
 
 _MOU_TAOXIN_SEATS = "mou_taoxin_seats"
+_MOU_TAOXIN_PAID = "mou_taoxin_paid"
+"""帧私有：挑衅的蓄力点已经付过（spend_charge 可能压 CHARGE_SPENT 子帧挂起）。"""
 """帧私有：本次选定的座位（首次进入时定格）。"""
 
 _MOU_TAOXIN_INDEX = "mou_taoxin_index"
@@ -8876,7 +8888,12 @@ def _mou_taoxin_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
         if not seats:
             return None
         frame.data[_MOU_TAOXIN_SEATS] = seats
-        if not host.spend_charge(frame, owner, len(seats)):
+    if not frame.data.get(_MOU_TAOXIN_PAID):
+        frame.data[_MOU_TAOXIN_PAID] = True
+        paid = host.spend_charge(frame, owner, len(seats))
+        if paid == "stay":
+            return "stay"
+        if not paid:
             return None
         # D1-1：整局累计·人次（同一角色被选两次算两次）。
         state.player(owner).taoxin_selected_ever += len(seats)
@@ -14633,6 +14650,8 @@ option``（引擎的 ``option_texts`` 只进弹窗的 ``option_details`` 行）�
 """
 
 _SIZI_DONE = "sizi_done"
+_SIZI_PAID = "sizi_paid"
+"""帧私有：X 点已经付过（spend_charge 可能压 CHARGE_SPENT 子帧挂起）。"""
 """帧私有：这一次发动的点数已经付掉、激活状态已经落下（重入不重复付 / 不重复落）。"""
 
 _SIZI_DRAWN = "sizi_drawn"
@@ -14820,8 +14839,13 @@ def _sizi_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
     if choice not in choices:
         return None
     x = int(choice.removesuffix(_SIZI_AMOUNT_SUFFIX))
-    if not host.spend_charge(frame, owner, x):
-        return None
+    if not frame.data.get(_SIZI_PAID):
+        frame.data[_SIZI_PAID] = True
+        paid = host.spend_charge(frame, owner, x)
+        if paid == "stay":
+            return "stay"
+        if not paid:
+            return None
     frame.data[_SIZI_DONE] = True
     _sizi_begin(state, owner, x)
     return None
@@ -15062,6 +15086,9 @@ _SIZI = ActiveSkill(
 ``preactivated`` 保持缺省 ``False``：``steps=()`` 时清单恒空，翻了等于把技能按钮关掉
 （`shapes.md` §4 的准入表；先例 = 【苦肉】【业炎】【乱武】【星魂】）。
 """
+
+
+
 
 
 def _weilin_offers(state: Any, ctx: Any, current: Any) -> Any:
@@ -16301,7 +16328,7 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
         preactivated=True,
     ),
 )
-"""A 族十七条技能（票 04 §逐技能落位表 + M6 票 03 的【苦肉】+ M6 票 04 的【义绝】+
+"""A 族技能（票 04 §逐技能落位表 + M6 票 03 的【苦肉】+ M6 票 04 的【义绝】+
 票 06 的两条 ☆ 技能【荐言】/【攻心】+ M6 票 17 的界·吴四条 + M6 票 18 的界华佗【除疠】/
 界华雄【势斩】）。
 

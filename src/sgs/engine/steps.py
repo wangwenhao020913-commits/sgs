@@ -474,8 +474,8 @@ class FrameHost(StepHost, Protocol):
         """加蓄力点（不超过上限；已满 ⇒ ``False``、零变化）。"""
         ...
 
-    def spend_charge(self, frame: Frame | None, seat: int, amount: int = 1) -> bool:
-        """花蓄力点（付不起 ⇒ ``False``、零变化）。"""
+    def spend_charge(self, frame: Frame | None, seat: int, amount: int = 1) -> bool | Control:
+        """花蓄力点（付不起 ⇒ ``False``、零变化；压了 CHARGE_SPENT 子帧 ⇒ ``"stay"``）。"""
         ...
 
     def reduce_charge_cap(self, frame: Frame | None, seat: int) -> bool:
@@ -3585,6 +3585,19 @@ PvE 与无身份局**同表**（票 01 §5）：PvE 开局阵营全部公开 ⇒
 """
 
 
+def charge_spent_dispatch(host: FrameHost, frame: Frame) -> Control:
+    """派发 ``SeamKind.CHARGE_SPENT`` 接缝（bingshi-qi-dengai 票 02）。
+
+    这个帧由 :meth:`~sgs.engine.game.Engine.spend_charge` 压入；把接缝派发放进独立子帧，
+    凿险的「获得牌」及其「获得牌后」插入结算因此可以挂起，子帧跑完再回到消耗它的技能。
+    """
+    return host.dispatch_seam(frame, SeamKind.CHARGE_SPENT)
+
+
+CHARGE_SPENT_STEPS: tuple[Step, ...] = (Step(charge_spent_dispatch, None),)
+"""消耗蓄力点帧：单步 = 派发 ``CHARGE_SPENT`` 接缝。"""
+
+
 def build_steps(mode: Mode = Mode.NO_IDENTITY) -> StepTable:
     """按模式装配步骤表：只有 DEATH 帧的形状分叉（票 25 / M7 票 08）。
 
@@ -3602,6 +3615,7 @@ def build_steps(mode: Mode = Mode.NO_IDENTITY) -> StepTable:
         FrameKind.DEATH: _DEATH_STEPS_BY_MODE[mode],
         FrameKind.RECOVER: RECOVER_STEPS,
         FrameKind.MAXLIFE: MAXLIFE_STEPS,
+        FrameKind.CHARGE_SPENT: CHARGE_SPENT_STEPS,
         FrameKind.JUDGE: JUDGE_STEPS,
         FrameKind.REJUDGE: REJUDGE_STEPS,
         FrameKind.RANK_COMPARE: RANK_COMPARE_STEPS,

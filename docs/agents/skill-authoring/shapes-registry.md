@@ -119,6 +119,7 @@ owner, skill_id)`（mou-gongsunzan 票 01 的框架票 F1；首个载体 = 谋�
 | `SLASH_CANCELED` | 【青龙偃月刀】续杀、【贯石斧】弃两张保伤害 |
 | `DAMAGE_PREVENTED` | 「免疫伤害时」（immune-fx 票 01）：伤害**数值定稿之后、扣减体力之前**开一次，判据 = 帧标签 `PREVENTED` **或**定稿后 `amount <= 0`（被 -1 磨到 0 也算）。**今天无载体**——观测这一下的是 `Engine.damage_prevented_events` 那条并列缓冲，接缝本身不发记录 |
 | `EQUIPMENT_DISCARD` | 界【奇才】② 取消其他角色弃置自己防具/宝物（事件帧无效） |
+| `CHARGE_SPENT` | **消耗蓄力点**（bingshi-qi-dengai 票 02；首个载体 = 势邓艾【凿险】）：`Engine.spend_charge` 扣点后压一个 `FrameKind.CHARGE_SPENT` 子帧派发；载荷 = 帧私有 `ChargeSpent`（seat / amount / before / after）；`Seam.condition` 过滤「消耗者 = 持有者」；无监听者不压帧 |
 
 ### 3.3 修饰点 `ModifierPoint`
 
@@ -215,6 +216,7 @@ owner, skill_id)`（mou-gongsunzan 票 01 的框架票 F1；首个载体 = 谋�
 | `MAXLIFE` | **体力上限变化事件帧**（wuming 票 04 解封「加」侧；bingshi-shi-zhonghui 票 06 解封「减」侧）：三步 = ① 派发「前」→ ② 落上限 + `emit_delta(HpMaxChangeDelta(amount=+N))`（减侧再夹体力 / 0 档直接死亡）→ ③ 派发「后」。帧私有带 `direction` + `amount`（`HpMaxChangeDelta.amount` 恒为幅度，方向由 `before` / `after` 读出）；加侧唯一入口 `Engine.raise_hp_max`（首个调用者 = 票 01 的【天成】，`src/sgs/skills/start.py`），减侧唯一入口 `Engine.reduce_hp_max`（**压帧 + 返回 `Control`**，9 个既有调用点；见 §3.5 的两条 MAXLIFE 时机行）。**不同步体力**（只有减侧在体力高于新上限时夹到新上限）。**减侧 0 档**：体力值置 0 + 直接死亡（不进濒死、无来源）——与规则 §四 4.15 L431–433 一致，且"减少体力上限的效果一律不兜底"（用户 2026-11-07）；0 档的 `alive = False` 在「后」派发前落、`DEATH` 帧在「后」之后压（死亡结束对局时 `finish()` 会清栈）。实际 HP 损失 = 帧私有 `MAXLIFE_HP_LOSS_KEY`（0 档不写） |
 | `RANK_COMPARE` | **拼点事件帧**（huo-taishici-xunyu 票 03 解封）：派发 `RANK_COMPARE_ON` → 逐参与者选一张手牌（不可放弃）→ 扣置处理区（`MoveReason.PINDIAN`，内联派发「失去牌后」）→ 亮出比点 + `pindian` delta + 结果回写发起帧（`pindian_result` / `pindian_won`）→ 派发 `RANK_COMPARE_RESULT_AFTER` → 两张牌置入弃牌堆（同一 `PINDIAN` 原因）。平点 = 双方都没赢；参与者缺手牌 ⇒ 整条中止（零副作用） |
 | `REJUDGE` | **改判事件帧**（feng-zhangjiao 票 02）：一次"用一张牌代替 / 替换判定牌"。帧内两段移动（新牌 → 处理区；原牌 → 弃牌堆（**代替**）/ 改判者手牌（**替换**）），不派发任何"打出时 / 使用后"钩子。判据：动作是 `SubstituteJudgeCard`（不是 `PlayCard`），去向由 `SkillDef.rejudge_original_to` 回答 |
+| `CHARGE_SPENT` | **消耗蓄力点事件帧**（bingshi-qi-dengai 票 02；首个载体 = 势邓艾【凿险】）：单步 = 派发 `SeamKind.CHARGE_SPENT` 接缝；帧私有载荷 = `ChargeSpent`（seat / amount / before / after）。由 `Engine.spend_charge` 扣点后压入、调用方返回 `"stay"`（用 `_PAID` 游标防止重付）；让「获得牌」及其「获得牌后」插入结算可以挂起。无监听者不压帧 |
 
 ### 3.7 步骤类型
 
