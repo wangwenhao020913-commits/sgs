@@ -1990,10 +1990,8 @@ function scriptConvertFinish(response, flow) {
     SgsComet.fly(result, scriptStreakTarget(), {
       row: scriptItemRow(product, catalog),
       onDone: () => {
-        if (board) {
-          scriptRailAfterLand = board;
-          scriptRailAfterLandApply();
-        }
+        // 产物落定这一刻才刷右栏；过期棋盘体由 `scriptRailBoardApply` 的 run_id / revision 挡住。
+        if (board) scriptRailBoardApply(board);
         open();
       },
     });
@@ -2516,42 +2514,64 @@ function scriptStreakTarget() {
  * 在结果窗开之前就到了，但棋盘要等玩家点「回棋盘」才重画。这里先把它存下，流光落地那一刻
  * （`scriptSettleChoose` / `scriptSettleFlyGains` 的 `onDone`）再刷右栏——顺序是"先看特效、
  * 再看到槽位变了"。
+ *
+ * 票 06c：这里不再是"一个全局 flag 谁都能消费"——存的是**这一轮 / 这份棋盘体**独占的 token
+ * （`{board, timers}`）。定时器与彗星回调只传自己那一枚 token；换棋盘（`scriptLoadoutSync`，
+ * `scriptBoardShow` 每次都走）或离开结果窗时 `scriptRailAfterLandDrop()` 当场作废。
  */
 let scriptRailAfterLand = null;
+let scriptRailAfterLandSeq = 0;
 
-/** 中间轮的**乐观预览**（用户 2026-12-03：「两轮选卡时，要两轮动画都结束才更新出战槽，更改为
- * 每次获得技能卡牌后都刷新」）。
+/** 登记一份"等落定再刷右栏"的棋盘体，返回本轮独占的 token（旧的先作废）。
  *
- * 多轮奖励的 `picks` 是**一次性**提交的（服务端一次收全部轮次），所以第一轮落定时其实还没有
- * 任何回包。这里按界面已知的落位规则（**空格优先**，第一行 4 格就是出战）先把那一条放进去、
- * 把右栏画出来；最后一轮的结算回包到了就用服务端的棋盘体覆盖（`scriptRailAfterLandApply`）。
- * 满包（会被服务端折成铜钱）不预览——那一条本来就没进包。
+ * 每开一轮 = 一枚新 token：旧定时器 / 旧彗星到点拿的是自己的旧 token，不会消费这一枚。
  */
-function scriptSettlePreviewPick(skillId) {
-  const board = scriptLoadoutBoard();
-  const flow = scriptLoadoutState().flow;
-  if (!board || !flow || !skillId) return null;
-  if (scriptBackpackFull()) return null;
-  const backpack = board.run && board.run.backpack;
-  const slots = (backpack && backpack.slots) || null;
-  if (!slots) return null;
-  const at = slots.indexOf(null);
-  if (at < 0) return null;
-  slots[at] = skillId;
-  if (typeof scriptHudRender === "function") scriptHudRender();
-  if (typeof scriptLoadoutRender === "function") scriptLoadoutRender();
+function scriptRailAfterLandHold(board) {
+  if (!board) return null;
+  scriptRailAfterLandDrop();
+  scriptRailAfterLandSeq += 1;
+  const token = { id: scriptRailAfterLandSeq, board, timers: [] };
+  scriptRailAfterLand = token;
+  return token;
+}
+
+/** 给本轮 token 挂一枚定时器（到期只认自己那一枚；作废的 token 到点空转）。 */
+function scriptRailAfterLandLater(token, ms) {
+  if (!token || token !== scriptRailAfterLand) return null;
+  const id = window.setTimeout(() => scriptRailAfterLandApply(token), ms);
+  token.timers.push(id);
+  return id;
+}
+
+/** 作废在途 token 并清掉它还没触发的定时器（换棋盘 / 离开结果窗）。 */
+function scriptRailAfterLandDrop() {
+  const token = scriptRailAfterLand;
+  scriptRailAfterLand = null;
+  if (token) {
+    for (const id of token.timers) window.clearTimeout(id);
+    token.timers.length = 0;
+  }
   return null;
 }
 
-/** 落地之后刷右栏（幂等；没有待刷的就什么都不做）。
+/** 落地之后刷右栏（幂等；没有待刷的就什么都不做，旧 token 的应用调用落空）。
  *
  *  落定的那一拍可能是**过期的**：1.2s 兜底定时器还挂着的时候，玩家已经回棋盘、进了下一个
  *  节点（`revision` 前进、`pending` 换了一扇），此时再拿旧棋盘体盖回去会把 `pending` 抹掉。
  *  同一轮里 `revision` 只前进不后退 ⇒ 旧棋子不许盖新棋盘（换了一轮 = 换了 `run_id` 同理）。
+ *  票 06c：先认 token——旧回调哪怕抢到这一拍，也不能消费新轮次的 token。
  */
-function scriptRailAfterLandApply() {
-  const board = scriptRailAfterLand;
+function scriptRailAfterLandApply(token) {
+  const current = scriptRailAfterLand;
+  if (!current || token !== current) return null;
   scriptRailAfterLand = null;
+  for (const id of current.timers) window.clearTimeout(id);
+  current.timers.length = 0;
+  return scriptRailBoardApply(current.board);
+}
+
+/** 把一份棋盘体铺到右栏：换了一轮（`run_id` 不同 / `revision` 更靠前）就不盖新棋盘。 */
+function scriptRailBoardApply(board) {
   if (!board) return null;
   const current = state.script.board;
   if (current && current !== board) {
@@ -2564,10 +2584,41 @@ function scriptRailAfterLandApply() {
   return null;
 }
 
+/** 中间轮的**乐观预览**（用户 2026-12-03：「两轮选卡时，要两轮动画都结束才更新出战槽，更改为
+ * 每次获得技能卡牌后都刷新」）。
+ *
+ * 多轮奖励的 `picks` 是**一次性**提交的（服务端一次收全部轮次），所以第一轮落定时其实还没有
+ * 任何回包。这里按界面已知的落位规则（**空格优先**，第一行 4 格就是出战）先把那一条放进去、
+ * 把右栏画出来；最后一轮的结算回包到了就用服务端的棋盘体覆盖（`scriptRailAfterLandApply`）。
+ * 满包（会被服务端折成铜钱）不预览——那一条本来就没进包。
+ *
+ * 票 06c：追加前必须确认当前 `slots` 里还没有这条技能。服务端回包棋盘体已经拥有它（或上一轮
+ * 预览 / 迟到的旧彗星已经放过）时，再追加第二份就会在下次拖拽时按 06a 放宽后的端点落盘。
+ */
+function scriptSettlePreviewPick(skillId) {
+  const board = scriptLoadoutBoard();
+  const flow = scriptLoadoutState().flow;
+  if (!board || !flow || !skillId) return null;
+  if (scriptBackpackFull()) return null;
+  const backpack = board.run && board.run.backpack;
+  const slots = (backpack && backpack.slots) || null;
+  if (!slots) return null;
+  if (slots.includes(skillId)) return null;
+  const at = slots.indexOf(null);
+  if (at < 0) return null;
+  slots[at] = skillId;
+  if (typeof scriptHudRender === "function") scriptHudRender();
+  if (typeof scriptLoadoutRender === "function") scriptLoadoutRender();
+  return null;
+}
+
 /** 一轮的选择落进 `flow.picks`（`null` = 放弃）⇒ 关窗、弹下一轮 / 遗物 / 提交。 */
 function scriptSettleChoose(skillId, fromEl) {
   const flow = scriptLoadoutState().flow;
   if (!flow) return null;
+  /* 票 06c：这枚 token / 这块棋盘是**起飞那一刻**的——旧彗星迟到只认它们，不认之后换的新旗。 */
+  const railToken = scriptRailAfterLand;
+  const railBoard = scriptLoadoutBoard();
   /* 2026-12-03：选中的技能走**原型那道彗星**（`fx-comet.js` = `proto.js:flyComet` 整段搬），
      从卡飞向右栏；非阻塞（垫片没有布局 ⇒ 拿不到 rect 时 `fly` 直接 `onDone()`，不抛错）。 */
   if (skillId && typeof SgsComet !== "undefined" && SgsComet) {
@@ -2579,9 +2630,12 @@ function scriptSettleChoose(skillId, fromEl) {
         if (typeof SgsStreak !== "undefined" && SgsStreak) {
           SgsStreak.toast(`已收入背包 · ${row.name}`);
         }
-        // 最后一轮：结算回包已经在手上 ⇒ 用服务端的棋盘体；中间轮：先乐观预览这一条。
-        if (scriptRailAfterLand) scriptRailAfterLandApply();
-        else scriptSettlePreviewPick(skillId);
+        // 最后一轮 / 服务端棋盘体已在手 ⇒ 只交给自己那一枚 token（旧 token 落空，不消费新旗）；
+        // 中间轮才乐观预览，且只写**起飞时那块**棋盘（换棋盘后旧彗星不叠上一轮的结果）。
+        if (railToken) scriptRailAfterLandApply(railToken);
+        else if (!scriptRailAfterLand && scriptLoadoutBoard() === railBoard) {
+          scriptSettlePreviewPick(skillId);
+        }
       },
     });
   }
@@ -2867,6 +2921,8 @@ function scriptSettleShowResult(body, flow) {
         loot.flow = null;
         resetShop();
         resetConvert();
+        // 离开结果窗：这一轮的「等落定」token 与未触发定时器当场作废。
+        scriptRailAfterLandDrop();
         if (body.save) scriptApplySave(body.save);
         scriptBoardShow(board);
         return null;
@@ -2881,6 +2937,7 @@ function scriptSettleShowResult(body, flow) {
         loot.flow = null;
         resetShop();
         resetConvert();
+        scriptRailAfterLandDrop();
         state.script.board = null;
         if (body.save) scriptApplySave(body.save);
         else scriptLoadSave();
@@ -2903,12 +2960,11 @@ function scriptSettleShowResult(body, flow) {
     actions,
   });
   // 落定之后再刷右栏（见 `scriptRailAfterLand`）：先存棋盘体，谁先落地谁刷。
+  // 票 06c：结果窗这一轮占一枚 token；定时器 / 彗星落定都只交回这枚 token。
   // 兜底：没有流光可飞（清单里没有获得技能）时 1.2s 后直接刷——不靠特效也能看到槽位变化。
-  if (board) {
-    scriptRailAfterLand = board;
-    window.setTimeout(() => scriptRailAfterLandApply(), 1200);
-  }
-  scriptSettleFlyGains(bodyNodes, catalog);
+  const railToken = board ? scriptRailAfterLandHold(board) : null;
+  if (railToken) scriptRailAfterLandLater(railToken, 1200);
+  scriptSettleFlyGains(bodyNodes, catalog, railToken);
   return buttons;
 }
 
@@ -2923,7 +2979,7 @@ function scriptSettleShowResult(body, flow) {
  * 从**产物槽**飞向背包；投入的三条由 `scriptConvertInvestFlight` 飞向产物槽。
  * `pick` 那行同样不飞（同一件东西不飞两遍）。一行里多个名字依次飞，间隔 160ms。
  */
-function scriptSettleFlyGains(rows, catalog) {
+function scriptSettleFlyGains(rows, catalog, railToken) {
   const gained = [];
   for (const row of rows || []) {
     if (!row || typeof row.getAttribute !== "function") continue;
@@ -2941,7 +2997,7 @@ function scriptSettleFlyGains(rows, catalog) {
     window.setTimeout(() => {
       SgsComet.fly(host, scriptStreakTarget(), {
         row: scriptItemRow(host.getAttribute("data-skill"), catalog),
-        onDone: () => scriptRailAfterLandApply(),
+        onDone: () => scriptRailAfterLandApply(railToken),
       });
     }, index * 160);
   });
@@ -3016,8 +3072,9 @@ async function scriptSettleSubmit(flow) {
     scriptBoardShow(response.board);
     // ADR-044：这一拍的账先攒着（结果窗等最后一拍才铺）；右栏已经吃过服务端的棋盘体，
     // 彗星落定时别再插一份乐观预览（那会在右栏多出一条重复的技能）。
+    // 票 06c：把右栏交给回包棋盘体占的那枚 token——先记这一轮，再开选择面。
     scriptSettleCarryEvents(response.events);
-    scriptRailAfterLand = response.board;
+    scriptRailAfterLandHold(response.board);
     return scriptSettleOpenPick(nextSpec);
   }
   // M8 票 06 / 用户 2026-12-03：转化台是**同一个节点的第二拍面**（事件选项 `open_convert`
@@ -3425,6 +3482,9 @@ function scriptHudRender() {
 
 /** 棋盘体一变就重画（`script-board.js` 的 show / sync 两处调；没有棋盘体就收干净）。 */
 function scriptLoadoutSync() {
+  // 票 06c：换棋盘（`scriptBoardShow` / `scriptBoardSync` / 节点切换都从这儿过）⇒ 上一轮
+  // 「等落定」的 token 与未触发定时器当场作废：旧彗星不能把上一轮结果刷到新棋盘上。
+  scriptRailAfterLandDrop();
   const board = scriptLoadoutBoard();
   if (!board) {
     const loot = scriptLoadoutState();
