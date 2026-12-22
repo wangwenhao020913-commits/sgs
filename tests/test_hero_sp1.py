@@ -4,8 +4,10 @@
 
 - ① 回合外（其他角色的回合）**获得牌**（`gains_card` 判据：落点是自己手牌、来源不限）
   ⇒ 给这次获得的**每一张**牌打「自书」标记（`CardTagType.ZISHU` 牌面标签）；
-- ① 结算点 = **`TURN_END`**（用户原话"当前角色回合结束时"）+「回合角色存活 ∧ ≠ 我」守卫：
-  把**我手里带标记的牌**全部置入弃牌堆；回合角色阵亡 ⇒ **不弃置**；
+- ① 结算点 = **`PHASE_FINISH_END`**（**其他角色的结束阶段结束时**；bug-batch-2026q6 票 02
+  按用户 2026-12-22 的要求从 `TURN_END` 移来，与「回合结束时」分开）+「回合角色存活 ∧
+  ≠ 我」守卫：把**我手里带标记的牌**全部置入弃牌堆；回合角色阵亡 ⇒ **不弃置**
+  （阵亡会跳过整个结束阶段 ⇒ `PHASE_FINISH_END` 根本不派发）；
 - 标记寿命两条：**离开手牌即清**（`LEAVE_ZONE`，载体自己在 `MOVE_AFTER` 里调
   `clear_card_tags`）+ **回合开始时清除**（`TURN_START` 簿记钩子）；
 - ② 自己的回合内**获得牌**（来源不限）⇒ 摸一张（单独一次摸牌；一次获得 N 张仍只摸 1 张）；
@@ -45,6 +47,7 @@ from sgs.skills.hero_sp1 import (
     ZISHU,
     YINGYUAN,
 )
+from sgs.skills.hero_yijiang_2011 import POJUN_MARK, XUSHENG_POJUN
 from sgs.state import (
     ActivateSkill,
     CardTag,
@@ -176,7 +179,7 @@ def test_zishu_declares_the_card_text_verbatim_and_never_asks():
     assert definition.preactivated is False
     assert [hook.timing for hook in definition.hooks] == [
         Timing.MOVE_AFTER,
-        Timing.TURN_END,
+        Timing.PHASE_FINISH_END,
         Timing.TURN_START,
     ]
     assert all(hook.flow is None for hook in definition.hooks), "锁定技：不造 SkillFlow"
@@ -323,37 +326,153 @@ def test_zishu_marks_are_swept_at_the_next_turn_start():
 
 
 # ---------------------------------------------------------------------------
-# 【自书】① 回合结束时弃置
+# 【自书】① 结束阶段结束时弃置
 # ---------------------------------------------------------------------------
 
 
-def test_zishu_discards_every_tagged_card_at_the_other_turn_end():
-    """其他角色的回合结束时 ⇒ 带标记的牌**全部**置入弃牌堆（不带标记的不动）。"""
+def test_zishu_discards_every_tagged_card_at_the_other_finish_phase_end():
+    """其他角色的结束阶段结束时 ⇒ 带标记的牌**全部**置入弃牌堆（不带标记的不动）。"""
     marked, clean = _cards("peach")[0], _cards("dodge")[0]
     engine, _ = _state(hand=(marked, clean), turn_seat=0)
     _tag(engine, marked)
-    engine._turn_end()
+    engine._phase_finish_end()
     assert marked in engine.state.discard
     assert clean in engine.state.player(ME).hand, "没带标记的牌不受影响"
     assert not _has_tag(engine.state, marked), "弃置离开手牌 ⇒ 寿命② 顺手清标记"
+
+
+def test_zishu_discard_moved_off_turn_end_and_onto_finish_phase_end():
+    """bug-batch-2026q6 票 02：弃置点从 `TURN_END` 移到 `PHASE_FINISH_END`。"""
+    marked = _cards("peach")[0]
+    engine, _ = _state(hand=(marked,), turn_seat=0)
+    _tag(engine, marked)
+    engine._turn_end()
+    assert marked in engine.state.player(ME).hand, "回合结束时（TURN_END）不再弃置"
+    engine._phase_finish_end()
+    assert marked in engine.state.discard, "结束阶段结束时才弃置"
 
 
 def test_zishu_does_not_discard_when_nothing_is_tagged():
     """没有带标记的牌 ⇒ 条件为假、连回调都不跑（零副作用）。"""
     clean = _cards("peach")[0]
     engine, _ = _state(hand=(clean,), turn_seat=0)
-    engine._turn_end()
+    engine._phase_finish_end()
     assert clean in engine.state.player(ME).hand
 
 
 def test_zishu_does_not_discard_when_the_turn_player_died():
-    """「如果当前角色阵亡，则不会弃置这些牌」——`TURN_END` 的存活守卫。"""
+    """「如果当前角色阵亡，则不会弃置这些牌」——`PHASE_FINISH_END` 的存活守卫。"""
     marked = _cards("peach")[0]
     engine, _ = _state(hand=(marked,), turn_seat=0)
     _tag(engine, marked)
     engine.state.player(0).alive = False  # 回合角色已阵亡
-    engine._turn_end()
-    assert marked in engine.state.player(ME).hand, "死者的回合结束不弃置我的自书牌"
+    engine._phase_finish_end()
+    assert marked in engine.state.player(ME).hand, "死者的结束阶段结束不弃置我的自书牌"
+
+
+def test_zishu_does_not_fire_when_death_skips_the_finish_phase():
+    """回合角色阵亡 ⇒ 剩余阶段整段跳过，`PHASE_FINISH_END` 不派发、自书①也不触发。"""
+    marked = _cards("peach")[0]
+    engine, _ = _state(hand=(marked,), turn_seat=0)
+    _tag(engine, marked)
+    engine.state.player(0).alive = False
+    engine._round_start_pending = False  # 直接进入回合环的阵亡跳过分支
+    engine._step_turn()
+    assert not ran_timing(engine, Timing.PHASE_FINISH_END), "跳过结束阶段 ⇒ 时点不派发"
+    assert marked in engine.state.player(ME).hand, "不弃置（标记清扫归 13 票）"
+    assert _has_tag(engine.state, marked), "本票不动标记清扫"
+
+
+def test_zishu_discard_precedes_pojun_return_in_a_real_turn():
+    """真实一回合：结束阶段结束时自书①弃置，`TURN_END` 的【破军】归还排在它之后。"""
+    marked, returned = _cards("peach")[0], _cards("dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="xusheng_mobile"),
+            SeatSpec(hero=MALIANG, hand=(returned,)),
+        ],
+        deck=_deck_excluding(marked, returned) + (marked,),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=7)
+    assert (
+        engine.place_on_hero_card(
+            None,
+            owner=ME,
+            skill_id=XUSHENG_POJUN,
+            holder=ME,
+            cards=state.refs((returned,)),
+        )
+        is None
+    )
+    assert engine.add_marker(
+        None,
+        ME,
+        name=POJUN_MARK,
+        source_seat=0,
+        source_skill_id=XUSHENG_POJUN,
+        effect=f"{XUSHENG_POJUN}_return",
+    )
+    players = [PassPlayer(), PassPlayer()]
+    run_queries(
+        engine,
+        players,
+        lambda e: ran_timing(e, Timing.PHASE_PLAY_START),
+        limit=800,
+    )
+    # 座位 0 的回合里（回合开始清扫已过）马良获得一张牌 ⇒ 自书①给它打标记。
+    engine.move_in_frame(
+        None,
+        engine.state.refs((marked,)),
+        to_zone=ZoneRef(Zone.HAND, ME),
+        reason=MoveReason.DRAW,
+        owner=ME,
+        actor=0,
+    )
+    assert _has_tag(engine.state, marked), "回合外获得 ⇒ 打「自书」标记"
+    run_queries(
+        engine,
+        players,
+        lambda e: ran_timing(e, Timing.TURN_AFTER_END),
+        limit=800,
+    )
+    finish_end = next(
+        record
+        for record in engine.records
+        if record.kind == "timing" and record.timing is Timing.PHASE_FINISH_END
+    )
+    turn_end = next(
+        record
+        for record in engine.records
+        if record.kind == "timing" and record.timing is Timing.TURN_END
+    )
+    discards = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.to_zone.zone is Zone.DISCARD
+        and any(card.card_id == marked for card in record.cards)
+    ]
+    returns = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.from_zone.zone is Zone.HERO
+        and record.to_zone == ZoneRef(Zone.HAND, ME)
+        and any(card.card_id == returned for card in record.cards)
+    ]
+    assert len(discards) == 1, "结束阶段结束时自书①把带标记的牌弃掉"
+    assert len(returns) == 1, "TURN_END 的破军归还段把武将牌上的牌还给马良"
+    assert finish_end.seq < discards[0].seq < turn_end.seq < returns[0].seq, (
+        "顺序：结束阶段结束时（自书弃置）→ 回合结束时记录 → 破军归还"
+    )
+    assert marked in engine.state.discard
+    assert returned in engine.state.player(ME).hand
 
 
 # ---------------------------------------------------------------------------
