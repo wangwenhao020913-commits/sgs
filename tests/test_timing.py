@@ -17,7 +17,7 @@ M2 定格（票 17 §3 / 票 32）把分区改为里程碑中性名：
 减侧继续留枚举位）、拼点三时机，以及 chenqun-guyong 票 03 的
 ``STATE_FLIPPED`` / ``STATE_CHAINED``、以及 yijiang-2011-xusheng-chunhua 票 90 的
 ``DAMAGE_BEFORE_START`` / ``DAMAGE_START``（L7 帧首两步）。
-今天实测 = 白名单 **64** / 空日志 **11** / 枚举位 **10**。
+今天实测 = 白名单 **69** / 空日志 **10** / 枚举位 **8**。
 
 末尾几节分别是 **``MAXLIFE`` 事件帧的行为**（wuming 票 04：合成技能调
 ``Engine.raise_hp_max`` 的三条用例）、**L17 状态位写入口的派发**（chenqun-guyong 票 03：
@@ -95,6 +95,7 @@ from support import (
     build_state,
     cards_of_type,
     deck_excluding,
+    ran_timing,
     run_queries,
 )
 
@@ -150,7 +151,7 @@ def test_the_dispatch_whitelist_and_empty_log_nodes_partition_the_implemented_se
     dispatch = set(DISPATCH_WHITELIST)
     empty_log = set(EMPTY_LOG)
 
-    assert len(dispatch) == 68, (
+    assert len(dispatch) == 69, (
         "M2 dispatch 白名单 53 + M3 的 `MOVE_AFTER`（票 07）+ wuming 票 04 的二时机"
         " + 票 03 的拼点二时机 + tao-caocao 票 03 的 `RANK_COMPARE_PLACED`"
         " + feng-yujin 票 02 的 `ROUND_START`"
@@ -159,10 +160,11 @@ def test_the_dispatch_whitelist_and_empty_log_nodes_partition_the_implemented_se
         " + huangfusong 票 02 的 `JUDGE_CARD_EFFECT`"
         " + bingshi-shi-zhonghui 票 06 的 `MAXLIFE_DECREASE_BEFORE/AFTER`"
         " + feng-simayi 票 03 的 `ROUND_END`"
+        " + bug-batch-2026q6 票 02 的 `PHASE_FINISH_END`"
     )
-    assert len(empty_log) == 11, "空日志 L2 节点恰 11 个"
+    assert len(empty_log) == 10, "空日志 L2 节点恰 10 个（`PHASE_FINISH_END` 已解封）"
     assert dispatch.isdisjoint(empty_log)
-    assert dispatch | empty_log == set(IMPLEMENTED), "68 + 11 复原 79 个已实现类"
+    assert dispatch | empty_log == set(IMPLEMENTED), "69 + 10 复原 79 个已实现类"
     assert dispatch | empty_log | set(ENUM_ONLY) == set(Timing)
 
 
@@ -235,9 +237,9 @@ def test_the_timing_axes_count_the_two_new_timings():
 
     assert len(Timing) == 87, "feng-simayi 票 03 新增一个节点（`ROUND_END`）"
     assert len(IMPLEMENTED) == 79, "76 + 减侧二时机 + 轮收尾"
-    assert len(DISPATCH_WHITELIST) == 68, "65 + 减侧二时机 + 轮收尾"
+    assert len(DISPATCH_WHITELIST) == 69, "68 + bug-batch-2026q6 票 02 的 `PHASE_FINISH_END`"
     assert len(ENUM_ONLY) == 8, "10 − 减侧二时机"
-    assert len(EMPTY_LOG) == 11, "空日志节点不动"
+    assert len(EMPTY_LOG) == 10, "11 − 结束阶段结束时解封"
     assert set(DISPATCH_WHITELIST) | set(EMPTY_LOG) == set(IMPLEMENTED)
     assert set(DISPATCH_WHITELIST) | set(EMPTY_LOG) | set(ENUM_ONLY) == set(Timing)
 
@@ -258,7 +260,11 @@ def test_the_six_m2_nodes_are_dispatchable():
 
 
 def test_the_empty_log_nodes_are_the_l2_boundaries_and_inter_phase_nodes():
-    """票 25 实测：11 个节点从不进记录流，它们是 L2 边界与 5 个阶段间。"""
+    """票 25 实测：10 个节点从不进记录流，它们是 L2 边界与 5 个阶段间。
+
+    bug-batch-2026q6 票 02 把 ``PHASE_FINISH_END`` 从本表移出（解封）：它有了 dispatch 点
+    （``Engine._phase_finish_end``，惰性：无载体时仍不落记录）。
+    """
     assert set(EMPTY_LOG) == {
         Timing.PHASE_PREPARE_START,
         Timing.PHASE_PREPARE_END,
@@ -270,8 +276,95 @@ def test_the_empty_log_nodes_are_the_l2_boundaries_and_inter_phase_nodes():
         Timing.INTERVAL_PLAY_TO_DISCARD,
         Timing.INTERVAL_DISCARD_TO_FINISH,
         Timing.PHASE_FINISH_START,
-        Timing.PHASE_FINISH_END,
     }
+
+
+# ---------------------------------------------------------------------------
+# bug-batch-2026q6 票 02：``PHASE_FINISH_END`` 解封（L2.23 = 结束阶段结束时）
+#
+# 派发点 = ``Engine._phase_finish_end``，排在 ``_phase_finish`` 之后、``_turn_end`` 之前。
+# 它与其余阶段体同形但**惰性**：没有注册在该时机上的实例时连时机记录都不落
+# （47 条标准金录像逐字节不变）；有载体时才建帧、可提问 / 可续跑。首个载体 =
+# 马良【自书】①（牌面"其他角色的结束阶段结束时"）。
+# ---------------------------------------------------------------------------
+
+FINISH_PHASE_END_SKILL = "hero.fake.finish_phase_end"
+"""合成 L2.23 技能 id（只活在 ``CATALOG`` 注入里）。"""
+
+
+def _install_finish_phase_end_skill(monkeypatch, calls):
+    """把一条挂在 ``PHASE_FINISH_END`` 的合成锁定技注入 ``CATALOG``（收集 source）。"""
+    from types import MappingProxyType
+
+    from sgs.skills import Hook
+    from sgs.skills import catalog as catalog_module
+
+    def handler(host, frame):
+        del host
+        calls.append(frame.data.get("source"))
+        return None
+
+    definition = SkillDef(
+        skill_id=FINISH_PHASE_END_SKILL,
+        locked=True,
+        carrier=CarrierKind.HERO,
+        hooks=(Hook(Timing.PHASE_FINISH_END, handler=handler),),
+    )
+    monkeypatch.setattr(
+        catalog_module,
+        "CATALOG",
+        MappingProxyType({**catalog_module.CATALOG, FINISH_PHASE_END_SKILL: definition}),
+    )
+
+
+def _finish_phase_end_turn(*, granted: bool = False):
+    """一个完整回合（录到 ``TURN_END`` 停）；``granted`` = 座位 0 拿到合成载体。"""
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hp=4, hand=(40, 41, 42, 43)), SeatSpec(hp=4)],
+        deck=tuple(range(10)),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+    )
+    engine = Engine.from_state(state, seed=1)
+    if granted:
+        engine.grant_skill(0, FINISH_PHASE_END_SKILL)
+    run_queries(
+        engine,
+        [RecordingPlayer(), RecordingPlayer()],
+        lambda e: ran_timing(e, Timing.TURN_END),
+        limit=400,
+    )
+    return engine
+
+
+def test_the_finish_phase_end_dispatches_lazily_between_finish_and_turn_end(monkeypatch):
+    """解封的机械判据：无载体不落记录；有载体时钩子在 ``PHASE_FINISH`` 与 ``TURN_END`` 之间被叫醒。"""
+    calls: list = []
+    _install_finish_phase_end_skill(monkeypatch, calls)
+
+    baseline = _finish_phase_end_turn()
+    assert not [
+        record
+        for record in baseline.records
+        if record.kind == "timing" and record.timing is Timing.PHASE_FINISH_END
+    ], "没有注册实例 ⇒ 连时机记录都不落（标准对局逐字节不变）"
+    assert calls == [], "没有注册实例 ⇒ 钩子不跑"
+
+    granted = _finish_phase_end_turn(granted=True)
+    seen = [
+        record.timing
+        for record in granted.records
+        if record.kind == "timing"
+        and record.timing
+        in (Timing.PHASE_FINISH, Timing.PHASE_FINISH_END, Timing.TURN_END)
+    ]
+    assert seen == [
+        Timing.PHASE_FINISH,
+        Timing.PHASE_FINISH_END,
+        Timing.TURN_END,
+    ], "结束阶段结束时夹在阶段体与回合结束时之间"
+    assert calls == [0], "钩子拿到的 source = 当前回合角色"
 
 
 def test_no_timing_constant_keeps_the_m1_prefix():

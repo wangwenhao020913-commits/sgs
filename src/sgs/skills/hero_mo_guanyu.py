@@ -105,7 +105,7 @@ from .catalog import (
 from .flow import option_seat, provide_face, seat_choice
 from .heroes import conversion_skill_ids
 from .virtual import single_conversion, source_available
-from .move_after import hand_count_after, lost_cards, move_event
+from .move_after import hand_count_after, hand_loss, move_event
 
 __all__ = [
     "DUQIN",
@@ -1288,7 +1288,12 @@ def _xiongbian_play_end(host: Any, frame: Frame) -> Control:
 
 
 def _xiongbian_last_hand_condition(host: Any, frame: Frame) -> bool:
-    """「当你失去所有手牌时」：失去手牌后手牌归零 ∧ 本轮额度未用 ∧ 不在境内。"""
+    """「当你失去所有手牌时」：失去手牌后手牌归零 ∧ 本轮额度未用 ∧ 不在境内。
+
+    「失去手牌」读 :func:`~sgs.skills.move_after.hand_loss`（票 11）：牌在这条操作里离开自己
+    的手牌区即算 ⇒ **使用最后一张装备牌（含顶替）也算**；手牌区内重排不算。不读只看「失去
+    牌」的 ``loses_card``（润微 / 明哲 / 屯田 / 弘援 的「使用装备牌不算失去」是另一读法）。
+    """
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None:
         return False
@@ -1299,7 +1304,7 @@ def _xiongbian_last_hand_condition(host: Any, frame: Frame) -> bool:
     if round_skill_uses(state, owner, XIONGBIAN) > 0:
         return False
     move = move_event(frame)
-    if move is None or not lost_cards(move, owner, zone=Zone.HAND):
+    if move is None or not hand_loss(move, owner):
         return False
     frozen = hand_count_after(move, state.uid_of(owner))
     if frozen is not None:

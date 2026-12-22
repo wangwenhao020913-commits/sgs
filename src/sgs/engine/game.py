@@ -283,6 +283,7 @@ from .steps import (
     MAXLIFE_INCREASE,
     RANK_COMPARE_BOOST,
     build_steps,
+    damage_is_prevented,
 )
 from .victory import DeathFact, Side, Victory, solve_identity_outcome, solve_pve_outcome
 
@@ -1827,6 +1828,7 @@ class Engine:
             self._phase_discard,
             self._phase_discard_end,
             self._phase_finish,
+            self._phase_finish_end,
             self._turn_end,
             self._turn_after_end,
         )
@@ -3295,15 +3297,17 @@ class Engine:
         """主公杀死忠臣：逐来源区（手牌 / 装备区 / 判定区）各一条 ``card_move`` 入弃牌堆。
 
         **经移动入口搬牌**（票 33）：承载帧 = 死亡帧，故 delta 的坐标与旧实现逐字相同
-        （帧外临时帧会把 ``frame_id`` 记成 0，打翻既有基准），但每次弃置都派发
-        ``MOVE_AFTER``——主公是**存活角色**，"失去最后的手牌 / 装备区里的一张牌"这类
-        钩子按规则必须被问。
+        （帧外临时帧会把 ``frame_id`` 记成 0，打翻既有基准）。三区仍各记一条
+        ``card_move``，但**整批登记进同一条操作**（bug-batch-2026q6 票 10）：全部落地之后
+        只派发一次 ``MOVE_AFTER``——主公是**存活角色**，"失去最后的手牌 / 装备区里的一张牌"
+        这类钩子按规则必须被问，但"一次性失去多张"的钩子（【弘援】② 一类）只该看一次事件。
 
         **重入按"定格的分组 + 游标"续搬**（:data:`_LORD_PENALTY_GROUPS` /
         :data:`_LORD_PENALTY_MOVED`）：钩子提问会让本步挂起、应答后整步重入；而钩子
         可能已经在结算中途把牌摸回主公手里（【连营】就是），所以"要弃哪些牌"必须定格在
         首次进入的那一刻，搬的进度也必须记在帧私有里。续跑把同一组再交进来时，搬牌本身
-        由 :data:`_OPERATION_CURSOR` 的重入判据挡掉（"这次移动已经搬完"）。
+        由 :data:`_OPERATION_CURSOR` 的重入判据挡掉（"这次移动已经搬完"）；整批的派发
+        挂起时，游标由 :meth:`end_operation` 消费，不重派发。
         """
         groups = frame.data.get(_LORD_PENALTY_GROUPS)
         if groups is None:
@@ -3319,6 +3323,8 @@ class Engine:
             groups = tuple(found)
             frame.data[_LORD_PENALTY_GROUPS] = groups
         moved = int(frame.data.get(_LORD_PENALTY_MOVED, 0))
+        # 整批 = 一条操作、一次派发（票 10）：逐区的 delta / 坐标不变。
+        self.begin_operation(None, lord, frame=frame)
         while moved < len(groups):
             _source_ref, card_ids = groups[moved]
             control = self.move_in_frame(
@@ -3333,7 +3339,7 @@ class Engine:
                 return "stay"
             moved += 1
             frame.data[_LORD_PENALTY_MOVED] = moved
-        return None
+        return self.end_operation(frame=frame)
 
     def _reward_killer_draws(self, frame: Frame, killer: int) -> Control:
         """杀死反贼的奖惩摸牌：与摸牌阶段**同一原语、同一洗牌子流**（票 14 §5）。
@@ -3580,10 +3586,13 @@ class Engine:
             # 只落记录、不派发（票 04）：没有"这一个时机实例"要续跑，故不碰
             # ``_pending_timing``——它属于真正派发的那一趟。
             return None
-        if timing is Timing.DAMAGE_AFTER_TAKE and has_tag(frame, Tag.PREVENTED):
-            # **伤害被减为 0 ⇒ B 族一次都不触发**（票 05 §验收 2）：时机记录照落一条
-            # （M2 的【寒冰剑】路径就是这样，改它会动既有基准），但一个钩子都不派发——
-            # "防止伤害"的既有语义不被"受到伤害后"的时点绕开。
+        if timing in (Timing.DAMAGE_AFTER_DEAL, Timing.DAMAGE_AFTER_TAKE) and damage_is_prevented(
+            frame
+        ):
+            # **伤害没有落地 ⇒ 造伤后 / 受到伤害后一次都不触发**（票 05 §验收 2；票 14
+            # 统一到 :func:`damage_is_prevented`）：标签 ``PREVENTED`` 与"定稿数值 ≤ 0"
+            # 两条路同一判据。时机记录照落一条（M2 的【寒冰剑】路径就是这样，改它会动
+            # 既有基准），但一个钩子都不派发——"防止伤害"的既有语义不被这两个时点绕开。
             frame.data.pop("_pending_timing", None)
             return None
         # 这一次派发的对象（韬·刘备【从讨】）：逐目标的时机每次只服务一个目标，而
@@ -6893,9 +6902,10 @@ class Engine:
         )
         if to_zone.zone is Zone.DISCARD:
             # 幽思境首段的判据（mo-caozhi 票 01 / FW05）：这张牌**为什么**进的弃牌堆。
-            # 记在搬牌入口（不是各调用点），故弃置 / 使用后 / 判定 / 阵亡清区 / 重铸都覆盖；
-            # 原因由帧类型 + "是不是本次的牌"判（见 :meth:`_discard_cause`），不读 reason。
-            self.state.note_discard_cause(card_ids, self._discard_cause(frame, card_ids))
+            # 这里只**判定**原因（帧类型 + "是不是本次的牌"，见 :meth:`_discard_cause`），
+            # 写入由搬牌原语 ``move_card`` 与 ``note_discard_suits`` 同处完成——故弃置 /
+            # 使用后 / 判定 / 阵亡清区 / 重铸都覆盖，直调原语的路径也不会漏记。
+            ctx = replace(ctx, discard_cause=self._discard_cause(frame, card_ids))
         delta = move_card(
             self.state,
             ctx,
@@ -6948,6 +6958,8 @@ class Engine:
         （``USE`` 帧 vs ``PLAY`` 帧）加"牌是不是本次的那一张 / 那些素材"。
 
         帧外移动（``frame is None``：弃牌阶段的自弃、阵亡清区）一律 ``"other"``。
+        本方法只负责判定；结果经 :class:`~sgs.effects.EffectContext` 传给
+        :func:`~sgs.effects.move_card`，由原语写入 ``turn_discard_log``。
         """
         if frame is None or frame.kind is not FrameKind.USE:
             return "other"
@@ -7473,6 +7485,12 @@ class Engine:
         手牌"是事件时点的事实（用户 2026-12-12 的【缔盟】报障）。
         """
         first = cursor.steps[0]
+        # 使用链的承载帧带 `card`（被使用的那张）；其余操作这里是 None。
+        used_card_id = (
+            getattr(frame.data.get("card"), "card_id", None)
+            if frame is not None
+            else None
+        )
         return MoveEvent(
             cards=first.cards,
             from_zone=first.from_zone,
@@ -7486,13 +7504,11 @@ class Engine:
                 cause=cursor.cause,
                 actor=cursor.actor,
                 moves=tuple(cursor.steps),
-                # 使用链的承载帧带 `card`（被使用的那张）；其余操作这里是 None。
-                used_card_id=(
-                    getattr(frame.data.get("card"), "card_id", None)
-                    if frame is not None
-                    else None
+                used_card_id=used_card_id,
+                # 事实层与 loses_card 同源（票 11）：used_card_id 也传进 judged_lost。
+                facts=character_deltas(
+                    self.state, tuple(cursor.steps), used_card_id=used_card_id
                 ),
-                facts=character_deltas(self.state, tuple(cursor.steps)),
             ),
         )
 
@@ -10449,13 +10465,21 @@ class Engine:
         zhengsu_note_use(player, card)
 
     def _note_zhengsu_discard(self, owner: int | None, cards: Any) -> None:
-        """整肃（鸣止）记一次弃置：只数**当前回合角色自己**在弃牌阶段里的弃置。"""
+        """整肃（鸣止）记一次弃置：只数**当前回合角色自己**在弃牌阶段里的弃置。
+
+        **弃牌阶段结束即关上记账窗口**（bug-batch-2026q6 票 08）：`PHASE_DISCARD_END` 里
+        奖励摸牌触发的【突袭】弃置仍是 `MoveReason.DISCARD`，但已不属于「弃牌阶段内」；
+        此时任务成败已判定、奖励已发，再记只会把成功改写成"不可能 / 失败"。窗口的右界
+        由 :meth:`_phase_discard_end` 在派发前落进 `_turn_data`（阶段体挂起重入也不会丢）。
+        """
         from sgs.skills import zhengsu_note_discard
 
         if owner is None:
             return
         seat = int(owner)
         if self.state.phase is not Phase.DISCARD or self.state.turn_seat != seat:
+            return
+        if self._turn_data.get("discard_phase_over"):
             return
         player = self.state.player(seat)
         if not player.markers:
@@ -12067,6 +12091,10 @@ class Engine:
             # 重复 +1；额外回合照常经过这里 ⇒ 也算一个回合；翻面跳过 / 被跳过的回合没有
             # ``TURN_START`` ⇒ 不算（"回合真正开始"）。
             self.state.turn_seq += 1
+            # **结束阶段结束时的窗口位**（bug-batch-2026q6 票 12）：作用域 = 一个回合，
+            # 每个真实回合（含额外回合）起点复位 ⇒ 新回合的弃置窗口重新在前方；翻面跳过 /
+            # 被跳过的回合不经这里，上回合已置真的位保持真（那个回合本来就没有弃置窗口）。
+            self.state.turn_finish_phase_end_passed = False
             # **附随技能的到期清扫**（同票）：排在 ``TURN_START`` 钩子派发**之前**（Q3），
             # 故「直到势鲁肃的下个回合开始」在那一刻的钩子里已经读不到 B；清扫不发 delta。
             self._sweep_attached_skills()
@@ -12203,6 +12231,7 @@ class Engine:
         *,
         data: Mapping[str, Any] | None = None,
         actor: int | None | _TurnSeat = _TURN_SEAT,
+        emit_record: bool = True,
     ) -> Control:
         """**帧外时机**的钩子派发（票 10）：空实现照记，有提供者才惰性建帧。
 
@@ -12218,6 +12247,11 @@ class Engine:
         都保持 ``None``，不把"游戏开始时"伪装成第一个座位的回合事件）。这类钩子的
         "关于我"自校因此读 ``MATCH_OWNER_KEY``（``hook_owner``，条件求值期写），
         不读 ``source``。
+
+        ``emit_record=False``（bug-batch-2026q6 票 13）：**只派发钩子、不落时机记录**。
+        服务 ``TURN_AFTER_END``：被翻面跳过的回合按既有口径不发那条记录，但收尾清理照样
+        跑，挂在这个时机上的簿记段（自书标记清扫）也不该被跳过。没有该时机的载体时仍然
+        零动作（不建帧、不改记录流）。
 
         阶段体（准备 / 摸牌 / 结束）没有结算帧，而钩子必须能提问并跨重入续跑，故这里给
         它一个**不压栈**的持久帧（住 ``_turn_data``）：它不进记录流、不参与步骤表，
@@ -12235,7 +12269,8 @@ class Engine:
         store = self._turn_data
         if key not in store:
             seat = self.state.turn_seat if actor is _TURN_SEAT else actor
-            self.emit_timing(timing, actor=seat)
+            if emit_record:
+                self.emit_timing(timing, actor=seat)
             if not timing_hooks_present(self.state, timing):
                 store[key] = None
                 return None
@@ -12771,7 +12806,13 @@ class Engine:
         与 ``_phase_finish`` 同形：没有注册在该时机上的实例时只落一条时机记录
         （与 ``emit_timing`` 的旧实现逐字节相同），有则惰性建阶段体帧、把"本阶段
         弃置的手牌数"交给钩子条件。【琴音】是第一个消费者。
+
+        **弃牌阶段到此结束**（bug-batch-2026q6 票 08）：先关掉整肃（鸣止）的弃置记账窗口，
+        再派发这个时机。本时机里的奖励摸牌可能触发额外弃置（【突袭】等），它们不属于
+        「弃牌阶段内」，不得改写已经判定的整肃任务（见 :meth:`_note_zhengsu_discard`）。
+        标志住 `_turn_data`：阶段体挂起后承载帧会原地重入，瞬时状态靠不住。
         """
+        self._turn_data["discard_phase_over"] = True
         return self._dispatch_phase_body(
             Timing.PHASE_DISCARD_END,
             "phase_discard_end",
@@ -12785,6 +12826,31 @@ class Engine:
     def _phase_finish(self) -> str | None:
         self.state.phase = Phase.FINISH
         return self._dispatch_phase_body(Timing.PHASE_FINISH, "phase_finish")
+
+    def _phase_finish_end(self) -> str | None:
+        """结束阶段结束时（L2.23，bug-batch-2026q6 票 02）：【自书】①的结算点。
+
+        与 :meth:`_phase_finish` 的分工 = "结束阶段体"与"结束阶段结束时"；本步排在
+        ``_phase_finish`` 之后、``_turn_end`` 之前，故牌面的"其他角色的结束阶段结束时"
+        与 ``TURN_END``（【破军】归还段）不再是同一个时机。
+
+        **惰性更硬**（与 :meth:`_dispatch_round_start` 同形）：没有注册在该时机上的实例时
+        连时机记录都不落 ⇒ 无载体对局（含 47 条标准金录像）的记录流逐字节不变；有载体时才
+        建阶段体帧（可提问、可 ``"stay"``，帧住 ``_turn_data``）。
+
+        回合角色阵亡 / 翻面跳过整个回合时，``_step_turn`` 会把 pc 直接拨到
+        :meth:`_turn_after_end`，本步整段不经过 ⇒ 自书①不会在阵亡路径误弃。
+        """
+        from sgs.skills import timing_hooks_present
+
+        # **窗口到达**（bug-batch-2026q6 票 12）：先于派发置真——`PHASE_FINISH_END` 这一刻
+        # 就是【自书】①弃置窗口的右界；窗口内的获得（含自书自己弃置引发的获得）属于
+        # "窗口已到"，不再打「自书」标记（否则它们等不到下一次弃置，违背"本回合获得"）。
+        # 这一步是确定性回合步骤、不发 delta，回放按同一串动作重建。
+        self.state.turn_finish_phase_end_passed = True
+        if not timing_hooks_present(self.state, Timing.PHASE_FINISH_END):
+            return None
+        return self._dispatch_phase_body(Timing.PHASE_FINISH_END, "phase_finish_end")
 
     def _turn_end(self) -> str | None:
         """回合结束时（L2.24）：**帧外时机**，与阶段体同一套惰性派发（M6 票 11）。
@@ -12807,6 +12873,11 @@ class Engine:
         return self._dispatch_phase_body(Timing.TURN_END, "turn_end_body")
 
     def _turn_after_end(self) -> str | None:
+        # **窗口不会再来**的兜底（bug-batch-2026q6 票 12）：正常回合里本步已在
+        # `_phase_finish_end` 之后（位早已置真）；阵亡 / 翻面跳过整段结束阶段时，本回合的
+        # 结束阶段结束时点永远不会到 ⇒ 这里置真，使紧接着的归还段（`return_hero_card_zones`）
+        # 里获得的牌不再被当成"还在窗口之前"而打上「自书」标记。
+        self.state.turn_finish_phase_end_passed = True
         # 回合彻底走完（含"回合内阵亡 ⇒ 跳过整段、直接落到本步"的路径）：
         # M6 票 10 先把"当前回合结束时归还"的武将牌放置区整批还回去。它走帧外移动，
         # 钩子提问会挂起 ⇒ 返回 "stay" 让回合环原地重入本步（已还完的区是空区，天然
@@ -12829,15 +12900,16 @@ class Engine:
         # 借刀窗口那类回合外读点也看不到差异。
         for player in self.state.players:
             player.card_use_counts.pop(WINE_COUNT_KEY, None)
-        # 重入只可能来自上面那次挂起续跑：``TURN_AFTER_END`` 已经落过就不要再落一条。
-        # 被翻面跳过的回合**没有进入过**，故也不发"回合结束后"（清理照跑，见
-        # :meth:`_turn_before_start`）。
-        if not self._turn_data.get("turn_after_end_emitted") and not self._turn_data.get(
-            SKIPPED_TURN_KEY
-        ):
-            self._turn_data["turn_after_end_emitted"] = True
-            self.emit_timing(Timing.TURN_AFTER_END, actor=self.state.turn_seat)
-        return None
+        # ``TURN_AFTER_END`` 也是**帧外时机**（bug-batch-2026q6 票 13）：与
+        # `PHASE_FINISH_END` 同一条惰性派发路径——有载体才建帧（可提问、可 "stay"），
+        # 无载体时只落原来那条记录，记录流逐字节不变。被翻面跳过的回合**没有进入过**，
+        # 故照旧不发那条记录（`emit_record=False`）；但收尾清理照样跑，挂在这个时机上的
+        # 簿记段（自书标记清扫）也不该被跳过 ⇒ 仍派发钩子。
+        return self._dispatch_phase_body(
+            Timing.TURN_AFTER_END,
+            "turn_after_end",
+            emit_record=not self._turn_data.get(SKIPPED_TURN_KEY),
+        )
 
     def _turn_seat(self) -> int:
         seat = self.state.turn_seat

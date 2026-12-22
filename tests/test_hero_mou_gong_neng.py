@@ -19,11 +19,22 @@
 
 from __future__ import annotations
 
-from sgs.data import Color, Identity, RuleConfig, color_of_suit, load_content_pack
+from typing import Any
+
+from sgs.data import Color, Identity, RuleConfig, Suit, color_of_suit, load_content_pack
 from sgs.engine import Engine
 from sgs.skills import hero_card_zone_key
+from sgs.skills.zhengsu import (
+    ZHENGJUN,
+    ZhengsuKind,
+    impossible,
+    new_marker,
+    succeeded,
+    zhengsu_markers,
+)
 from sgs.state import (
     ActivateSkill,
+    DiscardCards,
     Phase,
     QueryKind,
     WindowCause,
@@ -45,6 +56,7 @@ from support import (
     SeatSpec,
     build_state,
     cards_of_type,
+    declare_death,
     deck_excluding,
     run_turns,
     run_until,
@@ -55,6 +67,8 @@ HERO = "mou_zhugejin"
 HUANSHI = "hero.mou_zhugejin.huanshi"
 HONGYUAN = "hero.mou_zhugejin.hongyuan"
 MINGZHE = "hero.mou_zhugejin.mingzhe"
+JIE_FANJIAN = "hero.jie_zhouyu.fanjian"
+ZHIHENG = "hero.sunquan.zhiheng"
 
 INDULGENCE = cards_of_type(PACK, "indulgence")[0]
 BARBARIAN = cards_of_type(PACK, "barbarian_invasion")[0]
@@ -531,6 +545,150 @@ def test_hongyuan_second_clause_counts_a_cross_zone_operation_as_one_two_card_lo
     )
     assert engine.state.player(1).charge_points == 0, "② 花了 1 点"
     assert len(engine.state.player(0).hand) == 2, "② 令失去牌的角色摸两张"
+
+
+def _jie_fanjian_seat_zero_answered(engine) -> bool:
+    """界【反间】结算完、座位 0 回到第二次出牌阶段询问（复用票 07 的停止条件）。"""
+    return (
+        engine.pending is not None
+        and engine.pending.kind == QueryKind.PLAY_PHASE
+        and engine.pending.actor == 0
+        and sum(
+            1
+            for record in engine.records
+            if record.kind == "query"
+            and record.query.kind == QueryKind.PLAY_PHASE
+            and record.query.actor == 0
+        )
+        >= 2
+    )
+
+
+def _jie_fanjian_with_hongyuan_holder(
+    *, target_equip: tuple[int, ...] = (), target_judge: tuple[int, ...] = ()
+) -> tuple[Engine, Scripted]:
+    """3 人局：座位 0 界周瑜（反间）、座位 1 目标、座位 2 谋诸葛瑾（弘援）。
+
+    座位 0 手里只有一张红桃（交出的牌）；目标手里起初只有一张异花色，所以选项①里
+    **手牌**的同花色牌恰有 1 张（刚收到的那张）。装备区 / 判定区由调用方摆。
+    """
+    given = cards_of_type(PACK, "peach_garden")[0]
+    different = _black_slash()
+    used = {given, different, *target_equip, *target_judge}
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=(given,)),
+            SeatSpec(hand=(different,), equip=target_equip, judge=target_judge),
+            SeatSpec(hp=4, hero=HERO),
+        ],
+        deck=_deck(exclude=tuple(used)),
+        turn_seat=0,
+    )
+    state.player(0).granted_skills.append(JIE_FANJIAN)
+    engine = Engine.from_state(state, seed=1)
+    holder = Scripted(lambda query: _confirm(query, skill="hongyuan:activate_loss"))
+
+    def answer_source(query):
+        skill_id = str(getattr(query, "skill_id", ""))
+        if query.kind == QueryKind.PLAY_PHASE and query.actor == 0:
+            return _find(
+                query,
+                lambda action: isinstance(action, ActivateSkill)
+                and action.skill_id == JIE_FANJIAN,
+            )
+        if query.kind == QueryKind.SELECT_CARDS:
+            return query.legal_actions[0]
+        if skill_id == "fanjian:seat":
+            return _find(
+                query,
+                lambda action: isinstance(action, SelectOption)
+                and action.choice == "seat:1",
+            )
+        return None
+
+    def answer_target(query):
+        if str(getattr(query, "skill_id", "")) == "fanjian:choice":
+            return _find(
+                query,
+                lambda action: isinstance(action, SelectOption)
+                and action.choice == "discard_suit",
+            )
+        return None
+
+    players = [Scripted(answer_source), Scripted(answer_target), holder]
+    _drive(engine, players, _jie_fanjian_seat_zero_answered)
+    return engine, holder
+
+
+def test_jie_fanjian_cross_zone_discard_triggers_hongyuan_loss_clause_once() -> None:
+    """票 07：目标手牌 + 装备区的同花色牌**一次**失去 ⇒ 弘援② 只问一次。
+
+    手牌的同花色只有刚收到的那 1 张，装备区再弃 1 张同花色装备：两区同属一条操作
+    才够"一次性失去至少两张"。若只弃手牌（旧实现），弘援② 不会触发；若跨区分成两条
+    操作，则每条只有 1 张，也不会触发。判定区的同花色牌不计入失去、也不离开判定区。
+    """
+    heart_equip = cards_of_type(PACK, "chitu")[0]  # ♥5
+    heart_judge = INDULGENCE  # ♥6
+    engine, holder = _jie_fanjian_with_hongyuan_holder(
+        target_equip=(heart_equip,), target_judge=(heart_judge,)
+    )
+    given = cards_of_type(PACK, "peach_garden")[0]
+    target = engine.state.player(1)
+
+    assert given in engine.state.discard, "交出的那张同花色 ⇒ 随选项①弃置"
+    assert heart_equip in engine.state.discard, "装备区同花色装备也弃置"
+    assert heart_judge in target.judge, "判定区同花色牌不算"
+    assert target.equip == [], "装备区只剩被弃掉的那张"
+    assert len(target.hand) == 3, "原来的异花色 + 弘援② 摸的两张"
+
+    loss_asks = [
+        query
+        for query in holder.seen
+        if str(getattr(query, "skill_id", "")).startswith("hongyuan:activate_loss")
+    ]
+    assert len(loss_asks) == 1, "跨区同花色一次失去 2 张 ⇒ 弘援② 只问一次"
+    assert engine.state.player(2).charge_points == 0, "回答发动 ⇒ 花 1 点"
+    discard_moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.DISCARD
+        and record.from_zone.seat == 1
+    ]
+    assert len(discard_moves) == 2, "按来源区拆成手牌 / 装备两条 card_move"
+    dispatches = [
+        record
+        for record in engine.records
+        if record.kind == "timing"
+        and record.timing is Timing.MOVE_AFTER
+        and record.seq > discard_moves[0].seq
+        and any(
+            card.card_id in {given, heart_equip} for card in record.cards
+        )
+    ]
+    assert len(dispatches) == 1, "跨区弃置只派发一次 MOVE_AFTER"
+
+
+def test_jie_fanjian_single_card_discard_does_not_trigger_hongyuan_loss_clause() -> None:
+    """票 07 反例：目标一次只失去 1 张（手牌）⇒ 弘援② 不触发。
+
+    判定区摆一张同花色牌，确认它既不动、也不被数成失去。
+    """
+    engine, holder = _jie_fanjian_with_hongyuan_holder(target_judge=(INDULGENCE,))
+    given = cards_of_type(PACK, "peach_garden")[0]
+    target = engine.state.player(1)
+
+    assert given in engine.state.discard, "选项①仍弃掉这唯一一张同花色手牌"
+    assert INDULGENCE in target.judge, "判定区同花色牌不算"
+    assert target.equip == []
+    assert not [
+        query
+        for query in holder.seen
+        if str(getattr(query, "skill_id", "")).startswith("hongyuan:activate_loss")
+    ], "只失去 1 张 ⇒ 弘援② 不发确认询问"
+    assert engine.state.player(2).charge_points == 1, "没有发动 ⇒ 蓄力点不花"
 
 
 # ------------------------------------------------------------------ 明哲 -----
@@ -1556,6 +1714,166 @@ def test_mou_tuxi_stops_after_two_activations_in_my_turn() -> None:
     assert asks["n"] == 2, f"两次之后连问都不问（实得 {asks['n']} 次询问）"
 
 
+def test_zhengsu_reward_draw_does_not_rewrite_mingzhi_or_replay_the_tuxi_discard() -> None:
+    """整肃【鸣止】的结算期边界（bug-batch-2026q6 票 08，复现 = 奖励摸牌触发【突袭】）。
+
+    正常弃 2 张异花色（成功）→ 弃牌阶段结束发奖励、摸 2 张 → 【突袭】把刚摸到的 2 张
+    置入弃牌堆。这 2 张**发生在弃牌阶段结束之后**，不得改写已判定的鸣止任务；同时
+    奖励摸牌的重入不能让同一次摸牌 / 同一批 held 牌再跑一遍（旧实现会出现第二次摸牌、
+    ``discard→discard`` 搬牌、重复的座位询问，并把 payload 变成 4/3、6/3）。
+    """
+    spade = next(
+        card_id
+        for card_id, card in enumerate(PACK.deck.cards)
+        if card.suit is Suit.SPADE
+    )
+    heart = next(
+        card_id
+        for card_id, card in enumerate(PACK.deck.cards)
+        if card.suit is Suit.HEART and card_id != spade
+    )
+    club = next(
+        card_id
+        for card_id, card in enumerate(PACK.deck.cards)
+        if card.suit is Suit.CLUB and card_id not in (spade, heart)
+    )
+    extra_spade = next(
+        card_id
+        for card_id, card in enumerate(PACK.deck.cards)
+        if card.suit is Suit.SPADE and card_id not in (spade, heart, club)
+    )
+    used = {spade, heart, club, extra_spade}
+    spares = tuple(
+        card_id
+        for card_id in range(len(PACK.deck.cards))
+        if card_id not in used
+    )[:6]
+    draw1, draw2, filler0, filler1, foe0, foe1 = spares
+    hand = (spade, heart, filler0, filler1)
+    foe_hand = (foe0, foe1)
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=ZHANGLIAO, hp=4, hp_max=4, hand=hand),
+            SeatSpec(hp=4, hp_max=4, hand=foe_hand),
+        ],
+        # 摸牌阶段摸 draw1 / draw2；整肃奖励摸 club / extra_spade（4 张时共 3 种花色）。
+        deck=_deck(draw1, draw2, club, extra_spade, exclude=(*hand, *foe_hand)),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2),
+    )
+    state.player(0).markers = (
+        new_marker(
+            ZhengsuKind.MINGZHI.value,
+            source_seat=0,
+            source_skill_id=ZHENGJUN,
+        ),
+    )
+    engine = Engine.from_state(state, seed=5)
+
+    reward_asks: list[Any] = []
+    tuxi_seat_asks: list[Any] = []
+    tuxi_card_asks: list[Any] = []
+    snapshots: list[tuple[int | None, bool | None, bool | None]] = []
+    discard_answered = False
+
+    def _marker_snapshot() -> tuple[int | None, bool | None, bool | None]:
+        markers = zhengsu_markers(engine.state.player(0))
+        marker = markers[0] if markers else None
+        return (
+            marker.payload if marker else None,
+            succeeded(marker) if marker else None,
+            impossible(marker) if marker else None,
+        )
+
+    def user(query):
+        nonlocal discard_answered
+        if query.kind == QueryKind.DISCARD:
+            discard_answered = True
+            return _find(
+                query,
+                lambda a: isinstance(a, DiscardCards)
+                and {card.card_id for card in a.cards} == {spade, heart},
+            )
+        if query.kind == QueryKind.PLAY_PHASE:
+            return _find(query, lambda a: isinstance(a, EndPhase))
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            if query.skill_id == MOU_TUXI and discard_answered:
+                return _find(
+                    query,
+                    lambda a: isinstance(a, ActivateSkill) and a.skill_id == MOU_TUXI,
+                )
+            return _find(query, lambda a: isinstance(a, Pass))
+        if query.kind == QueryKind.SELECT_CARDS:
+            tuxi_card_asks.append(query)
+            picks = tuple(
+                index for index, slot in enumerate(query.slots) if slot.card is not None
+            )
+            return _find(
+                query,
+                lambda a: isinstance(a, SelectCards) and tuple(a.picks) == picks,
+            )
+        if query.kind == QueryKind.SELECT_OPTIONS:
+            if str(getattr(query, "skill_id", "")).startswith("mou_tuxi:seat"):
+                tuxi_seat_asks.append(query)
+                snapshots.append(_marker_snapshot())
+                return _zl_seat_set(query, (1,))
+        if query.kind == QueryKind.SELECT_OPTION:
+            label = str(getattr(query, "skill_id", ""))
+            if label == "zhengjun:reward":
+                reward_asks.append(query)
+                snapshots.append(_marker_snapshot())
+                return _find(
+                    query,
+                    lambda a: isinstance(a, SelectOption)
+                    and a.choice == "zhengjun:draw_two",
+                )
+            if label == "zhengjun:give":
+                return _find(query, lambda a: isinstance(a, Pass))
+        return None
+
+    run_turns(engine, [Scripted(user), Scripted()], turns=1)
+
+    assert discard_answered, "普通弃牌阶段真的发生了"
+    assert len(reward_asks) == 1, f"整肃奖励只问一次：{len(reward_asks)}"
+    assert len(tuxi_card_asks) == 1, "奖励摸牌触发的【突袭】只铺一次选牌面"
+    assert len(tuxi_seat_asks) == 1, f"【突袭】的座位询问不能被重入重问：{len(tuxi_seat_asks)}"
+    assert snapshots[0][1] is True and snapshots[0][2] is False, (
+        "判定时鸣止是成功且仍可能"
+    )
+    assert snapshots == [snapshots[0], snapshots[0]], (
+        f"结算期的额外弃置不得改写已判定的任务 / payload：{snapshots}"
+    )
+
+    moves = [
+        record
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "card_move"
+    ]
+    reward_cards = {club, extra_spade}
+    reward_moves = [
+        record
+        for record in moves
+        if {card.card_id for card in record.cards} & reward_cards
+    ]
+    assert [
+        (record.from_zone.zone, record.to_zone.zone, record.reason)
+        for record in reward_moves
+    ] == [
+        (Zone.DECK, Zone.HAND, MoveReason.DRAW),
+        (Zone.HAND, Zone.DISCARD, MoveReason.DISCARD),
+    ], "奖励牌只搬一次（牌堆→手→弃牌堆）；不得出现 discard→discard 的重复搬牌"
+    draws = [
+        record
+        for record in moves
+        if record.reason is MoveReason.DRAW and record.to_zone.seat == 0
+    ]
+    assert len(draws) == 2, (
+        "摸牌阶段 1 次 + 整肃奖励 1 次；奖励摸牌不得被承载帧重入再摸一遍："
+        f"{[[card.card_id for card in record.cards] for record in draws]}"
+    )
+
+
 def _zl_deng_answers(*, option: str, seat: int = 1):
     """【登锋】三个逐步询问的应答：选人 → 选一项 →（选项 1 才有的）选牌。"""
 
@@ -2238,3 +2556,162 @@ def test_mou_wusheng_draw_announce_is_not_duplicated_for_a_converted_slash() -> 
         event for event in engine.skill_activations if event.skill_id == MOU_WUSHENG
     ]
     assert len(events) == 1, f"同一次转化使用只公告一次（实得 {len(events)} 次）"
+
+
+def test_zhiheng_cross_zone_discard_is_one_operation() -> None:
+    """票 09：制衡弃"手牌一张 + 装备一张"仍是**一条操作、一次 ``MOVE_AFTER`` 派发**。
+
+    本票只把清俭 / 英魂 / 界放逐② / 威临四处手写按区循环迁到 ``_move_by_source``；
+    制衡早已走该实现，这里补一条跨区回归，确认不是本轮引入的单操作行为。
+    """
+    hand = cards_of_type(PACK, "peach")[0]
+    equip = cards_of_type(PACK, "chitu")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="sunquan", hand=(hand,), equip=(equip,)),
+            SeatSpec(hero=HERO),
+        ],
+        deck=_deck(exclude=(hand, equip)),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    activated = False
+
+    def play(query):
+        nonlocal activated
+        if (
+            query.kind == QueryKind.PLAY_PHASE
+            and query.actor == 0
+            and not activated
+        ):
+            activated = True
+            return ActivateSkill(
+                skill_id=ZHIHENG,
+                picks=(hand, equip),
+                choices=(),
+                answers_seq=query.seq,
+            )
+        return None
+
+    players = [
+        Scripted(play),
+        Scripted(lambda query: _confirm(query, skill="hongyuan:activate_loss")),
+    ]
+    run_until(
+        engine,
+        players,
+        lambda e: hand in e.state.discard
+        and equip in e.state.discard
+        and not e.stack,
+    )
+
+    moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.DISCARD
+        and record.from_zone.seat == 0
+    ]
+    assert len(moves) == 2, "按来源区两条 card_move（手牌一条 / 装备一条）"
+    assert {record.from_zone.zone for record in moves} == {Zone.HAND, Zone.EQUIP}
+    assert all(record.owner == 0 for record in moves)
+
+    asks = [
+        record
+        for record in engine.records
+        if record.kind == "query"
+        and str(getattr(record.query, "skill_id", "")).startswith(
+            "hongyuan:activate_loss"
+        )
+    ]
+    assert len(asks) == 1, "跨区一次失去 2 张 ⇒ 弘援② 只被问一次"
+
+    dispatches = [
+        record
+        for record in engine.records
+        if record.kind == "timing"
+        and record.timing is Timing.MOVE_AFTER
+        and any(card.card_id in {hand, equip} for card in record.cards)
+    ]
+    assert len(dispatches) == 1, "整批一次 MOVE_AFTER 派发"
+
+
+def test_lord_kills_loyalist_cross_zone_penalty_is_one_operation_and_one_loss_event() -> None:
+    """票 10：主公杀忠臣弃置手牌 / 装备区 / 判定区 = **一条操作、一次 MOVE_AFTER**。
+
+    第三座位（谋诸葛瑾）的【弘援】② 是"一次性失去至少两张牌"的真实载体：三区各 1 张，
+    旧实现逐区各开一条操作 ⇒ 每条都只有 1 张失去（判定区那张不算"失去"），② 一次都不问；
+    合并成一条操作后，手牌 + 装备 = 一次失去 2 张 ⇒ ② 只问一次。逐区 ``card_move`` 及
+    其坐标 / 顺序、整批只派发一条 ``MOVE_AFTER``、挂起续跑不重搬三张牌，一并钉住。
+    """
+    hand = cards_of_type(PACK, "peach")[0]
+    equip = cards_of_type(PACK, "chitu")[0]
+    judge = INDULGENCE
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hp=3,
+                hand=(hand,),
+                equip=(equip,),
+                judge=(judge,),
+                identity=Identity.LORD,
+            ),
+            SeatSpec(identity=Identity.LOYALIST),
+            SeatSpec(hero=HERO, identity=Identity.REBEL),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.RENEGADE),
+        ],
+        deck=_deck(exclude=(hand, equip, judge)),
+        rule_config=RuleConfig(player_count=5),
+    )
+    engine = Engine.from_state(state, seed=7)
+    players = [
+        Scripted(),
+        Scripted(),
+        Scripted(lambda query: _confirm(query, skill="hongyuan:activate_loss")),
+        Scripted(),
+        Scripted(),
+    ]
+    declare_death(engine, 1, killer=0)
+    _drive(engine, players, lambda e: not e.stack and e.pending is None)
+
+    moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.owner == 0
+        and record.reason is MoveReason.DISCARD
+        and record.to_zone.zone is Zone.DISCARD
+        and record.from_zone.seat == 0
+    ]
+    assert [
+        (record.from_zone.zone, tuple(card.card_id for card in record.cards))
+        for record in moves
+    ] == [
+        (Zone.HAND, (hand,)),
+        (Zone.EQUIP, (equip,)),
+        (Zone.JUDGE, (judge,)),
+    ], "逐区 delta / 坐标不变（手牌 → 装备区 → 判定区）"
+    dispatches = [
+        record
+        for record in engine.records
+        if record.kind == "timing"
+        and record.timing is Timing.MOVE_AFTER
+        and any(card.card_id in {hand, equip, judge} for card in record.cards)
+    ]
+    assert len(dispatches) == 1, "整批三区一次 MOVE_AFTER 派发（旧实现逐区派发三次）"
+    asks = [
+        record
+        for record in engine.records
+        if record.kind == "query"
+        and str(getattr(record.query, "skill_id", "")).startswith(
+            "hongyuan:activate_loss"
+        )
+    ]
+    assert len(asks) == 1, "手牌 + 装备一次失去 2 张 ⇒ 弘援② 只问一次"
+    assert engine.state.player(2).charge_points == 0, "回答发动 ⇒ 花 1 点"
+    assert {hand, equip, judge} <= set(engine.state.discard), "三张牌都进弃牌堆"

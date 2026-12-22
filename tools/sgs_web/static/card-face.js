@@ -277,3 +277,19 @@ function activateCard(pending, card, face) {
   }
   toggleFocus(card.card_id);
 }
+
+/** 点一张牌：按**此刻**的视图重算询问与四态，再走 :func:`activateCard` 的同一套分派。
+ *
+ * 渲染时捕获的 `pending` / `face` 可能已经过期：预发动是**纯本地态**切换（`pending` 与
+ * `seq` 都不变），`state.view.pending` 也可能在旧 DOM 还没重建时换成了下一问。调用方
+ * （额外手牌区的点击）因此一律现读 `state.view.pending` 并重算 :func:`cardFace`——
+ * 不再信任上一问的闭包；判定"能不能点 / 点进哪条分支"仍只住 :func:`cardFace` 与
+ * :func:`activateCard` 两处，这里不另写一份。
+ */
+function activateCardNow(card) {
+  const pending = state.view ? state.view.pending : null;
+  const face = state.playback
+    ? { selectable: false, selected: false, picked: false, slotIndex: -1 }
+    : cardFace(pending, card);
+  activateCard(pending, card, face);
+}

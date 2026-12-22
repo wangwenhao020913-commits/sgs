@@ -449,12 +449,6 @@ def _int_list(body: Mapping[str, Any], name: str) -> tuple[int, ...] | None:
     return tuple(out)
 
 
-def _unique_or_refuse(ids: Sequence[str | None], *, label: str) -> None:
-    seen = {item for item in ids if item is not None}
-    if len(seen) != sum(1 for item in ids if item is not None):
-        raise ValueError(f"{label}里有重复的技能 id：同一技能不可重复持有（票 02 §3）")
-
-
 # ---------------------------------------------------------------------------
 # 剧本模式接入层
 # ---------------------------------------------------------------------------
@@ -1653,7 +1647,6 @@ class ScriptRuns:
             slots = body.get("slots")
             if isinstance(slots, str) or not isinstance(slots, Sequence):
                 raise ValueError(f"slots 必须是 24 格的数组：{slots!r}")
-            _unique_or_refuse(slots, label="背包")
             equipped = _int_list(body, "equipped_slots")
             backpack = Backpack(
                 slots=tuple(slots),

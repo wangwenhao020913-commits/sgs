@@ -2,8 +2,8 @@ r"""SP武将组1 的武将技能：马良【自书】【应援】（``sp1`` 包�
 
 **模块内的技能归属**（一条技能住哪一族，就住那个模块）：
 
-- 马良【自书】= 本模块（``MOVE_AFTER`` ×2 + ``TURN_END`` + ``TURN_START`` 簿记：锁定技、
-  零询问、没有流水线）；
+- 马良【自书】= 本模块（``MOVE_AFTER`` ×2 + ``PHASE_FINISH_END`` + ``TURN_AFTER_END`` 簿记：
+  锁定技、零询问、没有流水线）；
 - 马良【应援】= 本模块（``MOVE_AFTER`` 钩子 + 一步选座位流水线）；
 - 同一包的另一名武将（SP孙尚香）的【良助】【返乡】住本模块（票 02 追加），
   ☆【枭姬】住 :mod:`sgs.skills.move_after`（D 族"失去牌后"的唯一装载点，与马云騄【马术】
@@ -24,16 +24,27 @@ r"""SP武将组1 的武将技能：马良【自书】【应援】（``sp1`` 包�
 
 - **应援按移动版现行 = OL 历史第 2 版**（用户资产）实现；OL 现行是**另一个技能**
   （每种类别 / 让目标随机从牌堆获得同类型牌），**不实现**、账本留档（A1 事实成立）；
-- **自书① 的结算点 = ``TURN_END``**（用户原话"当前角色回合结束时"）**+「回合角色存活 ∧
-  回合角色 ≠ 我」守卫**——身份局里死者是回合角色时 ``steps.py:death_before_start`` 会补发
-  一条 ``TURN_END``，没有守卫就会违背"当前角色阵亡则不弃置"；
+- **自书① 的结算点 = ``PHASE_FINISH_END``**（**bug-batch-2026q6 票 02**：用户 2026-12-22
+  明确把牌面逐字的"其他角色的结束阶段结束时"与"回合结束时"分开，结算点从 ``TURN_END`` 移来）
+  **+「回合角色存活 ∧ 回合角色 ≠ 我」守卫**——身份局里死者是回合角色时
+  ``steps.py:death_before_start`` 会补发一条 ``TURN_END``，没有守卫就会违背"当前角色阵亡则
+  不弃置"；而阵亡会跳过整个结束阶段 ⇒ ``PHASE_FINISH_END`` 根本不派发（与 13 票的标记清扫
+  同一条事实）；
+- **自书① 的写入窗口**（**bug-batch-2026q6 票 12**）：回合外获得只在本回合的
+  ``PHASE_FINISH_END`` 弃置窗口**尚未来到**时打标（读可读回合事实
+  ``GameState.finish_phase_end_window_open``）；窗口之后（典型 = ``TURN_END`` 的破军归还）
+  或本回合不会再有窗口（回合角色阵亡）时获得的牌**不打标**（打上就永远等不到弃置）；
 - **自书标记 = 牌标签**（``CardTagType.ZISHU`` + 新读取方 ``CardTagReader.SKILL_LOCAL``）：
   寿命两条都由**载体自己**兑现——离开手牌（``LEAVE_ZONE``，本模块的 ``MOVE_AFTER`` 调
-  ``clear_card_tags(..., cards=…)``）+ 回合开始时清除（``TURN_START`` 簿记钩子）；
+  ``clear_card_tags(..., cards=…)``）+ **当前回合结束后清除**（``TURN_AFTER_END`` 簿记钩子；
+  **bug-batch-2026q6 票 13** 从"下一回合 `TURN_START`"移来——阵亡跳过结束阶段 / 下一位角色
+  翻面跳过都不会把上一回合的标记带下去，阵亡时自书①不弃置但清扫照常）；
 - **自书② 是「获得牌」不是「摸牌」**（用户逐字补一句）：判据 = :func:`gains_card`（落点
   是自己手牌），**来源不限**（摸牌 / 顺手牵羊 / 交给 / 遗计都算）；粒度 = **逐事件**
   （一次移动 N 张只摸 1 张）；
-- **「每种牌名」= 产物牌名**（转化 / 虚拟牌按产物），**发动（提交）即占位**、放弃不占位；
+- **「每种牌名」= 产物牌名**（转化 / 虚拟牌按产物），但【杀】族共用一个牌名计数键（读行为表
+  `CardBehavior.count_key`：普通 / 火 / 雷 / 转化产物【杀】都算 `"slash"`，每回合合计只占一次；
+  bug-batch-2026q6 票 03）；**发动（提交）即占位**、放弃不占位；
   交出的是**进入弃牌堆的那批来源实体牌**（丈八蛇矛的两张手牌当【杀】⇒ 交 2 张）。
 """
 
@@ -145,10 +156,10 @@ _ZISHU_GUARD = "zishu_guard"
 """帧私有：本次摸牌**是自书自己摸的**（嵌套派发期间置位，摸完清掉）。"""
 
 _ZISHU_BATCH = "zishu_batch"
-"""帧私有：本次 `TURN_END` 要弃置的那批牌（在飞帧定格，挂起续跑不重算）。"""
+"""帧私有：本次 `PHASE_FINISH_END` 要弃置的那批牌（在飞帧定格，挂起续跑不重算）。"""
 
 _ZISHU_SWEPT = "zishu_swept"
-"""帧私有：本次 `TURN_START` 的到期清扫已经做过（重入不重扫）。"""
+"""帧私有：本次 `TURN_AFTER_END` 的到期清扫已经做过（重入不重扫）。"""
 
 _YINGYUAN_DONE = "yingyuan_done"
 """帧私有：本次发动的"牌名占位"已经落过（提交点重入不重复追加）。"""
@@ -250,7 +261,10 @@ def _zishu_move(host: Any, frame: Frame) -> Control:
 
     - **离开我的手牌** ⇒ 寿命②：清掉这批牌上的「自书」标记（``LEAVE_ZONE`` 的触发点由
       载体自己调——登记表不替它接）；
-    - **回合外获得** ⇒ ①：给这次获得的**每一张**牌打标记（逐张，用户裁定"给这个牌一个标记"）；
+    - **回合外获得** ⇒ ①：给这次获得的**每一张**牌打标记（逐张，用户裁定"给这个牌一个标记"）
+      ——但只在当前回合的 ``PHASE_FINISH_END`` 弃置窗口**还在前方**时
+      （``GameState.finish_phase_end_window_open``；**票 12**）。窗口已过（典型 =
+      ``TURN_END`` 的破军归还）或本回合不会再有窗口（回合角色阵亡）时**不打标**；
     - **自己的回合内获得** ⇒ ②：摸一张（单独一次摸牌，防自递归）。
 
     跨区分组的操作里"离开手牌"与"获得"都可能不在首条移动上，故两处都读
@@ -273,21 +287,26 @@ def _zishu_move(host: Any, frame: Frame) -> Control:
         # 没有"当前回合角色"（开局发牌一类）：既不是"其他角色的回合"、也不是"你的回合"。
         return None
     if int(state.turn_seat) != owner:
-        for card in gained:
-            host.add_card_tag(
-                int(card.card_id),
-                CardTag(tag_type=ZISHU_TAG, owner=owner, skill_id=ZISHU),
-            )
+        # ① 只跟踪**会进入本回合弃置窗口**的回合外获得（bug-batch-2026q6 票 12）：
+        # 窗口（当前回合的 `PHASE_FINISH_END`）已过 / 本回合不会再来 ⇒ 不打标。判据是
+        # 可读的回合事实，不按牌名 / 技能名排除破军。
+        if state.finish_phase_end_window_open():
+            for card in gained:
+                host.add_card_tag(
+                    int(card.card_id),
+                    CardTag(tag_type=ZISHU_TAG, owner=owner, skill_id=ZISHU),
+                )
         return None
     return _zishu_draw(host, frame, owner, event)
 
 
 def _zishu_discard_condition(host: Any, frame: Frame) -> bool:
-    """① 的结算条件：**其他角色的回合结束** ∧ 回合角色**存活** ∧ 我手里有带标记的牌。
+    """① 的结算条件：**其他角色的结束阶段结束时** ∧ 回合角色**存活** ∧ 我手里有带标记的牌。
 
     「存活」这一条是用户 2026-11-18 明写的「如果当前角色阵亡，则不会弃置这些牌」——
     身份局里死者是回合角色时，``steps.py`` 的 ``death_before_start`` 会补发一条
-    ``TURN_END``，没有守卫就会在那一刻弃置。
+    ``TURN_END``，没有守卫就会在那一刻弃置。阵亡跳过整个结束阶段时
+    ``PHASE_FINISH_END`` 本就不派发，本守卫仍是两道闸里的第二道。
     """
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None:
@@ -335,10 +354,16 @@ def _zishu_sweep_condition(host: Any, frame: Frame) -> bool:
 
 
 def _zishu_sweep(host: Any, frame: Frame) -> None:
-    """寿命①：**回合开始时清除**（用户裁定）——由载体自己的簿记钩子兑现，清到零。
+    """寿命①：**当前回合结束后清除**——由载体自己的簿记钩子兑现，清到零。
+
+    **bug-batch-2026q6 票 13**：清扫点从"下一回合 `TURN_START`"移到当前回合的
+    `TURN_AFTER_END`。挂在下一回合的 `TURN_START` 会在下一位角色被翻面跳过（不发
+    `TURN_START`）时把上一回合的标记带过去；`TURN_AFTER_END` 在每个回合收尾都会派发
+    （被跳过的回合也派发钩子，只是不发那条时机记录）。阵亡跳过结束阶段时自书①不弃置，
+    但这里的清扫照常清掉残标记。
 
     为什么不是 `CardTagClear.TURN_START`：登记表是一类一格（``clear_trigger`` 单值），
-    而本技能要两条寿命；「回合开始时清除」由技能自己清扫即可表达，**不改共享数据模型**
+    而本技能要两条寿命；「回合结束后清除」由技能自己清扫即可表达，**不改共享数据模型**
     （样板 = 神诸葛亮【狂风】/【大雾】的 `TURN_START` 到期清扫）。
     """
     if frame.data.get(_ZISHU_SWEPT):
@@ -393,11 +418,18 @@ _ZISHU_DEF = SkillDef(
         # `MoveEvent` 判、互斥，且"是否关于我"是一条判据（与【连营】【枭姬】的
         # `condition` 同姿态；同技能同时机挂多条钩子会把"关于我"的探针拆成互相矛盾的两问）。
         Hook(Timing.MOVE_AFTER, handler=_zishu_move, condition=_zishu_move_condition),
-        # ① 其他角色的回合结束时弃置那批牌（锁定技：不问，`forced` 只表达"这一段强制"）。
-        Hook(Timing.TURN_END, handler=_zishu_discard, condition=_zishu_discard_condition),
-        # 寿命① 回合开始时清除（簿记段：静默、不进玩家的面）。
+        # ① 其他角色的**结束阶段结束时**弃置那批牌（bug-batch-2026q6 票 02；锁定技：不问，
+        # `forced` 只表达"这一段强制"）。时点在 `PHASE_FINISH_END`，早于 `TURN_END` 的
+        # 破军归还段。
         Hook(
-            Timing.TURN_START,
+            Timing.PHASE_FINISH_END,
+            handler=_zishu_discard,
+            condition=_zishu_discard_condition,
+        ),
+        # 寿命① 当前回合结束后清除（簿记段：静默、不进玩家的面；bug-batch-2026q6 票 13
+        # 从下一回合的 `TURN_START` 移来，阵亡 / 翻面跳过也不残留）。
+        Hook(
+            Timing.TURN_AFTER_END,
             handler=_zishu_sweep,
             condition=_zishu_sweep_condition,
             forced=True,
@@ -422,9 +454,14 @@ def _other_alive_seats(
     return tuple(p.seat for p in state.players if p.alive and p.seat != owner)
 
 
-def _yingyuan_name(card: Any) -> str:
-    """这张牌**作为什么牌名**被使用：产物牌名（``CardRef.type``；转化 / 虚拟牌按产物）。"""
-    return str(card.type)
+def _yingyuan_count_key(card: Any) -> str:
+    """这张牌**作为什么牌名计数**被使用：行为表的共享计数键（产物牌型；转化 / 虚拟牌按产物）。
+
+    【杀】族归一（bug-batch-2026q6 票 03）：普通 / 火 / 雷与转化产物【杀】的
+    ``behavior_for(card).count_key`` 都是 ``"slash"``，故三种杀在本回合只占一次；
+    其余牌名的键 = 产物牌型 id（与原来的 ``card.type`` 等价）。
+    """
+    return behavior_for(card).count_key
 
 
 def _yingyuan_used_card(frame: Frame) -> Any:
@@ -503,7 +540,7 @@ def _yingyuan_condition(host: Any, frame: Frame) -> bool:
         return False
     if not _other_alive_seats(state, frame, owner, ()):
         return False
-    return _yingyuan_name(card) not in state.player(owner).yingyuan_names
+    return _yingyuan_count_key(card) not in state.player(owner).yingyuan_names
 
 
 def _yingyuan_effect(host: Any, frame: Frame, answers: Any) -> Control:
@@ -522,7 +559,7 @@ def _yingyuan_effect(host: Any, frame: Frame, answers: Any) -> Control:
         frame.data[_YINGYUAN_DONE] = True
         card = _yingyuan_used_card(frame)
         if card is not None:
-            name = _yingyuan_name(card)
+            name = _yingyuan_count_key(card)
             player = state.player(owner)
             if name not in player.yingyuan_names:
                 player.yingyuan_names = (*player.yingyuan_names, name)

@@ -1715,10 +1715,12 @@ class Player(BaseModel):
     wenji_names: tuple[str, ...] = ()
     """本回合**问计收到的那些牌的牌名**（sp5-pangtong-liuqi 票 02；刘琦【问计】）。
 
-    写入唯一入口 = :func:`sgs.skills.hero_sp5._wenji_effect`（把交来的那张牌的 ``type``
-    追加进来）；读取方 = 同一条技能的第二个钩子（``USE_AFTER_DESIGNATE_TARGET`` 上判
-    "这一次使用的牌名在不在集合里"，命中就挂 ``Tag.UNRESPONSIVE`` 全场档）。作用域 =
-    **本回合**（回合末 ``Engine._clear_turn_effects`` 复位）。用元组而不是集合：源码纪律
+    写入唯一入口 = :func:`sgs.skills.hero_sp5._wenji_effect`（把交来的那张牌的**共享牌名
+    计数键** :func:`sgs.effects.behaviors.behavior_for` ``(card).count_key`` 追加进来——
+    普通 / 火 / 雷 / 转化产物【杀】同为 ``"slash"``，合计只占一格，bug-batch-2026q6 票 03）；
+    读取方 = 同一条技能的第二个钩子（``USE_AFTER_DESIGNATE_TARGET`` 上判
+    "这一次使用的牌名计数键在不在集合里"，命中就挂 ``Tag.UNRESPONSIVE`` 全场档，读写同键）。
+    作用域 = **本回合**（回合末 ``Engine._clear_turn_effects`` 复位）。用元组而不是集合：源码纪律
     禁"for 迭代无序容器"，且这里真的只有一两条。**不发 delta**：与 ``discarded_this_turn``
     同姿态（回放按同一次发动重建）。
     """
@@ -1726,8 +1728,10 @@ class Player(BaseModel):
     """本回合**已经发动过【应援】的那些牌名**（sp1-sunshangxiang-maliang 票 01；马良【应援】）。
 
     写入唯一入口 = :func:`sgs.skills.hero_sp1._yingyuan_effect`（**提交点第一行**：把这次
-    使用的那张牌的 ``type`` 追加进来 ⇒「发动即占位、放弃不占位」，用户 2026-11-18 签 Q7）；
-    读取方 = 同一条技能的触发条件（``"每种牌名每回合限一次"``）。作用域 = **本回合**
+    使用的那张牌的**共享牌名计数键** :func:`sgs.effects.behaviors.behavior_for` ``(card).count_key``
+    追加进来——【杀】族同键（普通 / 火 / 雷 / 转化产物【杀】合计只占一次），bug-batch-2026q6
+    票 03 ⇒「发动即占位、放弃不占位」，用户 2026-11-18 签 Q7）；读取方 = 同一条技能的触发条件
+    （``"每种牌名每回合限一次"``，读写同键）。作用域 = **本回合**
     （回合末 ``Engine._clear_turn_effects`` 复位）。用元组而不是集合：源码纪律禁
     "for 迭代无序容器"，且一回合最多几条。**不发 delta**：与 ``wenji_names`` 同姿态
     （回放按同一次发动重建）。
@@ -2247,6 +2251,34 @@ class GameState(BaseModel):
     叠加（X > 1 时同一轮里能连拿几个）。弹出顺序 = **LIFO**（最后压入的那个紧接当前
     回合，官方"插在当前回合之后"的直读）；轮到已阵亡的座位时直接丢弃（没有它的回合）。
     """
+
+    turn_finish_phase_end_passed: bool = False
+    """**本回合**的「结束阶段结束时」时点是否已经到达（bug-batch-2026q6 票 12）。
+
+    作用域 = **一个回合**。写入口两处：:meth:`Engine._phase_finish_end`（到达即置真，
+    先于派发——窗口内的获得属于"窗口已到"）与 :meth:`Engine._turn_after_end`
+    （阵亡 / 翻面跳过结束阶段时本回合不会再有这个时点，兜底置真）。唯一复位点 =
+    :meth:`Engine._turn_start`（新回合 / 额外回合各一份）。
+
+    读取方 = :meth:`finish_phase_end_window_open`（马良【自书】①的**写入窗口**：
+    结束阶段结束时的弃置窗口仍在前面时才给回合外获得的牌打标记；``TURN_END`` 归还
+    〈典型 = 破军〉发生在窗口之后，不再打上"永远等不到弃置"的标记）。
+
+    **不发 delta、不进投影**：回放按同一串动作重建（写入点全部是确定性的回合步骤）；
+    新局从缺省 ``False`` 起、进入下一回合即复位，不沿用旧局 / 旧档残留。
+    """
+
+    def finish_phase_end_window_open(self) -> bool:
+        """当前回合的「结束阶段结束时」弃置窗口**仍在前方**吗（只读回合事实）。
+
+        判据 = 当前回合存在 ∧ 回合角色存活（阵亡会跳过整个结束阶段 ⇒ 窗口不会来）
+        ∧ 本回合的时点还没到达。自书①的写入窗口读这一格；票 13 的回合末清扫也可以把它
+        当作"这个回合的自书弃置窗口是否已经过去"的既有事实，不另立一份。
+        """
+        seat = self.turn_seat
+        if seat is None:
+            return False
+        return bool(self.player(int(seat)).alive) and not self.turn_finish_phase_end_passed
 
     round_use_counts: dict[str, int] = Field(default_factory=dict)
     """**本轮**的「每轮限 X 次」已用次数（M6 票 11）：实例键 → 次数。

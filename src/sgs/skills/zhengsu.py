@@ -584,10 +584,14 @@ def _zhengjun_reward(host: Any, frame: Any) -> Any:
                 return None
             reward = str(answer.choice)
             frame.data["zhengjun_reward"] = reward
+        # **先推进阶段、再执行奖励**（bug-batch-2026q6 票 08）：奖励摸牌会内联派发
+        # 「获得牌后」（【突袭】一类）并挂起；本段随后从头重入。若等 `_apply_reward`
+        # 返回再推进，就会把同一次奖励再执行一遍（多摸一次、重复询问）。游标写在
+        # 副作用之前（CODING_STANDARDS §3 / §3.1）。
+        frame.data[_ZHENGJUN_STAGE] = "others"
         control = _apply_reward(host, frame, owner, reward)
         if control == "stay":
             return "stay"
-        frame.data[_ZHENGJUN_STAGE] = "others"
         stage = "others"
     if stage == "others":
         seat = frame.data.get(_ZHENGJUN_OTHERS)
@@ -644,6 +648,8 @@ def _zhengjun_reward(host: Any, frame: Any) -> Any:
                 return None
             reward = str(answer.choice)
             frame.data["zhengjun_other_reward"] = reward
+        # 同「自己领奖」：先落"这一段已执行"的游标，再摸牌 / 回复，重入不重发。
+        frame.data[_ZHENGJUN_STAGE] = "done"
         control = _apply_reward(host, frame, int(seat), reward)
         if control == "stay":
             return "stay"
@@ -677,10 +683,11 @@ def _houfeng_reward(host: Any, frame: Any) -> Any:
                 return None
             reward = str(answer.choice)
             frame.data["houfeng_reward"] = reward
+        # 先推进阶段、再执行奖励（同 `_zhengjun_reward` 的票 08 重入游标）。
+        frame.data[_HOUFENG_STAGE] = "granter"
         control = _apply_reward(host, frame, holder, reward)
         if control == "stay":
             return "stay"
-        frame.data[_HOUFENG_STAGE] = "granter"
         stage = "granter"
     if stage == "granter":
         reward = frame.data.get("houfeng_granter_reward")
@@ -692,6 +699,7 @@ def _houfeng_reward(host: Any, frame: Any) -> Any:
                 return None
             reward = str(answer.choice)
             frame.data["houfeng_granter_reward"] = reward
+        frame.data[_HOUFENG_STAGE] = "done"
         control = _apply_reward(host, frame, granter, reward)
         if control == "stay":
             return "stay"

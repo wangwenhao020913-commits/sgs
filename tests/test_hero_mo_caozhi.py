@@ -579,6 +579,63 @@ def test_t21b_every_realm_owner_takes_its_own_share_in_seat_order() -> None:
     assert lonely.state.player(0).hand == [], "不在境内的人没有候选"
 
 
+def test_t22_a_real_death_cleanup_leaves_a_retrievable_plain_trick_but_not_used_or_delayed_ones() -> None:
+    """真实引擎：别人阵亡清出的普通锦囊被幽思境取回；因使用入弃与延时锦囊仍排除。
+
+    阵亡清区是直调 ``move_card`` 的路径（不走 ``_apply_move_step``）；原因必须由搬牌原语
+    自己留下，否则 ``turn_discard_log`` 里没有条目、幽思境首段把它当成不可取。
+    """
+    from sgs.data import Identity
+    from sgs.resolution import Frame
+    from sgs.state import FrameKind, MoveReason, Zone, ZoneRef
+    from support import PassPlayer, SeatSpec, build_state, declare_death, run_queries
+
+    plain, used = _plain_tricks()[:2]
+    delayed = _delayed_trick()
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="mo_caozhi", identity=Identity.LORD),
+            SeatSpec(hand=(plain, delayed), identity=Identity.REBEL),
+            SeatSpec(hand=(used,), identity=Identity.REBEL),
+            SeatSpec(identity=Identity.RENEGADE),
+        ],
+        deck=(),
+        rule_config=RuleConfig(player_count=4),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=7)
+    _enter_yousijing(engine, 0)
+
+    # 对照：本回合因使用入弃的普通锦囊（真实引擎的 USE 帧搬牌）。
+    used_frame = Frame(kind=FrameKind.USE, data={"source": 2, "card": state.card(used)})
+    engine.move_in_frame(
+        used_frame,
+        (state.card(used),),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.USE,
+        owner=2,
+        actor=2,
+    )
+    assert state.last_discard_cause(used) == "use"
+
+    declare_death(engine, 1)
+    run_queries(
+        engine,
+        [PassPlayer() for _ in state.players],
+        lambda current: plain in current.state.discard
+        and not any(frame.kind is FrameKind.DEATH for frame in current.stack.frames),
+    )
+
+    assert state.last_discard_cause(plain) not in (None, "use")
+    assert state.last_discard_cause(delayed) not in (None, "use")
+
+    _fire_realm_turn_end(engine)
+    assert state.player(0).hand == [plain], "阵亡清区的普通锦囊被取回"
+    assert used in state.discard, "因使用入弃的普通锦囊仍被排除"
+    assert delayed in state.discard, "延时锦囊仍被排除"
+
+
 def test_the_realm_reward_is_a_forced_turn_end_candidate_after_the_migration() -> None:
     """mo-realm 票 02 / Q4：回合末收益从 `_turn_end` 的**直接调用**搬进同时机队列。
 

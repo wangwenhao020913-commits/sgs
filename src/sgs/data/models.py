@@ -587,10 +587,11 @@ class CardTagType(str, Enum):
       三合一的新形状）：不能作为【杀】使用 / 打出、进入弃牌堆即清、非因使用 / 打出进弃牌堆
       时拥有者摸 1 张。活载体 = 锋·于禁【定乱】【节钺】，效果定义 = ``hero.feng_yujin.dingluan_mark``；
     - ``ZISHU``：**「自书」牌**（sp1-sunshangxiang-maliang 票 01，用户 2026-11-18 签）：
-      马良【自书】①"回合外获得的牌"的**逐张标记**——回合结束时由【自书】弃置；
-      寿命 = **离开手牌即清**（``LEAVE_ZONE``，由载体在 ``MOVE_AFTER`` 里调
-      ``clear_card_tags(..., cards=…)``）+ **回合开始时清除**（由载体自己的 ``TURN_START``
-      簿记钩子兑现）。活载体 = ``hero.maliang.zishu``。
+      马良【自书】①"回合外获得的牌"的**逐张标记**——在**结束阶段结束时**
+      （``PHASE_FINISH_END``）由【自书】弃置；寿命 = **离开手牌即清**（``LEAVE_ZONE``，由载体在
+      ``MOVE_AFTER`` 里调 ``clear_card_tags(..., cards=…)``）+ **当前回合结束后清除**
+      （由载体自己的 ``TURN_AFTER_END`` 簿记钩子兑现；bug-batch-2026q6 票 13 从下一回合
+      ``TURN_START`` 移来）。活载体 = ``hero.maliang.zishu``。
     - ``PUBLIC_FACE``：**明置的牌**（ai-view 票 12，用户 2026-11-24 口径）：这张牌的牌面
       是**公开事实**，交换（手牌 / 装备区 → 效果区 → 对方手牌）时效果区按它决定正面 / 背面。
       寿命 = **进入弃牌堆即清**（``ENTER_DISCARD``）——交换要**经过**处理区，故不能选
@@ -674,11 +675,13 @@ CARD_TAG_TYPES: Mapping[CardTagType, CardTagSpec] = MappingProxyType(
             effect="hero.feng_yujin.dingluan_mark",
         ),
         # 【自书】（sp1-sunshangxiang-maliang 票 01；用户 2026-11-18 签 Q5 / Q6）：
-        # 逐张标记"回合外获得的牌"，寿命两条都由**载体自己**兑现——
+        # 逐张标记"回合外获得的牌"（写入只限本回合的 `PHASE_FINISH_END` 弃置窗口尚未来到时，
+        # bug-batch-2026q6 票 12；弃置点 = `PHASE_FINISH_END`，票 02），寿命两条都由**载体
+        # 自己**兑现——
         # ① 离开手牌即清：声明 `LEAVE_ZONE`，载体在 MOVE_AFTER 里按"离开自己的手牌"调
         #    `clear_card_tags(..., cards=…)`；
-        # ② 回合开始时清除：载体自己的 TURN_START **簿记钩子**（样板 = 神诸葛亮【狂风】
-        #    /【大雾】的到期清扫）——故 `CardTagSpec` 的"一格一条寿命"不必扩容。
+        # ② 当前回合结束后清除：载体自己的 TURN_AFTER_END **簿记钩子**（bug-batch-2026q6
+        #    票 13 从下一回合 `TURN_START` 移来）——故 `CardTagSpec` 的"一格一条寿命"不必扩容。
         # reader 取 `SKILL_LOCAL`（无引擎读点的语义档，见上）：借 HAND_COUNT 会让这些牌
         # 不计入手牌数、借 FORBIDDEN_AS_SLASH 会禁牌——两者都是**真行为错误**。
         # 可见性 `FACE_VISIBLE`（自己的手牌上看得到小徽章，别人看不到）；随来源消失

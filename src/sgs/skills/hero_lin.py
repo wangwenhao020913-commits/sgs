@@ -69,7 +69,6 @@ from sgs.effects import (
     Modifier,
     ModifierContext,
     ModifierPoint,
-    locate,
 )
 from sgs.resolution import Frame
 from sgs.state import (
@@ -82,7 +81,7 @@ from sgs.state import (
 )
 from sgs.timing import Timing
 
-from .catalog import MATCH_OWNER_KEY, Hook, SkillDef
+from .catalog import MATCH_OWNER_KEY, Hook, SkillDef, _move_by_source
 from .flow import FlowAnswers, PickOption, PickSeats, SkillFlow
 
 __all__ = [
@@ -142,16 +141,6 @@ _DRAWN_KEY = "yinghun_drawn"
 _DISCARDED_KEY = "yinghun_discarded"
 """帧私有：弃置那一段**全部搬完**（搬牌内联挂起时留假，续跑接着搬同一批、不重搬）。"""
 
-_GROUPS_KEY = "yinghun_groups"
-"""帧私有：选中的牌按**来源区**分组后的 ``[(zone, (card_id, ...)), ...]``。
-
-``move_card`` 一次只能有一个来源区（手牌 / 装备区各一批）；分组也在帧内定格，
-重入不重算（与【清俭】的 ``_QINGJIAN_GROUPS_KEY`` 同一姿态）。
-"""
-
-_MOVED_KEY = "yinghun_moved"
-"""帧私有：已搬完的来源组数（搬牌内联挂起后据此续搬，不重搬已完成的组）。"""
-
 _ASK_YINGHUN_DISCARD = "hero.sunjian_mobile.yinghun.discard"
 """手写询问位置（票 22 的 ``AskIdentity``）：本技能唯一一处 ``ask_selection``。"""
 
@@ -207,8 +196,9 @@ def _yinghun_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Any:
     可用牌数 0 时该段整体不出现（不发空询问）。
 
     **跨区的弃置**：选取面覆盖手牌 + 装备区（Q2 = A），而 ``move_card`` 一次只接受**一个**
-    来源区 ⇒ 选中的牌按来源区分组、逐组搬（与【清俭】的 ``_QINGJIAN_GROUPS_KEY`` 同一
-    姿态）。同区的一批仍是一次搬牌（G4：两张手牌一条 ``card_move``，不逐张派发"失去牌后"）。
+    来源区 ⇒ 交给 :func:`_move_by_source` 按来源区分组、整批登记成**一条操作**（与【清俭】
+    同一姿态）。同区的一批仍是一次搬牌（G4：两张手牌一条 ``card_move``，不逐张派发
+    "失去牌后"）；跨区的两批共用一个操作，``MOVE_AFTER`` 只派发一次。
     """
     state = host.state
     owner = int(frame.data["skill_owner"])
@@ -264,33 +254,22 @@ def _yinghun_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Any:
         # 防御分支：``optional=False`` 时引擎不会给空答案；硬塞空元组时收尾。
         frame.data[_DISCARDED_KEY] = True
         return None
-    groups = frame.data.get(_GROUPS_KEY)
-    if groups is None:
-        buckets: dict[Zone, list[int]] = {}
-        for card_id in picked:
-            buckets.setdefault(locate(state, card_id).zone, []).append(card_id)
-        groups = tuple((zone, tuple(ids)) for zone, ids in buckets.items())
-        frame.data[_GROUPS_KEY] = groups
-    moved = int(frame.data.get(_MOVED_KEY, 0))
-    while moved < len(groups):
-        # ``move_card`` 一次只接受一个来源区（手牌 / 装备区各一批；分组在帧内定格，
-        # 重入不重算 —— 与【清俭】的 ``_QINGJIAN_GROUPS_KEY`` 同一条纪律）。
-        _zone, card_ids = groups[moved]
-        control = host.move_in_frame(
+    # 分组 / 已搬完成组的游标住 ``_move_by_source`` 的 plan / done 两键：整批是一条操作，
+    # 挂起续跑不重搬；``yinghun_discarded`` 只在全部搬完之后落位。
+    if (
+        _move_by_source(
+            host,
             frame,
-            state.refs(card_ids),
+            picked,
             to_zone=ZoneRef(Zone.DISCARD),
-            reason=MoveReason.DISCARD,
             owner=target,
+            key="yinghun:discard:move",
+            reason=MoveReason.DISCARD,
             actor=target,
         )
-        if control == "stay":
-            # 续跑会**再调一次** ``move_in_frame``（它按 ``_OPERATION_CURSOR`` 认出同一次移动、
-            # 不重搬），故 ``yinghun_discarded`` 只在全部搬完之后落位；询问本身已按帧内
-            # 答案缓存，不会重问。
-            return "stay"
-        moved += 1
-        frame.data[_MOVED_KEY] = moved
+        == "stay"
+    ):
+        return "stay"
     frame.data[_DISCARDED_KEY] = True
     return None
 

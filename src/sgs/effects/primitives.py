@@ -73,7 +73,13 @@ class Randomness(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class EffectContext:
-    """一次结算的主体与层级信息；原语只读它，不改它。"""
+    """一次结算的主体与层级信息；原语只读它，不改它。
+
+    ``discard_cause`` 是这次移动**进弃牌堆**时留给 ``GameState.turn_discard_log`` 的原因
+    （``"use"`` / ``"other"``）。由调用上下文判定后显式传入：引擎的移动入口按帧类型与
+    「是不是本次的牌」算（见 ``Engine._discard_cause``），直接调用 ``move_card`` 的不传
+    ⇒ 默认 ``"other"``，原语不反查引擎。
+    """
 
     actor: int
     source: int | None = None
@@ -82,6 +88,7 @@ class EffectContext:
     frame_id: int = 0
     depth: int = 0
     rng: Randomness | None = None
+    discard_cause: str = "other"
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,6 +213,11 @@ def move_card(
         # （`06`（§5「程序化约定与偏离一手」）），任何一条没接上的来源都会让技能静默不
         # 发动。花色与来源 / 原因无关。
         state.note_discard_suits(cards)
+        # 同一份逐牌事实的另一半：这张牌**为什么**进的弃牌堆（mo-caozhi 票 01 / FW05 的
+        # 幽思境首段）。原因由调用上下文给（``EffectContext.discard_cause``）；阵亡清区 /
+        # 失去技能清区 / 终局清栈这些直调本原语、没有引擎移动帧的路径因此也留下原因，
+        # 不再依赖各调用点自己补记。
+        state.note_discard_cause(card_ids, ctx.discard_cause)
     if to_zone.zone is not Zone.HAND and to_zone.zone is not Zone.PROCESSING:
         # 【愁醴】的**逐人禁用**只活在「手牌区 ↔ 处理区」这一对区域里（mo-caozhi 票 01 /
         # FW03；用户裁定的「禁用的寿命」）：一旦实际进入其余任一区域（弃牌堆 / 牌堆 /

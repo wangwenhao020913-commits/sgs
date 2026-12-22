@@ -11399,7 +11399,7 @@ def test_a_pick_chain_keeps_intermediate_receipts_and_hands_the_rail_to_the_serv
 
     X1：`scriptSettleSubmit` 在 `pick` / `convert` / 进入战斗这三条提前 return 的分支把
     `response.events` 攒进回执队列，结果窗按发生顺序一起印；"直接回地图"的两个出口清空它。
-    X2：`pick` 分支把 `scriptRailAfterLand` 指向回包的棋盘体——右栏已经吃过服务端事实，
+    X2：`pick` 分支把右栏交给回包棋盘体占的那枚 token（票 06c）——右栏已经吃过服务端事实，
     彗星落定时不该再插一份乐观预览（那会多出一条重复的技能）。
     """
     source = _loadout_source()
@@ -11410,8 +11410,8 @@ def test_a_pick_chain_keeps_intermediate_receipts_and_hands_the_rail_to_the_serv
     assert "scriptSettleEnterBattle(response.board, response.events)" in submit, (
         "进入事件内战斗那一拍的回执也要带走"
     )
-    assert "scriptRailAfterLand = response.board" in submit, (
-        "pick 分支要先把右栏交给服务端棋盘体（X2）"
+    assert "scriptRailAfterLandHold(response.board)" in submit, (
+        "pick 分支要先把右栏交给服务端棋盘体（X2，按轮次独占 token）"
     )
     assert submit.count("scriptSettleClearCarry()") >= 2, (
         "转化台放弃 / 商店收摊两个回地图出口要清空回执队列"
@@ -11419,6 +11419,315 @@ def test_a_pick_chain_keeps_intermediate_receipts_and_hands_the_rail_to_the_serv
     result = _function_source(source, "scriptSettleShowResult")
     assert "scriptSettleCarry()" in result and "scriptSettleClearCarry()" in result, (
         "结果窗把攒下的回执接在自己那一批前面，用过即清（X1）"
+    )
+    assert "scriptRailAfterLandHold(board)" in result and "scriptRailAfterLandLater(" in result, (
+        "结果窗也要按本轮独占的 token 等落定（票 06c）"
+    )
+
+
+_SCRIPT_PREVIEW_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+/* 票 06c：装**真** `script-loadout.js` 进 vm（顶层只有常量与函数声明），只把两处渲染换成
+ * 空壳；`scriptSettlePreviewPick` 读的棋盘体 / 流程 / 满包判据全部走真函数。 */
+const state = {
+  script: {
+    board: null,
+    loadout: { flow: { kind: "battle" } },
+    runId: null,
+    revision: 0,
+  },
+};
+const context = vm.createContext({
+  console,
+  state,
+  document: { getElementById: () => null, createElement: () => ({}) },
+  $: () => null,
+});
+context.globalThis = context;
+context.window = context;
+vm.runInContext(readFileSync("tools/sgs_web/static/script-loadout.js", "utf8"), context, {
+  filename: "script-loadout.js",
+});
+context.scriptHudRender = () => {};
+context.scriptLoadoutRender = () => {};
+
+const slotsOf = (...items) => {
+  const slots = Array.from({ length: 24 }, () => null);
+  items.forEach((item, index) => { slots[index] = item; });
+  return slots;
+};
+const board = (slots) => ({
+  run_id: "run-preview",
+  revision: 4,
+  run: { coins: 10, relics: [], backpack: { slots, equipped_slots: [0, 1, 2, 3] } },
+});
+
+state.script.board = board(slotsOf("A"));
+context.scriptSettlePreviewPick("A");
+const alreadyOwned = state.script.board.run.backpack.slots.slice(0, 3);
+
+state.script.board = board(slotsOf());
+context.scriptSettlePreviewPick("B");
+context.scriptSettlePreviewPick("B");
+const repeated = state.script.board.run.backpack.slots.slice(0, 3);
+
+console.log(JSON.stringify({ alreadyOwned, repeated }));
+"""
+
+
+def _script_preview_probe() -> dict:
+    """跑真 `scriptSettlePreviewPick`：板子已有 / 重复预览同一条技能时槽位怎么变。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "script_preview_probe.mjs"
+        probe.write_text(_SCRIPT_PREVIEW_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"技能预览探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def test_settle_preview_pick_does_not_append_a_skill_the_board_already_has() -> None:
+    """票 06c：中间轮乐观预览必须按当前 `slots` 幂等。
+
+    服务端回包棋盘体已经拥有那条技能（或上一轮预览 / 迟到的旧彗星已经放过）时，
+    `scriptSettlePreviewPick` 不许再追加第二份；未拥有的技能仍按原规则落进第一个空格，
+    重复调用也只落一份。判据走真函数（node vm），不是对源码做 grep。
+    """
+    shown = _script_preview_probe()
+    assert shown["alreadyOwned"] == ["A", None, None], (
+        f"棋盘体已含 A：预览不许再把 A 追加一份：{shown}"
+    )
+    assert shown["repeated"] == ["B", None, None], (
+        f"连续两次预览 B：只许落一份：{shown}"
+    )
+
+
+_SCRIPT_RAIL_PROBE = r"""
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+/* 票 06c：`scriptRailAfterLand` 是每轮独占的 token，不再是单一全局可变 flag。
+ * 真 `script-loadout.js` + 打桩计时器 / 彗星；渲染口换计数器（只数有没有刷，不碰 DOM）。 */
+const timers = [];
+const cleared = [];
+let timerSeq = 0;
+const state = {
+  script: {
+    board: null,
+    loadout: { flow: { kind: "battle" } },
+    runId: null,
+    revision: 0,
+  },
+};
+const context = vm.createContext({
+  console,
+  state,
+  document: { getElementById: () => null, createElement: () => ({}) },
+  $: () => null,
+});
+context.globalThis = context;
+context.window = context;
+context.setTimeout = (fn, ms) => {
+  timerSeq += 1;
+  timers.push({ id: timerSeq, fn, ms });
+  return timerSeq;
+};
+context.clearTimeout = (id) => { cleared.push(id); };
+vm.runInContext(readFileSync("tools/sgs_web/static/script-loadout.js", "utf8"), context, {
+  filename: "script-loadout.js",
+});
+
+const renders = { hud: 0, loadout: 0 };
+context.scriptHudRender = () => { renders.hud += 1; };
+context.scriptLoadoutRender = () => { renders.loadout += 1; };
+context.scriptFaceRender = () => {};
+context.scriptLoadoutTagReceiptHint = () => {};
+
+const slotsOf = (...items) => {
+  const slots = Array.from({ length: 24 }, () => null);
+  items.forEach((item, index) => { slots[index] = item; });
+  return slots;
+};
+const board = (slots, revision) => ({
+  run_id: "run-rail",
+  revision,
+  run: { coins: 10, relics: [], backpack: { slots, equipped_slots: [0, 1, 2, 3] } },
+});
+
+/* 旧 token 不能消费新 token；当前 token 仍能落地并刷一次右栏。 */
+const b1 = board(slotsOf("A"), 4);
+const b2 = board(slotsOf("A", "B"), 5);
+state.script.board = b1;
+const t1 = context.scriptRailAfterLandHold(b1);
+state.script.board = b2;
+const t2 = context.scriptRailAfterLandHold(b2);
+const beforeStale = renders.hud;
+context.scriptRailAfterLandApply(t1);
+const staleApply = {
+  boardKept: state.script.board === b2,
+  rendered: renders.hud - beforeStale,
+};
+const beforeFresh = renders.hud;
+context.scriptRailAfterLandApply(t2);
+const freshApply = {
+  boardKept: state.script.board === b2,
+  rendered: renders.hud - beforeFresh,
+};
+
+/* 换棋盘会走 `scriptLoadoutSync`（`scriptBoardShow` 每次都调）⇒ 在途 token 作废。 */
+const b3 = board(slotsOf("D"), 6);
+state.script.board = b3;
+const t3 = context.scriptRailAfterLandHold(b3);
+context.scriptLoadoutSync();
+const beforeSyncApply = renders.hud;
+context.scriptRailAfterLandApply(t3);
+const syncDrop = {
+  boardKept: state.script.board === b3,
+  rendered: renders.hud - beforeSyncApply,
+};
+
+/* 定时器到点只认自己那一枚 token；Drop 要清掉还没触发的定时器，排队的回调也只是空转。 */
+const b4 = board(slotsOf("E"), 7);
+state.script.board = b4;
+const t4 = context.scriptRailAfterLandHold(b4);
+const beforeScheduled = timers.length;
+const timerId = context.scriptRailAfterLandLater(t4, 1200);
+const scheduled = timers.slice(beforeScheduled).map((item) => item.ms);
+context.scriptRailAfterLandDrop();
+const beforeQueued = renders.hud;
+const queued = timers.find((item) => item.id === timerId);
+if (queued) queued.fn();
+const timer = {
+  scheduled,
+  cleared: cleared.includes(timerId),
+  rendered: renders.hud - beforeQueued,
+  boardKept: state.script.board === b4,
+};
+
+const flown = [];
+context.SgsComet = { fly(from, to, options) { flown.push(options); } };
+context.SgsStreak = { toast() {} };
+context.scriptCloseConfirm = () => {};
+context.scriptSettleNextStage = () => null;
+
+/* 起飞时还没有 token 的旧彗星：到点时棋盘已换，只许在**起飞时那块**棋盘上预览。 */
+const b5 = board(slotsOf("X", "Y"), 8);
+state.script.board = b5;
+context.scriptRailAfterLandDrop();
+state.script.loadout.flow = {
+  kind: "battle", rounds: [["A"]], picks: [], round: 0, catalog: {},
+};
+context.scriptSettleChoose("A", null);
+const noTokenLaunch = flown[flown.length - 1];
+const b6 = board(slotsOf("Y"), 9);
+state.script.board = b6;
+state.script.loadout.flow = { kind: "battle" };
+noTokenLaunch.onDone();
+const oldComet = {
+  slots: b6.run.backpack.slots.slice(0, 3),
+  boardKept: state.script.board === b6,
+};
+
+/* 起飞时带着旧 token：新轮次已立新 token，旧 onDone 不得把它消费掉。 */
+const b7 = board(slotsOf("Y"), 10);
+state.script.board = b7;
+context.scriptRailAfterLandDrop();
+context.scriptRailAfterLandHold(b7);
+state.script.loadout.flow = {
+  kind: "battle", rounds: [["B"]], picks: [], round: 0, catalog: {},
+};
+context.scriptSettleChoose("B", null);
+const tokenLaunch = flown[flown.length - 1];
+const b8 = board(slotsOf("Z"), 11);
+state.script.board = b8;
+const t8 = context.scriptRailAfterLandHold(b8);
+const beforeOld = renders.hud;
+tokenLaunch.onDone();
+const staleComet = {
+  oldRendered: renders.hud - beforeOld,
+  boardKeptAfterOld: state.script.board === b8,
+  newRendered: 0,
+};
+const beforeNew = renders.hud;
+context.scriptRailAfterLandApply(t8);
+staleComet.newRendered = renders.hud - beforeNew;
+
+console.log(JSON.stringify({ staleApply, freshApply, syncDrop, timer, oldComet, staleComet }));
+"""
+
+
+def _script_rail_probe() -> dict:
+    """跑真 `scriptRailAfterLand*` / `scriptSettleChoose`：过期回调、换棋盘、定时器与旧彗星。"""
+    node = shutil.which("node")
+    assert node is not None, "本测试需要 node（门禁的 ui_smoke 同源依赖）"
+    with tempfile.TemporaryDirectory() as workdir:
+        probe = Path(workdir) / "script_rail_probe.mjs"
+        probe.write_text(_SCRIPT_RAIL_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [node, str(probe)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert result.returncode == 0, (
+        f"右栏落定探针失败（exit {result.returncode}）：\nstdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
+
+
+def test_the_rail_after_land_token_is_per_round_and_old_callbacks_cannot_consume_it() -> None:
+    """票 06c：`scriptRailAfterLand` 的所有权收口为每轮 / 每棋盘体独占的 token。
+
+    - 旧 token 的 `scriptRailAfterLandApply` 不许消费新 token、也不许刷右栏；
+    - 换棋盘（`scriptLoadoutSync`，即 `scriptBoardShow` 的路径）立即作废在途 token；
+    - `Drop` 清掉未触发的定时器，已经排队的回调传到旧 token 也是空转；
+    - 旧彗星：起飞时没有 token ⇒ 不许把上一轮技能预览到新棋盘；起飞时带旧 token ⇒
+      新轮次立 token 后旧 onDone 不能把新 token 消费掉。
+    """
+    shown = _script_rail_probe()
+    assert shown["staleApply"] == {"boardKept": True, "rendered": 0}, (
+        f"旧 token 的应用调用必须落空：{shown}"
+    )
+    assert shown["freshApply"] == {"boardKept": True, "rendered": 1}, (
+        f"当前 token 仍要落地并刷一次右栏：{shown}"
+    )
+    assert shown["syncDrop"] == {"boardKept": True, "rendered": 0}, (
+        f"换棋盘后旧 token 必须作废：{shown}"
+    )
+    assert shown["timer"] == {
+        "scheduled": [1200], "cleared": True, "rendered": 0, "boardKept": True,
+    }, f"离开 / 换棋盘要清掉未触发定时器，排队的回调也不能再刷：{shown}"
+    assert shown["oldComet"] == {
+        "slots": ["Y", None, None], "boardKept": True,
+    }, f"旧彗星不许把上一轮技能叠到新棋盘：{shown}"
+    assert shown["staleComet"] == {
+        "oldRendered": 0, "boardKeptAfterOld": True, "newRendered": 1,
+    }, f"旧 token 的 onDone 不许消费新轮次 token：{shown}"
+
+    source = _loadout_source()
+    sync = _function_source(source, "scriptLoadoutSync")
+    assert "scriptRailAfterLandDrop()" in sync, (
+        "`scriptBoardShow` 每次都会走 `scriptLoadoutSync`，换棋盘要在这里作废旧 token"
+    )
+    fly = _function_source(source, "scriptSettleFlyGains")
+    assert "scriptRailAfterLandApply(railToken)" in fly, (
+        "入包流光的 onDone 要交回结果窗那一轮的 token"
     )
 
 
@@ -18710,3 +19019,99 @@ def test_the_table_watch_bar_and_entry_are_wired() -> None:
     assert "watchView" in _js_function(modal_js, "syncDialog"), "只读观战不弹询问窗"
     main_js = (STATIC_DIR / "main.js").read_text(encoding="utf-8")
     assert "watchBootFromQuery" in main_js, "启动时接上 `?watch=` URL 入口"
+
+
+# ---------------------------------------------------------------------------
+# bug-batch 2026q6 票 04（用户 2026-12-22）：额外手牌区（鹰视 / 借牌 / 铃）刷新滞后
+# ---------------------------------------------------------------------------
+
+
+def test_the_extra_hand_zone_refreshes_through_one_derived_plan_and_its_own_key() -> None:
+    """额外手牌区的条目只有一个派生、指纹只认那一份计划，且与真手牌指纹解耦。
+
+    票面根因：`handRenderKey` 只序列化真手牌 / 宽度 / `hero_zones`，没带
+    `deck_top` / `borrowed_hand` / 每张牌的 `cardFace`；`renderExtraHand` 又只挂在真手牌
+    重建分支里 ⇒ 只改鹰视顶牌或借牌时额外区停在旧 DOM。修法是一个**单一派生**：
+
+    - `extraHandEntries` = `hero_zones` 的 `hand_equivalent` 区 + `deck_top` +
+      `borrowed_hand`（三个显示来源只在这里出现一次）；
+    - `extraHandPlan` 把条目配上 `cardFace` 现算的四态（渲染与指纹共用这一份计划）；
+    - `renderExtraHand` 只画计划（不再自己读来源）；`extraHandRenderKey` 只给计划 +
+      `state.playback` / pending 身份 / `state.preactivation` 做指纹（标签 / 牌面 /
+      cardFace 四态都在计划里，新增显示来源只要进 `extraHandEntries` 就自动进指纹）；
+    - `renderTable` 按额外区自己的 `extraRenderKey` 独立重画，并同步两份堆叠步长（额外区
+      宽度会改变真手牌可用宽）；
+    - 真手牌的 `handRenderKey` 不再携带额外区内容（否则额外区一变就重建整行手牌、丢悬停）。
+    """
+    table = _strip_js_comments(_TABLE_JS.read_text(encoding="utf-8"))
+
+    entries = _js_function_body(table, "extraHandEntries")
+    for needle in ("hero_zones", "hand_equivalent", "deck_top", "borrowed_hand"):
+        assert needle in entries, (
+            f"额外区条目派生必须覆盖 {needle}（三个显示来源只有这一处）：{entries}"
+        )
+
+    plan = _js_function_body(table, "extraHandPlan")
+    assert "extraHandEntries(" in plan, f"额外区渲染计划必须读那份唯一派生：{plan}"
+    assert "cardFace(" in plan, (
+        f"每张额外牌的四态（selectable / selected / picked / slotIndex）要进计划、供指纹共用：{plan}"
+    )
+
+    render = _js_function_body(table, "renderExtraHand")
+    for forbidden in ("hero_zones", "deck_top", "borrowed_hand"):
+        assert forbidden not in render, (
+            f"renderExtraHand 只画计划、不许再各读一份显示来源（{forbidden}）：{render}"
+        )
+
+    key = _js_function_body(table, "extraHandRenderKey")
+    for needle in ("state.playback", "state.preactivation", "pendingNow", "seq"):
+        assert needle in key, f"额外区指纹必须覆盖 {needle}：{key}"
+    assert "JSON.stringify(plan)" in key, (
+        "标签 / 每张牌内容 / cardFace 四态都随计划整体进指纹（新增来源免登记）：" + key
+    )
+
+    render_table = _js_function_body(table, "renderTable")
+    for needle in (
+        "extraHandPlan(view, pendingNow)",
+        "extraHandRenderKey(extraPlan, pendingNow)",
+        "extra.dataset.extraRenderKey",
+        "renderExtraHand(extraPlan)",
+        "applyExtraHandStack()",
+        "applyHandStack()",
+    ):
+        assert needle in render_table, f"renderTable 缺额外区独立刷新的一环：{needle}"
+    assert render_table.index("renderExtraHand(extraPlan)") < render_table.index(
+        "applyHandStack()"
+    ), "量序单向：额外区先铺好，再量真手牌可用宽"
+
+    hand_key = _js_function_body(table, "handRenderKey")
+    assert "hero_zones" not in hand_key, (
+        "真手牌指纹不许再携带额外区内容（会把额外区刷新变成整行手牌重建）：" + hand_key
+    )
+
+
+def test_the_answer_and_watch_posts_carry_the_display_delivery_cursor() -> None:
+    """`/answer` 与观战「继续」也要带 `display=<state.displaySeq>`（与 `fetchView` 对齐）。
+
+    服务端 `serve.py:_display_after` 按**投递计数**切片；请求不带 `display` ⇒ 缺省
+    `display_after=0` ⇒ 每次提交都把本局全部历史 `display_facts` 重发一遍，旧事实被挂到
+    本批第一条记录重复应用。`fetchView` 已经带这个游标，缺的是 `answer.js:submitAction`
+    与 `watch.js:watchContinue` 这两条手写的 POST URL。
+    """
+    session = _strip_js_comments((STATIC_DIR / "session.js").read_text(encoding="utf-8"))
+    answer = _strip_js_comments((STATIC_DIR / "answer.js").read_text(encoding="utf-8"))
+    watch = _strip_js_comments((STATIC_DIR / "watch.js").read_text(encoding="utf-8"))
+    expected = "?after=${state.cursor}&logs=${state.logSeq}&display=${Number(state.displaySeq) || 0}"
+
+    submit = _js_function(answer, "submitAction")
+    assert expected in submit, (
+        "普通提交 /answer 的 URL 要带显示事实投递游标（与 fetchView 同一条）：" + submit
+    )
+    continuing = _js_function(watch, "watchContinue")
+    assert expected in continuing, (
+        "观战「继续」/answer 的 URL 也要带显示事实投递游标：" + continuing
+    )
+    fetch_view = _js_function(session, "fetchView")
+    assert "Number(state.displaySeq) || 0" in fetch_view, (
+        "取增量的游标仍从 state.displaySeq 读（三处同一口径）：" + fetch_view
+    )

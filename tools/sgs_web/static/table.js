@@ -255,7 +255,12 @@ function seatRingKey(snapshot, ctx) {
         // 步骤预览回包也决定座位能不能点（`preactivationOptions` / `preactivationDisabled`）：
         // 不带它的话，回包到货后整环指纹没变 ⇒ 环不重建 ⇒ "同一势力的座位立刻变灰"画不出来
         // （`ui_smoke` 的 U-PV-01 / U-PV-02 一票用例就是这条）。
+        // 票 05：**连着预览版本号一起**——回包内容可能一字不差（新回包仍是同一组候选），
+        // 但"这份回包是不是过期"变了（`previewToken === previewVersion`），
+        // 而牌面 / 座位的可点态正是按 freshness 决定读不读它的；只比 preview 内容会让
+        // "从过期退回静态池"与"新鲜回包到货"落在同一个指纹上，环不重建、座位就一直灰着。
         + `:${JSON.stringify(state.preactivation.preview || null)}`
+        + `:${state.preactivation.previewToken ?? ""}:${state.preactivation.previewVersion ?? ""}`
         + (state.preactivation.previewError ? ":err" : "")
       : "",
   ].join("|");
@@ -403,21 +408,19 @@ function warmSeatVoices(players, localSeat) {
  * - 回放标志（它同时决定 `inactive` 与"不画选择态"）；
  * - 两个容器**量出来的宽度**（步长与翻页键由它算：窗口缩放时内容不变、版式得变）。
  *
+ * **额外手牌区（铃 / 鹰视顶牌 / 借牌）的内容不在这一份里**（票 04 起）：它有自己的
+ * `extraHandRenderKey`，这里只带额外区的**宽度**——浏览器把它占的宽从 `#t-hand` 的可用宽
+ * 里扣掉，真手牌步长跟着变。把额外区内容塞回这里会让"额外区一变就重建整行手牌"复现。
+ *
  * 指纹存在节点自己的 `dataset` 上，不放 `state`：换局 / 换壳会换掉 `#t-hand` 节点，
  * 新节点没有指纹 ⇒ 必然重建，不需要额外的作废登记。
  */
-function handRenderKey(hand, plan, snapshot) {
+function handRenderKey(hand, plan) {
   const extra = typeof $ === "function" ? $("t-hand-extra") : null;
-  // 额外手牌区（武将牌上的放置区）画在同一行里，它的内容也算手牌指纹的一部分——
-  // 只比宽度会漏掉"内容换了但宽度没变"的那一档。
-  const self = ((snapshot && snapshot.players) || []).find(
-    (item) => Number(item.seat) === Number(snapshot && snapshot.seat),
-  );
   const parts = [
     state.playback ? "P" : "-",
     String(hand && hand.clientWidth ? hand.clientWidth : 0),
     String(extra && extra.clientWidth ? extra.clientWidth : 0),
-    JSON.stringify((self && self.hero_zones) || []),
   ];
   for (const item of plan) {
     const face = item.face || {};
@@ -555,6 +558,7 @@ function renderTable() {
   // 越长越压住牌面顶部的花色 / 点数。手牌张数照旧看自己的武将块（`#t-self-hand`，
   // 由座位渲染写入 `hand_count`），这里不再重复一遍。
   const hand = $("t-hand");
+  const extra = $("t-hand-extra");
   // hand-stack 票 01：重建手牌会清空内容 ⇒ 浏览器把 `scrollLeft` 夹回 0；点一张牌
   // （`interaction.js` 的 `toggleFocus` / `toggleDiscardPick` 都重绘整表）就跳回最左端，
   // 9 张以上每选一张都要重新翻页。重建前后存 / 取一次，同一问内的重绘不跳位。
@@ -572,6 +576,18 @@ function renderTable() {
     // ——`card_id` 覆盖回源牌，点选 / 提交 / 置灰都还按源牌走。
     form: state.playback ? null : convertedForm(pendingNow, card.card_id),
   }));
+  // bug-batch 票 04：手牌行右侧的**额外手牌区**（铃 / 鹰视顶牌 / 借来的手牌）有自己的
+  // 指纹：条目计划（`extraHandPlan`）与指纹同读，只改 `deck_top` / `borrowed_hand` /
+  // `hero_zones` 时也只重画这一块，不再借真手牌重建的便车（那会丢手牌的悬停 / 选中态）。
+  const extraPlan = extraHandPlan(view, pendingNow);
+  const extraKey = extraHandRenderKey(extraPlan, pendingNow);
+  const extraChanged = Boolean(extra) && extra.dataset.extraRenderKey !== extraKey;
+  if (extraChanged) {
+    extra.dataset.extraRenderKey = extraKey;
+    renderExtraHand(extraPlan);
+    // 量序**单向**：先额外区（它不依赖手牌区），再手牌区（浏览器排版已经扣掉额外区实宽）。
+    applyExtraHandStack();
+  }
   // 2026-12-15 手感批 ②：**内容没变就不重建手牌**。
   //
   // 用户报障：别人每做一个动作，鼠标底下那张牌就"重置再上浮"一次——`renderTable` 把手牌
@@ -580,8 +596,9 @@ function renderTable() {
   //
   // 判据放在节点自己身上（`dataset.renderKey`），不放 `state`：换局 / 换壳会换掉 `#t-hand`
   // 节点，新节点没有 key ⇒ 必然重建，不需要额外的作废登记。
-  const handKey = handRenderKey(hand, handPlan, snapshot);
-  if (hand.dataset.renderKey !== handKey) {
+  const handKey = handRenderKey(hand, handPlan);
+  const handChanged = hand.dataset.renderKey !== handKey;
+  if (handChanged) {
     hand.dataset.renderKey = handKey;
     hand.innerHTML = "";
     for (const item of handPlan) {
@@ -597,13 +614,11 @@ function renderTable() {
         ),
       );
     }
-    // 星甘宁票 02：手牌行右侧的**额外手牌区**（手牌等价区的牌，每张带来源标签）。
-    // 渲染必须在两次量宽之前；`renderExtraHand` 自己按有没有牌切 `hidden`。
-    renderExtraHand(view, pendingNow);
-    // 量序**单向**：先额外区（它不依赖手牌区），再手牌区（浏览器排版已经扣掉额外区实宽）。
-    applyExtraHandStack();
+  }
+  if (handChanged || extraChanged) {
     // 手牌一屏放不下时改成"越叠越密的单行"（票 01）：按**这一份**的张数与**量出来的**
     // 可用宽重算步长；量不到就退回 CSS 的缺省步长 120（与旧排版一致，绝不叠成一坨）。
+    // 额外区单独变化时也要重算：它的宽度会影响真手牌可用宽（票 04）。
     applyHandStack();
     // 宽度变过之后再放回滚位：旧值超出新上限时由浏览器夹住（同一问内不跳位）。
     if (handScrollLeft) hand.scrollLeft = handScrollLeft;
@@ -630,26 +645,30 @@ function renderTable() {
 
 /* ------------------------------------------- 额外手牌区（星甘宁票 02）
  *
- * 手牌等价区（「铃」）的牌画在手牌行**右侧**，每张牌右上角一枚"来自哪个技能"的标签。
+ * 手牌等价区的牌画在手牌行**右侧**，每张牌右上角一枚"来自哪个技能"的标签。三个显示来源
+ * 共用这一块：铃（`hero_zones[]` 的 `hand_equivalent` 区）、鹰视顶牌（`deck_top`）、
+ * 借来的手牌（`borrowed_hand`）——判据只读载荷，服务端已经按可见性裁好牌面。
  * 牌走**同一套** `cardChip` / `cardFace` / `activateCard` —— 使用 / 打出 / 转化来源步 /
  * 提供一张 B 全部白拿（四条交互路径都按 `card_id` 判，不按区判）。
  *
- * 判据只读载荷：`players[me].hero_zones[]` 里带 `hand_equivalent: true` 的区。服务端
- * （`projection.py:seat_hero_zones`）已经按 Q5A / Q7=B 裁好牌面可见性，前端**不重判**——
- * 那个键只是把服务端的结论原样带过来。
- *
  * 用户 2026-12-07 窗口① 第 2 条把这一块**定成与武将块里的区行并存**：这里只负责"点牌用牌"
  * 的操作面，座位块里那一行 `heroZoneRows` 是公开读数（见 `renderSelfSeat`）。
+ *
+ * **刷新**（票 04，用户 2026-12-22 报障"鹰视组件和额外手牌区刷新滞后"）：条目只由
+ * `extraHandEntries` 派生、四态由 `extraHandPlan` 现算，`#t-hand-extra` 有自己的
+ * `extraRenderKey`（`extraHandRenderKey`）——只改上述三个来源时只重画这一块，不重建真手牌。
  */
 
-/** 把额外手牌区铺出来（`view` = 本帧视图；自己座位由 `snapshot.seat` 认）。 */
-function renderExtraHand(view, pendingNow) {
-  const box = $("t-hand-extra");
-  if (!box) return;
-  const snapshot = (view && view.snapshot) || {};
-  const player = (snapshot.players || []).find(
-    (item) => Number(item.seat) === Number(snapshot.seat));
-  box.innerHTML = "";
+/** 额外手牌区的**唯一**条目派生（票 04）：铃（`hero_zones` 的 `hand_equivalent` 区）+
+ * 鹰视顶牌（`deck_top.hand_equivalent`）+ 借来的手牌（`borrowed_hand`）。
+ *
+ * 三个显示来源只在这里各读一次；`extraHandPlan` 把这份列表配上 `cardFace` 四态，
+ * 渲染（`renderExtraHand`）与指纹（`extraHandRenderKey`）同读那一份计划。以后新增
+ * 来源只要进这个函数，就自动进指纹——不再另立一份"第五条手写刷新清单"。
+ */
+function extraHandEntries(snapshot) {
+  const player = ((snapshot && snapshot.players) || []).find(
+    (item) => Number(item.seat) === Number(snapshot && snapshot.seat));
   const entries = [];
   for (const zone of ((player && player.hero_zones) || [])) {
     if (!zone || !zone.hand_equivalent) continue;
@@ -676,7 +695,7 @@ function renderExtraHand(view, pendingNow) {
   const borrowedHands = (player && player.borrowed_hand) || [];
   if (borrowedHands.length) {
     const seatNames = new Map();
-    for (const item of (snapshot.players || [])) {
+    for (const item of ((snapshot && snapshot.players) || [])) {
       seatNames.set(Number(item.seat), item.hero_name || "");
     }
     for (const borrowed of borrowedHands) {
@@ -689,17 +708,67 @@ function renderExtraHand(view, pendingNow) {
       }
     }
   }
+  return entries;
+}
+
+/** 这一屏额外手牌区该画什么：条目 + `cardFace` 四态（渲染与指纹共用这一份计划）。 */
+function extraHandPlan(view, pendingNow) {
+  const snapshot = (view && view.snapshot) || {};
+  return extraHandEntries(snapshot).map((entry) => ({
+    ...entry,
+    // 回放期与手牌同一档：不画上一问的选择态（那些属于旧询问，D11）。
+    face: state.playback
+      ? { selectable: false, selected: false, picked: false, slotIndex: -1 }
+      : cardFace(pendingNow, entry.card),
+  }));
+}
+
+/** 额外手牌区的**独立内容指纹**（票 04；票 05 补齐状态维度）：条目计划（来源标签 / 每张
+ * 牌内容 / skillId / `cardFace` 四态）+ pending 身份 + `state.preactivation` + 会改写
+ * 点击分支 / 四态的本地状态（`state.picks` / `state.focusCardId` / `state.convertSkill`）+
+ * 回放标志。
+ *
+ * 存在 `#t-hand-extra` 自己的 `dataset.extraRenderKey` 上：换局 / 换壳会换掉节点，新节点
+ * 没有 key ⇒ 必然重建。真手牌行因此**不用**替额外区重建（悬停 / 选中态不丢）。
+ * `JSON.stringify(plan)` 把 `extraHandEntries` 的每个字段都带进指纹——以后往额外区加显示
+ * 来源，只要它进 `extraHandEntries`，这里自动跟着变，不用再登记一次。
+ *
+ * 票 05：`picks` / 焦点 / 转化模式虽然通常已经反映在 `cardFace` 四态里，但它们是点击分支
+ * 的输入（`provideSlotIndex` 读 `convertSkill`、`pick` 计数读 `picks`），显式带进指纹等于
+ * 再上一道保险：这些状态任一变化都重建额外区节点，不留旧闭包（预发动是纯本地切换，
+ * `pending` / `seq` 可以完全不变——见 `enterPreativation`）。
+ */
+function extraHandRenderKey(plan, pendingNow) {
+  return [
+    state.playback ? "P" : "-",
+    pendingNow
+      ? [pendingNow.kind || "", pendingNow.seq ?? "", pendingNow.actor ?? "",
+        pendingNow.skill_id || "", pendingNow.cause || ""].join(":")
+      : "-",
+    JSON.stringify(state.picks || []),
+    String(state.focusCardId ?? ""),
+    state.convertSkill === null || state.convertSkill === undefined
+      ? "" : String(state.convertSkill),
+    JSON.stringify(state.preactivation || null),
+    JSON.stringify(plan),
+  ].join("|");
+}
+
+/** 把额外手牌区铺出来（`plan` = `extraHandPlan` 的产物；点击闭包只记牌 id，点击时现读当前态）。 */
+function renderExtraHand(plan) {
+  const box = $("t-hand-extra");
+  if (!box) return;
+  const entries = plan || [];
+  box.innerHTML = "";
   // 空（0 个区 / 区空）⇒ 整块 `hidden`：零布局成本，手牌区自然拿回整行宽。
   box.hidden = entries.length === 0;
   for (const entry of entries) {
     const card = entry.card;
-    // 回放期与手牌同一档：不画上一问的选择态（那些属于旧询问，D11）。
-    const face = state.playback
-      ? { selectable: false, selected: false, picked: false, slotIndex: -1 }
-      : cardFace(pendingNow, card);
+    // 四态已由 `extraHandPlan` 现算好（唯一派生）；这里只读结果。
+    const face = entry.face || {};
     const chip = cardChip(
       card, face.selected, false, face.selectable,
-      () => activateCard(pendingNow, card, face), face.picked,
+      () => activateExtraHandCard(card.card_id), face.picked,
       // §8（用户 2026-12-07 口径）：铃**不在** `pending.pickable` 里，照直调 `cardFace`
       // 会得到 `DISCARD_AUTO_KEEP_NOTE` ⇒ 牌面底部挂一条只属于**手牌**的「不计入上限」
       // 小字。故这里 `note` **字面传空**（不透传 `face.note`），第 8 个参数照抄手牌那一行
@@ -719,6 +788,24 @@ function renderExtraHand(view, pendingNow) {
     slot.appendChild(tag);
     box.appendChild(slot);
   }
+}
+
+/** 点一张额外手牌区的牌（票 05）：按**此刻**的视图取那张牌，再交给
+ * `card-face.js:activateCardNow` 现算 `cardFace` / 分支。
+ *
+ * 旧实现把渲染时的 `pendingNow` 与 `face` 关进点击闭包：`pending` / `seq` 不变而本地态
+ * 变化（例如射却进入预发动）时，旧节点可能还在页面上，点击便按上一问分支走（或干脆
+ * 点不动）。这里不再信任闭包里任何一份状态：额外区条目从**当前**快照现取（牌已不在
+ * 额外区 ⇒ 不动作，不回落到已过期的牌面）；当前询问与四态由 `activateCardNow` 现算。
+ */
+function activateExtraHandCard(cardId) {
+  if (state.playback) return;
+  const view = tableViewForRender();
+  const snapshot = (view && view.snapshot) || {};
+  const entry = extraHandEntries(snapshot).find(
+    (item) => String(item.card.card_id) === String(cardId));
+  if (!entry) return;
+  activateCardNow(entry.card);
 }
 
 

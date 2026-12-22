@@ -3433,6 +3433,9 @@ def test_kuanggu_recovers_one_after_dealing_damage_within_distance():
         for query in _queries(engine, QueryKind.SKILL_ACTIVATION.value)
         if query.skill_id == KUANGGU
     ], "锁定技不问是否发动"
+    assert [event.skill_id for event in engine.skill_activations] == [KUANGGU], (
+        "距离快照不进发动缓冲 ⇒ 一次伤害只记真正回复的那一条"
+    )
 
 
 def test_kuanggu_recovery_goes_through_a_recover_frame():
@@ -3513,6 +3516,10 @@ def test_kuanggu_triggers_once_per_damage_point():
     assert [
         (change.before, change.after) for change in _kuanggu_hp_changes(engine, 0)
     ] == [(2, 3), (3, 4)], "两帧逐点各一次，不是一次回复 2 点"
+    assert [event.skill_id for event in engine.skill_activations] == [
+        KUANGGU,
+        KUANGGU,
+    ], "2 点伤害逐点各一条发动，距离快照不再额外补一条"
 
 
 def test_kuanggu_still_recovers_when_the_lethal_damage_kills_a_character_within_distance():
@@ -3609,6 +3616,71 @@ def test_kuanggu_reads_the_mount_chain():
     assert distance(state, 0, 2) == 1, "赤兔把座位距离 2 压成 1（也是【杀】能指定它的原因）"
     assert state.player(2).hp == 3
     assert state.player(0).hp == 4, "计算距离 1 ⇒ 狂骨回复 1 点"
+
+
+class _IceSwordKuangguActor:
+    """座位 0：接受【寒冰剑】并逐轮选牌；其余询问能放弃就放弃。"""
+
+    def respond(self, query):
+        if query.kind == "SKILL_ACTIVATION":
+            action = next(
+                (item for item in query.legal_actions if isinstance(item, ActivateSkill)),
+                None,
+            )
+            if action is not None:
+                return action
+        if query.kind == "SELECT_CARDS":
+            action = next(
+                (item for item in query.legal_actions if isinstance(item, SelectCards)),
+                None,
+            )
+            if action is not None:
+                return action
+        for action in query.legal_actions:
+            if isinstance(action, Pass):
+                return action
+        return query.legal_actions[0]
+
+
+def test_kuanggu_does_not_recover_when_ice_sword_prevents_the_damage():
+    """真实链：魏延 3 血挂【寒冰剑】出【杀】，目标放弃【闪】、魏延接受寒冰剑。
+
+    寒冰剑在 ``DAMAGE_DEAL`` 置 ``Tag.PREVENTED`` 并弃目标两张牌 ⇒ 目标体力不变；
+    ``DAMAGE_AFTER_DEAL`` 不派发 ⇒ 狂骨不回复、也不压回复帧。
+    """
+    ice_sword = cards_of_type(PACK, "ice_sword")[0]
+    peaches = tuple(cards_of_type(PACK, "peach")[:2])
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero=WEIYAN,
+                hp=3,
+                hand=(_KUANGGU_SLASH,),
+                equip=(ice_sword,),
+            ),
+            SeatSpec(hp=4, hand=peaches),
+        ],
+        deck=deck_excluding(PACK, _KUANGGU_SLASH, ice_sword, *peaches),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=17)
+    engine.start_use(state.card(_KUANGGU_SLASH), source=0, targets=(1,))
+
+    run_queries(
+        engine,
+        [_IceSwordKuangguActor(), PassPlayer()],
+        _kuanggu_use_chain_done,
+    )
+
+    assert state.player(1).hp == 4, "寒冰剑防止伤害 ⇒ 目标体力不变"
+    assert state.player(0).hp == 3, "狂骨不回复（造成伤害后不派发）"
+    assert _kuanggu_hp_changes(engine, 0) == [], "魏延一条回复体力 delta 都没有"
+    assert Timing.RECOVER_VALUE not in _kuanggu_timings(engine), "也不压回复帧"
+    assert [
+        event for event in engine.skill_activations if event.skill_id == KUANGGU
+    ] == [], "伤害被防止 ⇒ 连快照也不算一次【狂骨】发动"
 
 
 # ---------------------------------------------------------------------------

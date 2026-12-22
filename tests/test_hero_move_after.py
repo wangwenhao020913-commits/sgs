@@ -1223,11 +1223,14 @@ def test_xiaoji_fires_when_the_lord_kills_a_loyalist_and_loses_the_equipment():
 
 
 def test_the_penalty_moves_every_frozen_group_once_when_a_later_group_suspends():
-    """**游标承重**的用例（票 33 评审补的）：手牌组先搬完、装备组再挂起 ⇒ 续跑不重搬手牌组。
+    """**游标承重**的用例（票 33 评审补的；票 10 改成整批一条操作后的形状）：
+    手牌组先搬完、装备区那张随后（同一操作内），整批派发里的【枭姬】询问挂起 ⇒ 续跑不重搬手牌组。
 
-    只有"≥2 组、且挂起发生在**后面**那一组"才让 ``_LORD_PENALTY_MOVED`` 变成承重的：
-    若删掉游标从头再来，手牌组会再搬一遍——而 ``_OPERATION_CURSOR`` 只记**最近一次**移动，兜不住
-    更早的组，于是那张牌会在弃牌堆里被"再搬一次"、留下 ``discard → discard`` 的幻影 delta。
+    票 33 时是"挂起发生在**后面**那一组（装备区）"；票 10 起三区是**一条操作**，两组的
+    ``card_move`` 先全部落地、``MOVE_AFTER`` 只在整批之后派发一次，挂起发生在那次派发上。
+    冻结的分组与 ``_LORD_PENALTY_MOVED`` 游标仍须承重：若删掉游标从头再来，手牌组会再搬
+    一遍——而 ``_OPERATION_CURSOR`` 只记**最近一次**移动，兜不住更早的组，于是那张牌会在
+    弃牌堆里被"再搬一次"、留下 ``discard → discard`` 的幻影 delta。
     判据 = 手牌恰一条 ``card_move``、无同区 delta、组序仍是 手牌 → 装备区（逐来源区各一条）。
     """
     peach, horse = _cards("peach")[0], _cards("chitu")[0]
@@ -1238,7 +1241,7 @@ def test_the_penalty_moves_every_frozen_group_once_when_a_later_group_suspends()
 
     _advance(engine, players, lambda e: e.pending is not None)
     assert engine.pending is not None and engine.pending.kind == "SKILL_ACTIVATION"
-    assert engine.pending.skill_id == JIE_XIAOJI, "挂起发生在**后面**那一组（装备区）"
+    assert engine.pending.skill_id == JIE_XIAOJI, "整批派发里【枭姬】的询问（装备区那一步的失去）"
 
     _advance(engine, players, lambda e: not e.stack)
 
@@ -1251,7 +1254,8 @@ def test_the_penalty_moves_every_frozen_group_once_when_a_later_group_suspends()
     assert _same_zone_moves(engine) == [], "重入不得留下 discard → discard 之类的幻影 delta"
     assert engine.state.player(0).equip == [], "装备区被清空"
     assert peach not in engine.state.player(0).hand, "手牌组那张已经进了弃牌堆"
-    assert len(_drawn_to(_after(engine, horse), 0)) == 2, "枭姬仍摸 2 张"
+    # 整批只有一条 MOVE_AFTER（票 10）：兼容字段 `cards` 取**首条移动**（手牌组那张）。
+    assert len(_drawn_to(_after(engine, peach), 0)) == 2, "枭姬仍摸 2 张"
     assert len(engine.state.player(0).hand) == 2, "手牌 = 【枭姬】摸回来的那两张"
 
 

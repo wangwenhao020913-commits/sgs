@@ -86,6 +86,7 @@ from .catalog import (
     HeroSkillDecl,
     Hook,
     SkillDef,
+    _move_by_source,
 )
 from .flow import (
     FlowAnswers,
@@ -1764,8 +1765,17 @@ KUANGGU_DEF = SkillDef(
     carrier=CarrierKind.HERO,
     skill_type=SkillType.NORMAL,
     hooks=(
-        # ① 扣减体力前定格距离（不问、只写帧私有键）。
-        Hook(Timing.DAMAGE_TAKE, handler=_kuanggu_snapshot, condition=_kuanggu_deals),
+        # ① 扣减体力前定格距离（不问、只写帧私有键）⇒ 纯簿记段：照链序静默跑，
+        # 不算一次【狂骨】发动，也不进「先结哪一条」的面。本技能在亮字名单里；
+        # 不标 bookkeeping 时，锁定技的强制段会把这条只写帧私有键的快照也记成一次
+        # 发动，与 ② 的回复各播一次（票 15）。
+        Hook(
+            Timing.DAMAGE_TAKE,
+            handler=_kuanggu_snapshot,
+            condition=_kuanggu_deals,
+            forced=True,
+            bookkeeping=True,
+        ),
         # ② 造成伤害后逐点回复（条件读 ① 的快照）。
         Hook(
             Timing.DAMAGE_AFTER_DEAL,
@@ -2072,12 +2082,14 @@ JIE_KUANGGU_MOBILE_DEF = SkillDef(
     carrier=CarrierKind.HERO,
     skill_type=SkillType.NORMAL,
     hooks=(
-        # ① 扣减体力前定格距离（记账、**不问** ⇒ `forced=True`）。
+        # ① 扣减体力前定格距离（记账、**不问** ⇒ `forced=True`）；纯簿记段 ⇒ `bookkeeping=True`，
+        # 照链序静默跑、不写发动记录、不进「先结哪一条」的面（与标版同姿态，票 15）。
         Hook(
             Timing.DAMAGE_TAKE,
             handler=_jie_kuanggu_mobile_snapshot,
             condition=_kuanggu_deals,
             forced=True,
+            bookkeeping=True,
         ),
         # ② 造成伤害后逐点问「是否发动」→ 发动后逐点问「选择一项」。
         Hook(
@@ -2453,12 +2465,6 @@ _JIE_FANGZHU_FLIPPED_KEY = "jie_fangzhu_flipped"
 _JIE_FANGZHU_PICKED_KEY = "jie_fangzhu_picked"
 """帧私有：选项 2 选中的牌（跨区分组的来源，重入不重算）。"""
 
-_JIE_FANGZHU_MOVED_KEY = "jie_fangzhu_moved"
-"""帧私有：选项 2 已搬完的来源组数（重入不重搬）。"""
-
-_JIE_FANGZHU_GROUPS_KEY = "jie_fangzhu_groups"
-"""帧私有：选项 2 选中的牌按来源区分好的组（`move_card` 一次一个来源区）。"""
-
 _JIE_FANGZHU_LOST_KEY = "jie_fangzhu_lost_hp"
 """帧私有：选项 2 的失体力帧已经压过（重入不重压）。"""
 
@@ -2503,16 +2509,6 @@ def _jie_fangzhu_disabled(
     if len(player.hand) + len(player.equip) >= _jie_fangzhu_x(state, int(owner)):
         return ()
     return (JIE_FANGZHU_DISCARD_HP,)
-
-
-def _jie_fangzhu_discard_groups(
-    picked: tuple[int, ...], state: GameState
-) -> tuple[tuple[Zone, tuple[int, ...]], ...]:
-    """把选中的牌按**来源区**分组（`move_card` 一次只接受一个来源区）。"""
-    buckets: dict[Zone, list[int]] = {}
-    for card_id in picked:
-        buckets.setdefault(locate(state, card_id).zone, []).append(card_id)
-    return tuple((zone, tuple(ids)) for zone, ids in buckets.items())
 
 
 def _jie_fangzhu_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
@@ -2571,25 +2567,22 @@ def _jie_fangzhu_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
                 return None
             picked = tuple(int(card_id) for card_id in answer)
             frame.data[_JIE_FANGZHU_PICKED_KEY] = picked
-        groups = frame.data.get(_JIE_FANGZHU_GROUPS_KEY)
-        if groups is None:
-            groups = _jie_fangzhu_discard_groups(tuple(picked or ()), host.state)
-            frame.data[_JIE_FANGZHU_GROUPS_KEY] = groups
-        moved = int(frame.data.get(_JIE_FANGZHU_MOVED_KEY, 0))
-        while moved < len(groups):
-            _zone, card_ids = groups[moved]
-            control = host.move_in_frame(
+        # 按来源区分组搬、整批登记成**一条操作**（`_move_by_source` 的 plan / done 游标：
+        # 挂起续跑不重搬），故跨区的弃置只派发一次 `MOVE_AFTER`。
+        if (
+            _move_by_source(
+                host,
                 frame,
-                host.state.refs(card_ids),
+                tuple(picked or ()),
                 to_zone=ZoneRef(Zone.DISCARD),
-                reason=MoveReason.DISCARD,
                 owner=seat,
+                key="jie_fangzhu:discard:move",
+                reason=MoveReason.DISCARD,
                 actor=seat,
             )
-            if control == "stay":
-                return "stay"
-            moved += 1
-            frame.data[_JIE_FANGZHU_MOVED_KEY] = moved
+            == "stay"
+        ):
+            return "stay"
         frame.data[_JIE_FANGZHU_LOST_KEY] = True
         # 失去体力 ≠ 受到伤害：只压 LIFE_DECREASE（无来源、无属性），照【崩坏】。
         host.push_frame(

@@ -4,10 +4,13 @@
 
 - ① 回合外（其他角色的回合）**获得牌**（`gains_card` 判据：落点是自己手牌、来源不限）
   ⇒ 给这次获得的**每一张**牌打「自书」标记（`CardTagType.ZISHU` 牌面标签）；
-- ① 结算点 = **`TURN_END`**（用户原话"当前角色回合结束时"）+「回合角色存活 ∧ ≠ 我」守卫：
-  把**我手里带标记的牌**全部置入弃牌堆；回合角色阵亡 ⇒ **不弃置**；
+- ① 结算点 = **`PHASE_FINISH_END`**（**其他角色的结束阶段结束时**；bug-batch-2026q6 票 02
+  按用户 2026-12-22 的要求从 `TURN_END` 移来，与「回合结束时」分开）+「回合角色存活 ∧
+  ≠ 我」守卫：把**我手里带标记的牌**全部置入弃牌堆；回合角色阵亡 ⇒ **不弃置**
+  （阵亡会跳过整个结束阶段 ⇒ `PHASE_FINISH_END` 根本不派发）；
 - 标记寿命两条：**离开手牌即清**（`LEAVE_ZONE`，载体自己在 `MOVE_AFTER` 里调
-  `clear_card_tags`）+ **回合开始时清除**（`TURN_START` 簿记钩子）；
+  `clear_card_tags`）+ **当前回合结束后清除**（`TURN_AFTER_END` 簿记钩子；bug-batch-2026q6
+  票 13 从下一回合的 `TURN_START` 移来，阵亡 / 翻面跳过也不残留）；
 - ② 自己的回合内**获得牌**（来源不限）⇒ 摸一张（单独一次摸牌；一次获得 N 张仍只摸 1 张）；
   自书自己摸的那一张不再触发自己。
 
@@ -45,6 +48,7 @@ from sgs.skills.hero_sp1 import (
     ZISHU,
     YINGYUAN,
 )
+from sgs.skills.hero_yijiang_2011 import POJUN_MARK, XUSHENG_POJUN
 from sgs.state import (
     ActivateSkill,
     CardTag,
@@ -70,6 +74,7 @@ from support import (
     SeatSpec,
     build_state,
     cards_of_type,
+    deck_excluding,
     ran_timing,
     run_queries,
     run_turns,
@@ -176,8 +181,8 @@ def test_zishu_declares_the_card_text_verbatim_and_never_asks():
     assert definition.preactivated is False
     assert [hook.timing for hook in definition.hooks] == [
         Timing.MOVE_AFTER,
-        Timing.TURN_END,
-        Timing.TURN_START,
+        Timing.PHASE_FINISH_END,
+        Timing.TURN_AFTER_END,
     ]
     assert all(hook.flow is None for hook in definition.hooks), "锁定技：不造 SkillFlow"
 
@@ -224,6 +229,53 @@ def test_zishu_does_not_tag_cards_gained_in_its_own_turn():
     engine, _ = _state(hand=(), turn_seat=ME)
     _gain(engine, card)
     assert not _has_tag(engine.state, card)
+
+
+def test_zishu_tags_and_discards_cards_gained_before_the_finish_phase_end_window():
+    """bug-batch-2026q6 票 12：窗口**之前**的回合外获得照常打标，并在该时点弃置。"""
+    card = _cards("peach")[0]
+    engine, _ = _state(hand=(), turn_seat=0)
+    _gain(engine, card)
+    assert _has_tag(engine.state, card), "窗口尚未来到 ⇒ 打「自书」标记"
+    engine._phase_finish_end()
+    assert card in engine.state.discard, "结束阶段结束时把窗口内的获得弃置"
+    assert not _has_tag(engine.state, card), "弃置离开手牌 ⇒ 寿命②顺手清标记"
+
+
+def test_zishu_does_not_tag_cards_gained_after_the_finish_phase_end_window():
+    """bug-batch-2026q6 票 12：结束阶段结束时的弃置窗口过去后，回合外获得的牌不再打标。
+
+    典型 = 破军在 ``TURN_END`` 归还给马良的牌（发生在窗口之后）：旧实现只看"回合外获得"
+    ⇒ 打上标记却再也不会被自书①弃置。
+    """
+    card = _cards("peach")[0]
+    engine, _ = _state(hand=(), turn_seat=0)
+    engine._phase_finish_end()
+    _gain(engine, card)
+    assert card in engine.state.player(ME).hand
+    assert not _has_tag(engine.state, card), "窗口已过 ⇒ 不再打「自书」标记"
+
+
+def test_zishu_window_resets_at_the_next_turn():
+    """bug-batch-2026q6 票 12：窗口位作用域 = **一个回合**，下一回合重新打开。"""
+    first, second = _cards("peach")[0], _cards("dodge")[0]
+    engine, _ = _state(hand=(), turn_seat=0)
+    engine._phase_finish_end()
+    _gain(engine, first)
+    assert not _has_tag(engine.state, first), "前置：第一回合的窗口已经过去"
+    engine.state.turn_seat = OTHER
+    engine._turn_start()
+    _gain(engine, second)
+    assert _has_tag(engine.state, second), "新回合的窗口尚未来到 ⇒ 照常打标"
+
+
+def test_zishu_does_not_tag_cards_gained_after_the_turn_player_died():
+    """bug-batch-2026q6 票 12：回合角色阵亡（跳过结束阶段）⇒ 本回合不会再有弃置窗口。"""
+    card = _cards("peach")[0]
+    engine, _ = _state(hand=(), turn_seat=0)
+    engine.state.player(0).alive = False
+    _gain(engine, card)
+    assert not _has_tag(engine.state, card), "窗口不会再来 ⇒ 不给回合外获得的牌打标"
 
 
 def test_zishu_marks_are_cleared_when_the_card_leaves_the_hand():
@@ -309,51 +361,172 @@ def test_zishu_clears_the_mark_when_the_hand_group_is_not_the_first_step():
     assert _has_tag(engine.state, gained), "同一条操作里获得的牌照常打标"
 
 
-def test_zishu_marks_are_swept_at_the_next_turn_start():
-    """寿命①：**回合开始时清除**（`TURN_START` 簿记钩子）——牌留在手里、标记消失。
+def test_zishu_marks_are_swept_at_the_end_of_the_current_turn():
+    """寿命①：**当前回合结束后清除**（`TURN_AFTER_END` 簿记钩子）——牌留在手里、标记消失。
 
-    这一条盖的是"当前角色阵亡 ⇒ 未被弃置"那一支留下的残标记：它不能活到下一个回合。
+    bug-batch-2026q6 票 13：清扫点从"下一回合 `TURN_START`"改到当前回合末；这一条盖的是
+    "当前角色阵亡 ⇒ 未被弃置"那一支留下的残标记：它不能活到下一个回合。
     """
     card = _cards("peach")[0]
     engine, _ = _state(hand=(card,), turn_seat=0)
     _tag(engine, card)
-    engine._turn_start()
+    engine._turn_after_end()
     assert card in engine.state.player(ME).hand, "清扫只去标记，不动牌"
     assert not _has_tag(engine.state, card)
 
 
 # ---------------------------------------------------------------------------
-# 【自书】① 回合结束时弃置
+# 【自书】① 结束阶段结束时弃置
 # ---------------------------------------------------------------------------
 
 
-def test_zishu_discards_every_tagged_card_at_the_other_turn_end():
-    """其他角色的回合结束时 ⇒ 带标记的牌**全部**置入弃牌堆（不带标记的不动）。"""
+def test_zishu_discards_every_tagged_card_at_the_other_finish_phase_end():
+    """其他角色的结束阶段结束时 ⇒ 带标记的牌**全部**置入弃牌堆（不带标记的不动）。"""
     marked, clean = _cards("peach")[0], _cards("dodge")[0]
     engine, _ = _state(hand=(marked, clean), turn_seat=0)
     _tag(engine, marked)
-    engine._turn_end()
+    engine._phase_finish_end()
     assert marked in engine.state.discard
     assert clean in engine.state.player(ME).hand, "没带标记的牌不受影响"
     assert not _has_tag(engine.state, marked), "弃置离开手牌 ⇒ 寿命② 顺手清标记"
+
+
+def test_zishu_discard_moved_off_turn_end_and_onto_finish_phase_end():
+    """bug-batch-2026q6 票 02：弃置点从 `TURN_END` 移到 `PHASE_FINISH_END`。"""
+    marked = _cards("peach")[0]
+    engine, _ = _state(hand=(marked,), turn_seat=0)
+    _tag(engine, marked)
+    engine._turn_end()
+    assert marked in engine.state.player(ME).hand, "回合结束时（TURN_END）不再弃置"
+    engine._phase_finish_end()
+    assert marked in engine.state.discard, "结束阶段结束时才弃置"
 
 
 def test_zishu_does_not_discard_when_nothing_is_tagged():
     """没有带标记的牌 ⇒ 条件为假、连回调都不跑（零副作用）。"""
     clean = _cards("peach")[0]
     engine, _ = _state(hand=(clean,), turn_seat=0)
-    engine._turn_end()
+    engine._phase_finish_end()
     assert clean in engine.state.player(ME).hand
 
 
 def test_zishu_does_not_discard_when_the_turn_player_died():
-    """「如果当前角色阵亡，则不会弃置这些牌」——`TURN_END` 的存活守卫。"""
+    """「如果当前角色阵亡，则不会弃置这些牌」——`PHASE_FINISH_END` 的存活守卫。"""
     marked = _cards("peach")[0]
     engine, _ = _state(hand=(marked,), turn_seat=0)
     _tag(engine, marked)
     engine.state.player(0).alive = False  # 回合角色已阵亡
-    engine._turn_end()
-    assert marked in engine.state.player(ME).hand, "死者的回合结束不弃置我的自书牌"
+    engine._phase_finish_end()
+    assert marked in engine.state.player(ME).hand, "死者的结束阶段结束不弃置我的自书牌"
+
+
+def test_zishu_does_not_fire_when_death_skips_the_finish_phase():
+    """回合角色阵亡 ⇒ 剩余阶段整段跳过：`PHASE_FINISH_END` 不派发、自书①不触发、
+    但**本回合结束后的清扫照样清掉标记**（bug-batch-2026q6 票 13）。"""
+    marked = _cards("peach")[0]
+    engine, _ = _state(hand=(marked,), turn_seat=0)
+    _tag(engine, marked)
+    engine.state.player(0).alive = False
+    engine._round_start_pending = False  # 直接进入回合环的阵亡跳过分支
+    engine._step_turn()
+    assert not ran_timing(engine, Timing.PHASE_FINISH_END), "跳过结束阶段 ⇒ 时点不派发"
+    assert marked in engine.state.player(ME).hand, "不满足弃置条件 ⇒ 自书牌保留"
+    assert not _has_tag(engine.state, marked), "本回合结束后的清扫仍清掉标记（不跨回合）"
+
+
+def test_zishu_discard_precedes_pojun_return_in_a_real_turn():
+    """真实一回合：结束阶段结束时自书①弃置，`TURN_END` 的【破军】归还排在它之后。"""
+    marked, returned = _cards("peach")[0], _cards("dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="xusheng_mobile"),
+            SeatSpec(hero=MALIANG, hand=(returned,)),
+        ],
+        deck=_deck_excluding(marked, returned) + (marked,),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=7)
+    assert (
+        engine.place_on_hero_card(
+            None,
+            owner=ME,
+            skill_id=XUSHENG_POJUN,
+            holder=ME,
+            cards=state.refs((returned,)),
+        )
+        is None
+    )
+    assert engine.add_marker(
+        None,
+        ME,
+        name=POJUN_MARK,
+        source_seat=0,
+        source_skill_id=XUSHENG_POJUN,
+        effect=f"{XUSHENG_POJUN}_return",
+    )
+    players = [PassPlayer(), PassPlayer()]
+    run_queries(
+        engine,
+        players,
+        lambda e: ran_timing(e, Timing.PHASE_PLAY_START),
+        limit=800,
+    )
+    # 座位 0 的回合里（回合开始清扫已过）马良获得一张牌 ⇒ 自书①给它打标记。
+    engine.move_in_frame(
+        None,
+        engine.state.refs((marked,)),
+        to_zone=ZoneRef(Zone.HAND, ME),
+        reason=MoveReason.DRAW,
+        owner=ME,
+        actor=0,
+    )
+    assert _has_tag(engine.state, marked), "回合外获得 ⇒ 打「自书」标记"
+    run_queries(
+        engine,
+        players,
+        lambda e: ran_timing(e, Timing.TURN_AFTER_END),
+        limit=800,
+    )
+    finish_end = next(
+        record
+        for record in engine.records
+        if record.kind == "timing" and record.timing is Timing.PHASE_FINISH_END
+    )
+    turn_end = next(
+        record
+        for record in engine.records
+        if record.kind == "timing" and record.timing is Timing.TURN_END
+    )
+    discards = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.to_zone.zone is Zone.DISCARD
+        and any(card.card_id == marked for card in record.cards)
+    ]
+    returns = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.from_zone.zone is Zone.HERO
+        and record.to_zone == ZoneRef(Zone.HAND, ME)
+        and any(card.card_id == returned for card in record.cards)
+    ]
+    assert len(discards) == 1, "结束阶段结束时自书①把带标记的牌弃掉"
+    assert len(returns) == 1, "TURN_END 的破军归还段把武将牌上的牌还给马良"
+    assert finish_end.seq < discards[0].seq < turn_end.seq < returns[0].seq, (
+        "顺序：结束阶段结束时（自书弃置）→ 回合结束时记录 → 破军归还"
+    )
+    assert marked in engine.state.discard
+    assert returned in engine.state.player(ME).hand
+    assert not _has_tag(engine.state, returned), (
+        "票 12：破军归还在弃置窗口之后 ⇒ 不打「自书」标记，也不在本回合末被弃置"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -529,6 +702,124 @@ def test_yingyuan_declining_does_not_spend_the_name():
     assert _yingyuan_condition(engine, frame) is True
     assert engine.state.player(ME).yingyuan_names == (), "只是问了一句，不占位"
     assert frame.data.get("yingyuan_done") is None
+
+
+def test_yingyuan_records_a_fire_slash_under_the_slash_family_key():
+    """【杀】族共用一个牌名计数键：火【杀】记成 ``slash``，不是 ``fire_slash``。"""
+    pack = load_content_pack(deck_profile="standard_ex_160")
+    fire_slash = cards_of_type(pack, "fire_slash")[0]
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(),
+            SeatSpec(hero=MALIANG, hand=(fire_slash,)),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(pack, fire_slash),
+        turn_seat=ME,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=19)
+    script = _Yingyuan(state, use_card=fire_slash, seat=0)
+    run_queries(
+        engine,
+        [PassPlayer(), script, PassPlayer()],
+        lambda e: fire_slash in e.state.player(0).hand,
+    )
+    assert script.asked >= 1, "应援必须被问一次"
+    assert engine.state.player(ME).yingyuan_names == ("slash",), (
+        "火【杀】与普通【杀】在牌名计数上同属【杀】族"
+    )
+
+
+def test_yingyuan_condition_treats_fire_and_thunder_slashes_as_the_slash_name():
+    """条件读点：本回合已发动过【杀】族 ⇒ 火 / 雷【杀】都不再触发。"""
+    from sgs.skills.hero_sp1 import _yingyuan_condition
+
+    pack = load_content_pack(deck_profile="standard_ex_160")
+    fire_slash = cards_of_type(pack, "fire_slash")[0]
+    thunder_slash = cards_of_type(pack, "thunder_slash")[0]
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(),
+            SeatSpec(hero=MALIANG, hand=(fire_slash, thunder_slash)),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(pack, fire_slash, thunder_slash),
+        turn_seat=ME,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=20)
+    engine.state.player(ME).yingyuan_names = ("slash",)
+    for card in (fire_slash, thunder_slash):
+        assert _yingyuan_condition(engine, _yingyuan_condition_frame(engine, card)) is False
+
+
+def test_yingyuan_does_not_ask_again_after_the_slash_family_was_used_this_turn():
+    """本回合先普通【杀】再火【杀】（连弩解限）：【杀】族合计只授予一次。"""
+    pack = load_content_pack(deck_profile="standard_ex_160")
+    slash = cards_of_type(pack, "slash")[0]
+    fire_slash = cards_of_type(pack, "fire_slash")[0]
+    crossbow = cards_of_type(pack, "crossbow")[0]
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(),
+            SeatSpec(
+                hero=MALIANG,
+                hand=(slash, fire_slash),
+                equip=(crossbow,),
+            ),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(pack, slash, fire_slash, crossbow),
+        turn_seat=ME,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=21)
+
+    class _TwoSlashes:
+        """座位 1（马良）：依次用普通【杀】、火【杀】指定座位 0，应援问就发动。"""
+
+        def __init__(self):
+            self.uses = 0
+            self.asked = 0
+
+        def respond(self, query):
+            if query.kind == "PLAY_PHASE":
+                if self.uses < 2:
+                    card_id = (slash, fire_slash)[self.uses]
+                    self.uses += 1
+                    return UseCard(
+                        card=state.card(card_id),
+                        targets=(0,),
+                        answers_seq=query.seq,
+                    )
+                return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+            if query.kind == "SKILL_ACTIVATION":
+                self.asked += 1
+                for action in query.legal_actions:
+                    if isinstance(action, ActivateSkill) and action.skill_id == YINGYUAN:
+                        return action
+            if query.kind == "SELECT_OPTION":
+                for action in query.legal_actions:
+                    if isinstance(action, SelectOption) and action.choice == "seat:0":
+                        return action
+            return _pass(query)
+
+    script = _TwoSlashes()
+    run_queries(
+        engine,
+        [PassPlayer(), script, PassPlayer()],
+        lambda e: script.uses == 2
+        and e.pending is not None
+        and e.pending.kind == "PLAY_PHASE",
+    )
+    assert script.asked == 1, "【杀】族已经占位，第二张【杀】不再问"
+    assert engine.state.player(ME).yingyuan_names == ("slash",)
+    assert slash in engine.state.player(0).hand, "第一次的【杀】被交出去"
+    assert fire_slash not in engine.state.player(0).hand, "第二次的【杀】没有被交出去"
 
 
 # ---------------------------------------------------------------------------
