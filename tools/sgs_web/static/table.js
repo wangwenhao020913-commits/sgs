@@ -584,7 +584,7 @@ function renderTable() {
   const extraChanged = Boolean(extra) && extra.dataset.extraRenderKey !== extraKey;
   if (extraChanged) {
     extra.dataset.extraRenderKey = extraKey;
-    renderExtraHand(extraPlan, pendingNow);
+    renderExtraHand(extraPlan);
     // 量序**单向**：先额外区（它不依赖手牌区），再手牌区（浏览器排版已经扣掉额外区实宽）。
     applyExtraHandStack();
   }
@@ -755,7 +755,7 @@ function extraHandRenderKey(plan, pendingNow) {
 }
 
 /** 把额外手牌区铺出来（`plan` = `extraHandPlan` 的产物；点击闭包只记牌 id，点击时现读当前态）。 */
-function renderExtraHand(plan, pendingNow) {
+function renderExtraHand(plan) {
   const box = $("t-hand-extra");
   if (!box) return;
   const entries = plan || [];

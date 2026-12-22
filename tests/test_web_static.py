@@ -19075,12 +19075,12 @@ def test_the_extra_hand_zone_refreshes_through_one_derived_plan_and_its_own_key(
         "extraHandPlan(view, pendingNow)",
         "extraHandRenderKey(extraPlan, pendingNow)",
         "extra.dataset.extraRenderKey",
-        "renderExtraHand(extraPlan, pendingNow)",
+        "renderExtraHand(extraPlan)",
         "applyExtraHandStack()",
         "applyHandStack()",
     ):
         assert needle in render_table, f"renderTable 缺额外区独立刷新的一环：{needle}"
-    assert render_table.index("renderExtraHand(extraPlan, pendingNow)") < render_table.index(
+    assert render_table.index("renderExtraHand(extraPlan)") < render_table.index(
         "applyHandStack()"
     ), "量序单向：额外区先铺好，再量真手牌可用宽"
 
