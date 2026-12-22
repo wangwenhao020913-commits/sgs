@@ -2248,6 +2248,34 @@ class GameState(BaseModel):
     回合，官方"插在当前回合之后"的直读）；轮到已阵亡的座位时直接丢弃（没有它的回合）。
     """
 
+    turn_finish_phase_end_passed: bool = False
+    """**本回合**的「结束阶段结束时」时点是否已经到达（bug-batch-2026q6 票 12）。
+
+    作用域 = **一个回合**。写入口两处：:meth:`Engine._phase_finish_end`（到达即置真，
+    先于派发——窗口内的获得属于"窗口已到"）与 :meth:`Engine._turn_after_end`
+    （阵亡 / 翻面跳过结束阶段时本回合不会再有这个时点，兜底置真）。唯一复位点 =
+    :meth:`Engine._turn_start`（新回合 / 额外回合各一份）。
+
+    读取方 = :meth:`finish_phase_end_window_open`（马良【自书】①的**写入窗口**：
+    结束阶段结束时的弃置窗口仍在前面时才给回合外获得的牌打标记；``TURN_END`` 归还
+    〈典型 = 破军〉发生在窗口之后，不再打上"永远等不到弃置"的标记）。
+
+    **不发 delta、不进投影**：回放按同一串动作重建（写入点全部是确定性的回合步骤）；
+    新局从缺省 ``False`` 起、进入下一回合即复位，不沿用旧局 / 旧档残留。
+    """
+
+    def finish_phase_end_window_open(self) -> bool:
+        """当前回合的「结束阶段结束时」弃置窗口**仍在前方**吗（只读回合事实）。
+
+        判据 = 当前回合存在 ∧ 回合角色存活（阵亡会跳过整个结束阶段 ⇒ 窗口不会来）
+        ∧ 本回合的时点还没到达。自书①的写入窗口读这一格；票 13 的回合末清扫也可以把它
+        当作"这个回合的自书弃置窗口是否已经过去"的既有事实，不另立一份。
+        """
+        seat = self.turn_seat
+        if seat is None:
+            return False
+        return bool(self.player(int(seat)).alive) and not self.turn_finish_phase_end_passed
+
     round_use_counts: dict[str, int] = Field(default_factory=dict)
     """**本轮**的「每轮限 X 次」已用次数（M6 票 11）：实例键 → 次数。
 

@@ -73,6 +73,7 @@ from support import (
     SeatSpec,
     build_state,
     cards_of_type,
+    deck_excluding,
     ran_timing,
     run_queries,
     run_turns,
@@ -227,6 +228,53 @@ def test_zishu_does_not_tag_cards_gained_in_its_own_turn():
     engine, _ = _state(hand=(), turn_seat=ME)
     _gain(engine, card)
     assert not _has_tag(engine.state, card)
+
+
+def test_zishu_tags_and_discards_cards_gained_before_the_finish_phase_end_window():
+    """bug-batch-2026q6 票 12：窗口**之前**的回合外获得照常打标，并在该时点弃置。"""
+    card = _cards("peach")[0]
+    engine, _ = _state(hand=(), turn_seat=0)
+    _gain(engine, card)
+    assert _has_tag(engine.state, card), "窗口尚未来到 ⇒ 打「自书」标记"
+    engine._phase_finish_end()
+    assert card in engine.state.discard, "结束阶段结束时把窗口内的获得弃置"
+    assert not _has_tag(engine.state, card), "弃置离开手牌 ⇒ 寿命②顺手清标记"
+
+
+def test_zishu_does_not_tag_cards_gained_after_the_finish_phase_end_window():
+    """bug-batch-2026q6 票 12：结束阶段结束时的弃置窗口过去后，回合外获得的牌不再打标。
+
+    典型 = 破军在 ``TURN_END`` 归还给马良的牌（发生在窗口之后）：旧实现只看"回合外获得"
+    ⇒ 打上标记却再也不会被自书①弃置。
+    """
+    card = _cards("peach")[0]
+    engine, _ = _state(hand=(), turn_seat=0)
+    engine._phase_finish_end()
+    _gain(engine, card)
+    assert card in engine.state.player(ME).hand
+    assert not _has_tag(engine.state, card), "窗口已过 ⇒ 不再打「自书」标记"
+
+
+def test_zishu_window_resets_at_the_next_turn():
+    """bug-batch-2026q6 票 12：窗口位作用域 = **一个回合**，下一回合重新打开。"""
+    first, second = _cards("peach")[0], _cards("dodge")[0]
+    engine, _ = _state(hand=(), turn_seat=0)
+    engine._phase_finish_end()
+    _gain(engine, first)
+    assert not _has_tag(engine.state, first), "前置：第一回合的窗口已经过去"
+    engine.state.turn_seat = OTHER
+    engine._turn_start()
+    _gain(engine, second)
+    assert _has_tag(engine.state, second), "新回合的窗口尚未来到 ⇒ 照常打标"
+
+
+def test_zishu_does_not_tag_cards_gained_after_the_turn_player_died():
+    """bug-batch-2026q6 票 12：回合角色阵亡（跳过结束阶段）⇒ 本回合不会再有弃置窗口。"""
+    card = _cards("peach")[0]
+    engine, _ = _state(hand=(), turn_seat=0)
+    engine.state.player(0).alive = False
+    _gain(engine, card)
+    assert not _has_tag(engine.state, card), "窗口不会再来 ⇒ 不给回合外获得的牌打标"
 
 
 def test_zishu_marks_are_cleared_when_the_card_leaves_the_hand():
@@ -473,6 +521,9 @@ def test_zishu_discard_precedes_pojun_return_in_a_real_turn():
     )
     assert marked in engine.state.discard
     assert returned in engine.state.player(ME).hand
+    assert not _has_tag(engine.state, returned), (
+        "票 12：破军归还在弃置窗口之后 ⇒ 不打「自书」标记，也不在本回合末被弃置"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -648,6 +699,124 @@ def test_yingyuan_declining_does_not_spend_the_name():
     assert _yingyuan_condition(engine, frame) is True
     assert engine.state.player(ME).yingyuan_names == (), "只是问了一句，不占位"
     assert frame.data.get("yingyuan_done") is None
+
+
+def test_yingyuan_records_a_fire_slash_under_the_slash_family_key():
+    """【杀】族共用一个牌名计数键：火【杀】记成 ``slash``，不是 ``fire_slash``。"""
+    pack = load_content_pack(deck_profile="standard_ex_160")
+    fire_slash = cards_of_type(pack, "fire_slash")[0]
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(),
+            SeatSpec(hero=MALIANG, hand=(fire_slash,)),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(pack, fire_slash),
+        turn_seat=ME,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=19)
+    script = _Yingyuan(state, use_card=fire_slash, seat=0)
+    run_queries(
+        engine,
+        [PassPlayer(), script, PassPlayer()],
+        lambda e: fire_slash in e.state.player(0).hand,
+    )
+    assert script.asked >= 1, "应援必须被问一次"
+    assert engine.state.player(ME).yingyuan_names == ("slash",), (
+        "火【杀】与普通【杀】在牌名计数上同属【杀】族"
+    )
+
+
+def test_yingyuan_condition_treats_fire_and_thunder_slashes_as_the_slash_name():
+    """条件读点：本回合已发动过【杀】族 ⇒ 火 / 雷【杀】都不再触发。"""
+    from sgs.skills.hero_sp1 import _yingyuan_condition
+
+    pack = load_content_pack(deck_profile="standard_ex_160")
+    fire_slash = cards_of_type(pack, "fire_slash")[0]
+    thunder_slash = cards_of_type(pack, "thunder_slash")[0]
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(),
+            SeatSpec(hero=MALIANG, hand=(fire_slash, thunder_slash)),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(pack, fire_slash, thunder_slash),
+        turn_seat=ME,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=20)
+    engine.state.player(ME).yingyuan_names = ("slash",)
+    for card in (fire_slash, thunder_slash):
+        assert _yingyuan_condition(engine, _yingyuan_condition_frame(engine, card)) is False
+
+
+def test_yingyuan_does_not_ask_again_after_the_slash_family_was_used_this_turn():
+    """本回合先普通【杀】再火【杀】（连弩解限）：【杀】族合计只授予一次。"""
+    pack = load_content_pack(deck_profile="standard_ex_160")
+    slash = cards_of_type(pack, "slash")[0]
+    fire_slash = cards_of_type(pack, "fire_slash")[0]
+    crossbow = cards_of_type(pack, "crossbow")[0]
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(),
+            SeatSpec(
+                hero=MALIANG,
+                hand=(slash, fire_slash),
+                equip=(crossbow,),
+            ),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(pack, slash, fire_slash, crossbow),
+        turn_seat=ME,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=21)
+
+    class _TwoSlashes:
+        """座位 1（马良）：依次用普通【杀】、火【杀】指定座位 0，应援问就发动。"""
+
+        def __init__(self):
+            self.uses = 0
+            self.asked = 0
+
+        def respond(self, query):
+            if query.kind == "PLAY_PHASE":
+                if self.uses < 2:
+                    card_id = (slash, fire_slash)[self.uses]
+                    self.uses += 1
+                    return UseCard(
+                        card=state.card(card_id),
+                        targets=(0,),
+                        answers_seq=query.seq,
+                    )
+                return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+            if query.kind == "SKILL_ACTIVATION":
+                self.asked += 1
+                for action in query.legal_actions:
+                    if isinstance(action, ActivateSkill) and action.skill_id == YINGYUAN:
+                        return action
+            if query.kind == "SELECT_OPTION":
+                for action in query.legal_actions:
+                    if isinstance(action, SelectOption) and action.choice == "seat:0":
+                        return action
+            return _pass(query)
+
+    script = _TwoSlashes()
+    run_queries(
+        engine,
+        [PassPlayer(), script, PassPlayer()],
+        lambda e: script.uses == 2
+        and e.pending is not None
+        and e.pending.kind == "PLAY_PHASE",
+    )
+    assert script.asked == 1, "【杀】族已经占位，第二张【杀】不再问"
+    assert engine.state.player(ME).yingyuan_names == ("slash",)
+    assert slash in engine.state.player(0).hand, "第一次的【杀】被交出去"
+    assert fire_slash not in engine.state.player(0).hand, "第二次的【杀】没有被交出去"
 
 
 # ---------------------------------------------------------------------------
