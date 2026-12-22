@@ -2,7 +2,7 @@ r"""SP武将组1 的武将技能：马良【自书】【应援】（``sp1`` 包�
 
 **模块内的技能归属**（一条技能住哪一族，就住那个模块）：
 
-- 马良【自书】= 本模块（``MOVE_AFTER`` ×2 + ``PHASE_FINISH_END`` + ``TURN_START`` 簿记：
+- 马良【自书】= 本模块（``MOVE_AFTER`` ×2 + ``PHASE_FINISH_END`` + ``TURN_AFTER_END`` 簿记：
   锁定技、零询问、没有流水线）；
 - 马良【应援】= 本模块（``MOVE_AFTER`` 钩子 + 一步选座位流水线）；
 - 同一包的另一名武将（SP孙尚香）的【良助】【返乡】住本模块（票 02 追加），
@@ -36,7 +36,9 @@ r"""SP武将组1 的武将技能：马良【自书】【应援】（``sp1`` 包�
   或本回合不会再有窗口（回合角色阵亡）时获得的牌**不打标**（打上就永远等不到弃置）；
 - **自书标记 = 牌标签**（``CardTagType.ZISHU`` + 新读取方 ``CardTagReader.SKILL_LOCAL``）：
   寿命两条都由**载体自己**兑现——离开手牌（``LEAVE_ZONE``，本模块的 ``MOVE_AFTER`` 调
-  ``clear_card_tags(..., cards=…)``）+ 回合开始时清除（``TURN_START`` 簿记钩子）；
+  ``clear_card_tags(..., cards=…)``）+ **当前回合结束后清除**（``TURN_AFTER_END`` 簿记钩子；
+  **bug-batch-2026q6 票 13** 从"下一回合 `TURN_START`"移来——阵亡跳过结束阶段 / 下一位角色
+  翻面跳过都不会把上一回合的标记带下去，阵亡时自书①不弃置但清扫照常）；
 - **自书② 是「获得牌」不是「摸牌」**（用户逐字补一句）：判据 = :func:`gains_card`（落点
   是自己手牌），**来源不限**（摸牌 / 顺手牵羊 / 交给 / 遗计都算）；粒度 = **逐事件**
   （一次移动 N 张只摸 1 张）；
@@ -157,7 +159,7 @@ _ZISHU_BATCH = "zishu_batch"
 """帧私有：本次 `PHASE_FINISH_END` 要弃置的那批牌（在飞帧定格，挂起续跑不重算）。"""
 
 _ZISHU_SWEPT = "zishu_swept"
-"""帧私有：本次 `TURN_START` 的到期清扫已经做过（重入不重扫）。"""
+"""帧私有：本次 `TURN_AFTER_END` 的到期清扫已经做过（重入不重扫）。"""
 
 _YINGYUAN_DONE = "yingyuan_done"
 """帧私有：本次发动的"牌名占位"已经落过（提交点重入不重复追加）。"""
@@ -352,10 +354,16 @@ def _zishu_sweep_condition(host: Any, frame: Frame) -> bool:
 
 
 def _zishu_sweep(host: Any, frame: Frame) -> None:
-    """寿命①：**回合开始时清除**（用户裁定）——由载体自己的簿记钩子兑现，清到零。
+    """寿命①：**当前回合结束后清除**——由载体自己的簿记钩子兑现，清到零。
+
+    **bug-batch-2026q6 票 13**：清扫点从"下一回合 `TURN_START`"移到当前回合的
+    `TURN_AFTER_END`。挂在下一回合的 `TURN_START` 会在下一位角色被翻面跳过（不发
+    `TURN_START`）时把上一回合的标记带过去；`TURN_AFTER_END` 在每个回合收尾都会派发
+    （被跳过的回合也派发钩子，只是不发那条时机记录）。阵亡跳过结束阶段时自书①不弃置，
+    但这里的清扫照常清掉残标记。
 
     为什么不是 `CardTagClear.TURN_START`：登记表是一类一格（``clear_trigger`` 单值），
-    而本技能要两条寿命；「回合开始时清除」由技能自己清扫即可表达，**不改共享数据模型**
+    而本技能要两条寿命；「回合结束后清除」由技能自己清扫即可表达，**不改共享数据模型**
     （样板 = 神诸葛亮【狂风】/【大雾】的 `TURN_START` 到期清扫）。
     """
     if frame.data.get(_ZISHU_SWEPT):
@@ -418,9 +426,10 @@ _ZISHU_DEF = SkillDef(
             handler=_zishu_discard,
             condition=_zishu_discard_condition,
         ),
-        # 寿命① 回合开始时清除（簿记段：静默、不进玩家的面）。
+        # 寿命① 当前回合结束后清除（簿记段：静默、不进玩家的面；bug-batch-2026q6 票 13
+        # 从下一回合的 `TURN_START` 移来，阵亡 / 翻面跳过也不残留）。
         Hook(
-            Timing.TURN_START,
+            Timing.TURN_AFTER_END,
             handler=_zishu_sweep,
             condition=_zishu_sweep_condition,
             forced=True,
