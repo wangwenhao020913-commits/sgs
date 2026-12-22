@@ -34,6 +34,11 @@ from __future__ import annotations
 
 import pytest
 
+from sgs.data import Category, Identity, RuleConfig, card_category, load_content_pack
+from sgs.effects import EffectContext, behavior_for, move_card
+from sgs.engine import Engine, instantiate_cards
+from sgs.resolution import Frame
+from sgs.skills import hero_card_zone_key
 from sgs.skills.move_after import (
     MoveEvent,
     MoveOperation,
@@ -44,10 +49,28 @@ from sgs.skills.move_after import (
     loses_card,
     lost_cards,
 )
-from sgs.state import CardRef, MoveReason, SlotKind, Zone, ZoneRef
+from sgs.state import CardRef, FrameKind, HeroCardZone, MoveReason, SlotKind, Zone, ZoneRef
+from support import PassPlayer, SeatSpec, build_state, declare_death, deck_excluding, run_queries
 
 ME = 0
 OTHER = 1
+
+PACK = load_content_pack(deck_profile="standard_108")
+_CARDS = instantiate_cards(PACK)
+
+
+def _plain_tricks(count: int = 1) -> list[int]:
+    """standard_108 数据表里前 ``count`` 张**普通**锦囊的 ``card_id``。"""
+    found: list[int] = []
+    for card in _CARDS:
+        if card_category(PACK.pack_id, card.type) is not Category.TRICK:
+            continue
+        if behavior_for(card).is_delayed:
+            continue
+        found.append(card.card_id)
+        if len(found) == count:
+            return found
+    raise AssertionError(f"standard_108 里不足 {count} 张普通锦囊")
 
 Move = tuple[tuple[Zone, int | None], tuple[Zone, int | None]]
 
@@ -428,3 +451,127 @@ def test_a_counting_skill_still_passes_the_trigger_gate() -> None:
     assert _skill(trigger=True, count=None).activation_count(object(), object(), 0) == 1
     assert _skill(trigger=False, count=None).activation_count(object(), object(), 0) == 0
     assert closed.activation_count(object(), object(), None) == 0, "没有持有者 ⇒ 0"
+
+
+# ---------------------------------------------------------------------------
+# 「进入弃牌堆的原因」：搬牌原语的逐牌事实（mo-caozhi 票 01 / FW05）
+# ---------------------------------------------------------------------------
+
+
+def test_move_card_to_discard_records_a_cause_and_direct_calls_default_to_other() -> None:
+    """直接调 ``move_card`` 进弃牌堆也要写原因；没有调用上下文时默认 ``other``。"""
+    trick = _plain_tricks(1)[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hand=(trick,)), SeatSpec()],
+        deck=deck_excluding(PACK, trick),
+        rule_config=RuleConfig(player_count=2),
+    )
+
+    move_card(
+        state,
+        EffectContext(actor=0),
+        (state.card(trick),),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=0,
+    )
+
+    assert state.turn_discard_log[-1] == (trick, "other")
+    assert state.last_discard_cause(trick) == "other"
+
+
+def test_only_a_use_frame_makes_the_used_cards_discard_count_as_use() -> None:
+    """对照：``USE`` 帧里本次的牌才算 ``use``；``PLAY`` 帧不算（既有裁定）。"""
+    used, played = _plain_tricks(2)
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hand=(used, played)), SeatSpec()],
+        deck=deck_excluding(PACK, used, played),
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine = Engine.from_state(state, seed=7)
+
+    for frame_kind, card_id in ((FrameKind.USE, used), (FrameKind.PLAY, played)):
+        frame = Frame(kind=frame_kind, data={"source": 0, "card": state.card(card_id)})
+        engine.move_in_frame(
+            frame,
+            (state.card(card_id),),
+            to_zone=ZoneRef(Zone.DISCARD),
+            reason=MoveReason.USE,
+            owner=0,
+            actor=0,
+        )
+
+    assert state.last_discard_cause(used) == "use"
+    assert state.last_discard_cause(played) == "other", "打出（PLAY 帧）不是使用"
+
+
+def test_death_cleanup_records_a_non_use_discard_cause() -> None:
+    """阵亡清区（直接调 ``move_card``）的牌也要留下原因。"""
+    trick = _plain_tricks(1)[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(identity=Identity.LORD),
+            SeatSpec(hand=(trick,), identity=Identity.REBEL),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.RENEGADE),
+        ],
+        deck=deck_excluding(PACK, trick),
+        rule_config=RuleConfig(player_count=4),
+    )
+    engine = Engine.from_state(state, seed=7)
+
+    declare_death(engine, 1)
+    run_queries(
+        engine,
+        [PassPlayer() for _ in state.players],
+        lambda current: trick in current.state.discard
+        and not any(frame.kind is FrameKind.DEATH for frame in current.stack.frames),
+    )
+
+    assert trick in state.discard
+    assert state.last_discard_cause(trick) == "other"
+
+
+def test_lost_skill_hero_zone_clear_records_a_non_use_discard_cause() -> None:
+    """失去技能清武将牌上的牌（直接调 ``move_card``）也要留下原因。"""
+    trick = _plain_tricks(1)[0]
+    hero, skill = "jie_luxun", "hero.jie_luxun.qianxun"
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=hero), SeatSpec()],
+        deck=deck_excluding(PACK, trick),
+        rule_config=RuleConfig(player_count=2),
+    )
+    state.player(0).hero_cards[hero_card_zone_key(0, skill)] = HeroCardZone(
+        skill_id=skill, owner=0, cards=[trick]
+    )
+    engine = Engine.from_state(state, seed=7)
+
+    assert engine.lose_skill(0, skill) is True
+    assert trick in state.discard
+    assert state.last_discard_cause(trick) == "other"
+
+
+def test_endgame_teardown_records_a_non_use_discard_cause() -> None:
+    """终局收尾清处理区（直接调 ``move_card``）也要留下原因。"""
+    from sgs.engine.game import Outcome
+
+    trick = _plain_tricks(1)[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(), SeatSpec()],
+        deck=deck_excluding(PACK, trick),
+        processing=(trick,),
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine = Engine.from_state(state, seed=7)
+    engine.pending_outcome = Outcome(result="draw", winner=None, reason="both_decks_empty")
+    engine._check_seq = engine._last_seq
+
+    engine.finish()
+
+    assert trick in state.discard
+    assert state.last_discard_cause(trick) == "other"

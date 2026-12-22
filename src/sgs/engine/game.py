@@ -6898,9 +6898,10 @@ class Engine:
         )
         if to_zone.zone is Zone.DISCARD:
             # 幽思境首段的判据（mo-caozhi 票 01 / FW05）：这张牌**为什么**进的弃牌堆。
-            # 记在搬牌入口（不是各调用点），故弃置 / 使用后 / 判定 / 阵亡清区 / 重铸都覆盖；
-            # 原因由帧类型 + "是不是本次的牌"判（见 :meth:`_discard_cause`），不读 reason。
-            self.state.note_discard_cause(card_ids, self._discard_cause(frame, card_ids))
+            # 这里只**判定**原因（帧类型 + "是不是本次的牌"，见 :meth:`_discard_cause`），
+            # 写入由搬牌原语 ``move_card`` 与 ``note_discard_suits`` 同处完成——故弃置 /
+            # 使用后 / 判定 / 阵亡清区 / 重铸都覆盖，直调原语的路径也不会漏记。
+            ctx = replace(ctx, discard_cause=self._discard_cause(frame, card_ids))
         delta = move_card(
             self.state,
             ctx,
@@ -6953,6 +6954,8 @@ class Engine:
         （``USE`` 帧 vs ``PLAY`` 帧）加"牌是不是本次的那一张 / 那些素材"。
 
         帧外移动（``frame is None``：弃牌阶段的自弃、阵亡清区）一律 ``"other"``。
+        本方法只负责判定；结果经 :class:`~sgs.effects.EffectContext` 传给
+        :func:`~sgs.effects.move_card`，由原语写入 ``turn_discard_log``。
         """
         if frame is None or frame.kind is not FrameKind.USE:
             return "other"
