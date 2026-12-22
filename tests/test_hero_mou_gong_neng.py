@@ -55,6 +55,7 @@ HERO = "mou_zhugejin"
 HUANSHI = "hero.mou_zhugejin.huanshi"
 HONGYUAN = "hero.mou_zhugejin.hongyuan"
 MINGZHE = "hero.mou_zhugejin.mingzhe"
+JIE_FANJIAN = "hero.jie_zhouyu.fanjian"
 
 INDULGENCE = cards_of_type(PACK, "indulgence")[0]
 BARBARIAN = cards_of_type(PACK, "barbarian_invasion")[0]
@@ -531,6 +532,150 @@ def test_hongyuan_second_clause_counts_a_cross_zone_operation_as_one_two_card_lo
     )
     assert engine.state.player(1).charge_points == 0, "② 花了 1 点"
     assert len(engine.state.player(0).hand) == 2, "② 令失去牌的角色摸两张"
+
+
+def _jie_fanjian_seat_zero_answered(engine) -> bool:
+    """界【反间】结算完、座位 0 回到第二次出牌阶段询问（复用票 07 的停止条件）。"""
+    return (
+        engine.pending is not None
+        and engine.pending.kind == QueryKind.PLAY_PHASE
+        and engine.pending.actor == 0
+        and sum(
+            1
+            for record in engine.records
+            if record.kind == "query"
+            and record.query.kind == QueryKind.PLAY_PHASE
+            and record.query.actor == 0
+        )
+        >= 2
+    )
+
+
+def _jie_fanjian_with_hongyuan_holder(
+    *, target_equip: tuple[int, ...] = (), target_judge: tuple[int, ...] = ()
+) -> tuple[Engine, Scripted]:
+    """3 人局：座位 0 界周瑜（反间）、座位 1 目标、座位 2 谋诸葛瑾（弘援）。
+
+    座位 0 手里只有一张红桃（交出的牌）；目标手里起初只有一张异花色，所以选项①里
+    **手牌**的同花色牌恰有 1 张（刚收到的那张）。装备区 / 判定区由调用方摆。
+    """
+    given = cards_of_type(PACK, "peach_garden")[0]
+    different = _black_slash()
+    used = {given, different, *target_equip, *target_judge}
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=(given,)),
+            SeatSpec(hand=(different,), equip=target_equip, judge=target_judge),
+            SeatSpec(hp=4, hero=HERO),
+        ],
+        deck=_deck(exclude=tuple(used)),
+        turn_seat=0,
+    )
+    state.player(0).granted_skills.append(JIE_FANJIAN)
+    engine = Engine.from_state(state, seed=1)
+    holder = Scripted(lambda query: _confirm(query, skill="hongyuan:activate_loss"))
+
+    def answer_source(query):
+        skill_id = str(getattr(query, "skill_id", ""))
+        if query.kind == QueryKind.PLAY_PHASE and query.actor == 0:
+            return _find(
+                query,
+                lambda action: isinstance(action, ActivateSkill)
+                and action.skill_id == JIE_FANJIAN,
+            )
+        if query.kind == QueryKind.SELECT_CARDS:
+            return query.legal_actions[0]
+        if skill_id == "fanjian:seat":
+            return _find(
+                query,
+                lambda action: isinstance(action, SelectOption)
+                and action.choice == "seat:1",
+            )
+        return None
+
+    def answer_target(query):
+        if str(getattr(query, "skill_id", "")) == "fanjian:choice":
+            return _find(
+                query,
+                lambda action: isinstance(action, SelectOption)
+                and action.choice == "discard_suit",
+            )
+        return None
+
+    players = [Scripted(answer_source), Scripted(answer_target), holder]
+    _drive(engine, players, _jie_fanjian_seat_zero_answered)
+    return engine, holder
+
+
+def test_jie_fanjian_cross_zone_discard_triggers_hongyuan_loss_clause_once() -> None:
+    """票 07：目标手牌 + 装备区的同花色牌**一次**失去 ⇒ 弘援② 只问一次。
+
+    手牌的同花色只有刚收到的那 1 张，装备区再弃 1 张同花色装备：两区同属一条操作
+    才够"一次性失去至少两张"。若只弃手牌（旧实现），弘援② 不会触发；若跨区分成两条
+    操作，则每条只有 1 张，也不会触发。判定区的同花色牌不计入失去、也不离开判定区。
+    """
+    heart_equip = cards_of_type(PACK, "chitu")[0]  # ♥5
+    heart_judge = INDULGENCE  # ♥6
+    engine, holder = _jie_fanjian_with_hongyuan_holder(
+        target_equip=(heart_equip,), target_judge=(heart_judge,)
+    )
+    given = cards_of_type(PACK, "peach_garden")[0]
+    target = engine.state.player(1)
+
+    assert given in engine.state.discard, "交出的那张同花色 ⇒ 随选项①弃置"
+    assert heart_equip in engine.state.discard, "装备区同花色装备也弃置"
+    assert heart_judge in target.judge, "判定区同花色牌不算"
+    assert target.equip == [], "装备区只剩被弃掉的那张"
+    assert len(target.hand) == 3, "原来的异花色 + 弘援② 摸的两张"
+
+    loss_asks = [
+        query
+        for query in holder.seen
+        if str(getattr(query, "skill_id", "")).startswith("hongyuan:activate_loss")
+    ]
+    assert len(loss_asks) == 1, "跨区同花色一次失去 2 张 ⇒ 弘援② 只问一次"
+    assert engine.state.player(2).charge_points == 0, "回答发动 ⇒ 花 1 点"
+    discard_moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.DISCARD
+        and record.from_zone.seat == 1
+    ]
+    assert len(discard_moves) == 2, "按来源区拆成手牌 / 装备两条 card_move"
+    dispatches = [
+        record
+        for record in engine.records
+        if record.kind == "timing"
+        and record.timing is Timing.MOVE_AFTER
+        and record.seq > discard_moves[0].seq
+        and any(
+            card.card_id in {given, heart_equip} for card in record.cards
+        )
+    ]
+    assert len(dispatches) == 1, "跨区弃置只派发一次 MOVE_AFTER"
+
+
+def test_jie_fanjian_single_card_discard_does_not_trigger_hongyuan_loss_clause() -> None:
+    """票 07 反例：目标一次只失去 1 张（手牌）⇒ 弘援② 不触发。
+
+    判定区摆一张同花色牌，确认它既不动、也不被数成失去。
+    """
+    engine, holder = _jie_fanjian_with_hongyuan_holder(target_judge=(INDULGENCE,))
+    given = cards_of_type(PACK, "peach_garden")[0]
+    target = engine.state.player(1)
+
+    assert given in engine.state.discard, "选项①仍弃掉这唯一一张同花色手牌"
+    assert INDULGENCE in target.judge, "判定区同花色牌不算"
+    assert target.equip == []
+    assert not [
+        query
+        for query in holder.seen
+        if str(getattr(query, "skill_id", "")).startswith("hongyuan:activate_loss")
+    ], "只失去 1 张 ⇒ 弘援② 不发确认询问"
+    assert engine.state.player(2).charge_points == 1, "没有发动 ⇒ 蓄力点不花"
 
 
 # ------------------------------------------------------------------ 明哲 -----
