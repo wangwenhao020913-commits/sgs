@@ -753,3 +753,92 @@ def test_semantic_block_digest_excludes_legacy_prefix_chain() -> None:
     changed["prefix_block_digests"] = ["0" * 64] * 4
     assert preflight.semantic_block_digest(changed) == baseline["semantic_sha256"]
     assert preflight.semantic_block_digest(baseline) == baseline["semantic_sha256"]
+
+
+def test_fork_source_verification_manifest_carries_bc_weights_for_block_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """回归：08b 实际预检在 block 0 校验时因 verification manifest 漏 bc 权重失败。"""
+    spec = ppo.PPO_FORK_SPECS["ppo-1-nosnap"]
+    batch = ppo.line_seed_batch("ppo-1")
+    source_manifest = {
+        "line": "ppo-1",
+        "batch": "neural-ppo-1",
+        "batch_seeds_sha256": batch.sha256,
+        "bc_weights_sha256": "b" * 64,
+        "dev_results": {"4": {}},
+    }
+    prefix_plan = {
+        "block_digests": ["d" * 64, "e" * 64, "f" * 64, "1" * 64],
+        "checkpoints": {"3": {"dir": str(tmp_path), "policy_version": spec["source_policy_version"]}},
+        "snapshots": {},
+        "dev_history": [],
+    }
+    captured: dict = {}
+
+    def fake_verify(manifest, **kwargs):
+        captured["manifest"] = manifest
+        captured["kwargs"] = kwargs
+
+    loaded = {
+        "model": type("M", (), {"weights_sha256": lambda self: spec["source_weights_sha256"]})(),
+        "optimizer": type("O", (), {"state": type("S", (), {"step": spec["source_optimizer_step"]})()})(),
+        "checkpoint": {"optimizer_sha256": spec["source_optimizer_sha256"]},
+        "optimizer_manifest": {"step": spec["source_optimizer_step"]},
+    }
+    monkeypatch.setattr(ppo, "_verify_line_completed_artifacts", fake_verify)
+    monkeypatch.setattr(ppo, "load_ppo_checkpoint", lambda *a, **k: loaded)
+    monkeypatch.setattr(
+        ppo, "optimizer_state_sha256", lambda optimizer: spec["source_optimizer_sha256"]
+    )
+    ppo._load_fork_source_state(
+        line="ppo-1-nosnap",
+        source_run_dir=tmp_path,
+        source_manifest=source_manifest,
+        prefix_plan=prefix_plan,
+    )
+    assert captured["manifest"]["bc_weights_sha256"] == "b" * 64
+    assert captured["kwargs"]["line"] == "ppo-1"
+    assert captured["kwargs"]["completed_blocks"] == 4
+
+
+def test_run_control_preflight_uses_explicit_retry_run_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        preflight, "validate_control_baseline", lambda **kwargs: {}
+    )
+
+    def fake_run(**kwargs):
+        calls.append(kwargs)
+        return {
+            "status": "completed",
+            "completed_blocks": 5,
+            "run_dir": str(tmp_path / kwargs["run_name"]),
+        }
+
+    def fake_validate(**kwargs):
+        source_line = kwargs["sources"][0]
+        return {"lines": {source_line: {"semantic_sha256": "a" * 64}}}
+
+    monkeypatch.setattr(preflight.ppo, "run_ppo_line", fake_run)
+    monkeypatch.setattr(preflight, "validate_control_preflight", fake_validate)
+    run_names = {
+        "ppo-1": "neural-ppo-1-preflight-attempt-0002",
+        "ppo-2": "neural-ppo-2-preflight-attempt-0002",
+    }
+    control_dirs = {"ppo-1": tmp_path / "c1", "ppo-2": tmp_path / "c2"}
+    preflight.run_control_preflight(
+        bc_run_dir=tmp_path / "bc",
+        control_run_dirs=control_dirs,
+        run_root=tmp_path / "runs",
+        ledger_root=tmp_path / "ledger",
+        planned_seconds_per_line=1.0,
+        cap_seconds_per_line=2.0,
+        run_names=run_names,
+    )
+    assert [call["run_name"] for call in calls] == [
+        run_names["ppo-1"],
+        run_names["ppo-2"],
+    ]

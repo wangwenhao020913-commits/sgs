@@ -789,6 +789,7 @@ def run_control_preflight(
     cap_seconds_per_line: float,
     workers: int = 8,
     shard_games: int = 25,
+    run_names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """跑两条 snapshot-on 预检线各 1 个块并现场校验；本票只实现，不调用。
 
@@ -798,6 +799,17 @@ def run_control_preflight(
     control_dirs = _require_mapping(control_run_dirs, label="control_run_dirs")
     if set(control_dirs) != set(SOURCE_LINES):
         raise PreflightError(f"control_run_dirs 必须恰好是 {SOURCE_LINES}")
+    names = (
+        {line: str(ppo.PPO_FORK_SPECS[ppo.PPO_PREFLIGHT_LINES[line]]["default_run_name"])
+         for line in SOURCE_LINES}
+        if run_names is None
+        else _require_mapping(run_names, label="run_names")
+    )
+    if set(names) != set(SOURCE_LINES):
+        raise PreflightError(f"run_names 必须恰好是 {SOURCE_LINES}")
+    for source_line, run_name in names.items():
+        if not isinstance(run_name, str) or not run_name:
+            raise PreflightError(f"run_names[{source_line}] 必须是非空字符串")
     # 先确认旧 control 本身仍等于冻结基准，再花任何新对局。
     validate_control_baseline(control_run_dirs=control_dirs)
     lines: dict[str, Any] = {}
@@ -807,7 +819,7 @@ def run_control_preflight(
             line=line,
             bc_run_dir=bc_run_dir,
             run_root=run_root,
-            run_name=str(ppo.PPO_FORK_SPECS[line]["default_run_name"]),
+            run_name=names[source_line],
             workers=workers,
             shard_games=shard_games,
             max_blocks=COMPLETED_BLOCKS,

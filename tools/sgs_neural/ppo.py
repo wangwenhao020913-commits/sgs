@@ -4026,6 +4026,7 @@ def _fork_source_manifest_for_verification(
         "line": source_manifest.get("line"),
         "batch": source_manifest.get("batch"),
         "batch_seeds_sha256": source_manifest.get("batch_seeds_sha256"),
+        "bc_weights_sha256": source_manifest.get("bc_weights_sha256"),
         "block_digests": list(prefix_plan["block_digests"]),
         "checkpoints": dict(prefix_plan["checkpoints"]),
         "snapshots": dict(prefix_plan["snapshots"]),
