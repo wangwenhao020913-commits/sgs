@@ -45,6 +45,7 @@ from support import (
     SeatSpec,
     build_state,
     cards_of_type,
+    declare_death,
     deck_excluding,
     run_turns,
     run_until,
@@ -2464,3 +2465,82 @@ def test_zhiheng_cross_zone_discard_is_one_operation() -> None:
         and any(card.card_id in {hand, equip} for card in record.cards)
     ]
     assert len(dispatches) == 1, "整批一次 MOVE_AFTER 派发"
+
+
+def test_lord_kills_loyalist_cross_zone_penalty_is_one_operation_and_one_loss_event() -> None:
+    """票 10：主公杀忠臣弃置手牌 / 装备区 / 判定区 = **一条操作、一次 MOVE_AFTER**。
+
+    第三座位（谋诸葛瑾）的【弘援】② 是"一次性失去至少两张牌"的真实载体：三区各 1 张，
+    旧实现逐区各开一条操作 ⇒ 每条都只有 1 张失去（判定区那张不算"失去"），② 一次都不问；
+    合并成一条操作后，手牌 + 装备 = 一次失去 2 张 ⇒ ② 只问一次。逐区 ``card_move`` 及
+    其坐标 / 顺序、整批只派发一条 ``MOVE_AFTER``、挂起续跑不重搬三张牌，一并钉住。
+    """
+    hand = cards_of_type(PACK, "peach")[0]
+    equip = cards_of_type(PACK, "chitu")[0]
+    judge = INDULGENCE
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hp=3,
+                hand=(hand,),
+                equip=(equip,),
+                judge=(judge,),
+                identity=Identity.LORD,
+            ),
+            SeatSpec(identity=Identity.LOYALIST),
+            SeatSpec(hero=HERO, identity=Identity.REBEL),
+            SeatSpec(identity=Identity.REBEL),
+            SeatSpec(identity=Identity.RENEGADE),
+        ],
+        deck=_deck(exclude=(hand, equip, judge)),
+        rule_config=RuleConfig(player_count=5),
+    )
+    engine = Engine.from_state(state, seed=7)
+    players = [
+        Scripted(),
+        Scripted(),
+        Scripted(lambda query: _confirm(query, skill="hongyuan:activate_loss")),
+        Scripted(),
+        Scripted(),
+    ]
+    declare_death(engine, 1, killer=0)
+    _drive(engine, players, lambda e: not e.stack and e.pending is None)
+
+    moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.owner == 0
+        and record.reason is MoveReason.DISCARD
+        and record.to_zone.zone is Zone.DISCARD
+        and record.from_zone.seat == 0
+    ]
+    assert [
+        (record.from_zone.zone, tuple(card.card_id for card in record.cards))
+        for record in moves
+    ] == [
+        (Zone.HAND, (hand,)),
+        (Zone.EQUIP, (equip,)),
+        (Zone.JUDGE, (judge,)),
+    ], "逐区 delta / 坐标不变（手牌 → 装备区 → 判定区）"
+    dispatches = [
+        record
+        for record in engine.records
+        if record.kind == "timing"
+        and record.timing is Timing.MOVE_AFTER
+        and any(card.card_id in {hand, equip, judge} for card in record.cards)
+    ]
+    assert len(dispatches) == 1, "整批三区一次 MOVE_AFTER 派发（旧实现逐区派发三次）"
+    asks = [
+        record
+        for record in engine.records
+        if record.kind == "query"
+        and str(getattr(record.query, "skill_id", "")).startswith(
+            "hongyuan:activate_loss"
+        )
+    ]
+    assert len(asks) == 1, "手牌 + 装备一次失去 2 张 ⇒ 弘援② 只问一次"
+    assert engine.state.player(2).charge_points == 0, "回答发动 ⇒ 花 1 点"
+    assert {hand, equip, judge} <= set(engine.state.discard), "三张牌都进弃牌堆"

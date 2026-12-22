@@ -135,6 +135,15 @@ _POJUN_PLACED = "pojun:placed:"
 _POJUN_GROUPS = "pojun:groups:"
 """帧私有前缀：这个目标**还没搬**的那些（来源区, 牌）批（一次 ``card_move`` 只能一个来源区）。"""
 
+_POJUN_ACTIVE = "pojun_active"
+"""帧私有：正在飞的【破军】技能 id（整批扣牌的操作已派发、还没收尾）。
+
+条件是每次重入都重算的：目标被整批扣空之后"目标有牌"翻假，若没有这个在飞标记，
+派发环会以为这条钩子已经结束——``end_operation`` 挂起后 effect 永远回不来，标记
+（回合末归还）就丢了。醒来后的 effect 仍要重入一次来消费操作游标 / 挂标记，故条件见到
+在飞标记直接放行（同 ``_AWAKENING_COMMITTED`` 的姿态）。帧私有数据不进记录流。
+"""
+
 _XUSHENG_REQUIREMENT = (
     "出牌阶段，当你使用【杀】指定一名角色为目标后，你可以将该角色的至多X张牌"
     "置于其武将牌上（X为该角色的体力值），然后当前回合结束时，其获得武将牌上的牌。"
@@ -185,16 +194,23 @@ def _group_by_source_zone(
     )
 
 
-def _pojun_trigger(host: Any, frame: Frame, *, phase_restricted: bool) -> bool:
+def _pojun_trigger(
+    host: Any, frame: Frame, *, phase_restricted: bool, skill_id: str
+) -> bool:
     """【破军】的触发判据：**自己**使用的【杀】、至少一个目标有牌、（徐盛版）还在自己的出牌阶段。
 
     「出牌阶段，」写在牌面里 ⇒ 徐盛版要在 ``state.phase is Phase.PLAY`` ∧ 回合角色是自己；
     界徐盛版没有这个前缀（A4 的显式区分）⇒ 回合外被【借刀杀人】逼出的【杀】照样触发。
+
+    **在飞放行**（票 10）：整批扣牌的操作派发挂起后，目标可能已经被扣空 ⇒ "目标有牌"
+    翻假；这条钩子的 effect 仍要再进来一次（消费操作游标 / 挂标记），故在飞期间直接判真。
     """
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None or frame.data.get("source") != owner:
         return False
     state = host.state
+    if frame.data.get(_POJUN_ACTIVE) == skill_id:
+        return True
     if phase_restricted and (
         state.phase is not Phase.PLAY or state.turn_seat != int(owner)
     ):
@@ -207,12 +223,16 @@ def _pojun_trigger(host: Any, frame: Frame, *, phase_restricted: bool) -> bool:
 
 def _pojun_condition(host: Any, frame: Frame) -> bool:
     """徐盛版的条件（**含**出牌阶段限定）。"""
-    return _pojun_trigger(host, frame, phase_restricted=True)
+    return _pojun_trigger(
+        host, frame, phase_restricted=True, skill_id=XUSHENG_POJUN
+    )
 
 
 def _jie_pojun_condition(host: Any, frame: Frame) -> bool:
     """界徐盛版的条件（**不含**阶段限定，见 A4 的显式区分）。"""
-    return _pojun_trigger(host, frame, phase_restricted=False)
+    return _pojun_trigger(
+        host, frame, phase_restricted=False, skill_id=JIE_XUSHENG_POJUN
+    )
 
 
 def _pojun_effect(host: Any, frame: Frame) -> Control:
@@ -230,6 +250,7 @@ def _pojun_effect(host: Any, frame: Frame) -> Control:
     skill_id = str(frame.data[RUNNING_SKILL_KEY])
     targets = tuple(frame.data.get("targets", ()))
     cursor = int(frame.data.get(_POJUN_CURSOR, 0))
+    frame.data[_POJUN_ACTIVE] = skill_id
     while cursor < len(targets):
         target = int(targets[cursor])
         frame.data[_POJUN_CURSOR] = cursor
@@ -237,42 +258,45 @@ def _pojun_effect(host: Any, frame: Frame) -> Control:
         if frame.data.get(placed_key):
             cursor += 1
             continue
-        player = state.player(target)
-        pool = len(player.hand) + len(player.equip)
-        if pool <= 0:
-            frame.data[placed_key] = True
-            cursor += 1
-            continue
-        hi = min(max(int(player.hp), 1), pool)
-        picked = host.ask_selection(
-            frame,
-            owner=_ASK_POJUN_PICKED,
-            key=f"pojun:card:{target}",
-            actor=owner,
-            timing=Timing.USE_AFTER_DESIGNATE_TARGET,
-            spec=SelectionSpec(
-                zones=(Zone.HAND, Zone.EQUIP), total=(1, hi), optional=True
-            ),
-            # 面只构造一次（引擎按 (owner, key) 缓存）：隐藏手牌的位置打乱消耗一次
-            # ``select`` 子流，重入绝不能再跑一遍。
-            build_face=lambda target=target: host.selection_face(
-                target, (Zone.HAND, Zone.EQUIP), reveal_hand=(target == owner)
-            ),
-        )
-        if host.suspended(picked):
-            return "stay"
-        if not picked:
-            # 「至多」的放弃口：这个目标不扣，继续下一个。
-            frame.data[placed_key] = True
-            cursor += 1
-            continue
         # **一次 move_card 只能有一个来源区**（规则 §「牌的移动」）：手牌 + 装备区各一批，
-        # 分批搬。进度住帧私有：搬牌会内联派发"失去牌后"并挂起，续跑时不重搬已完成的那批。
+        # 分批搬，但**整批是一条操作**（bug-batch-2026q6 票 10）：每组 `place_on_hero_card`
+        # 只登记成这条操作的一步，全部落地后由 `end_operation` 只派发一次 `MOVE_AFTER`。
+        # 分组 / 已搬进度都住帧私有：挂起续跑时不重算分组、不重搬已完成的那批（§3）。
         groups_key = f"{_POJUN_GROUPS}{target}"
         groups = frame.data.get(groups_key)
         if groups is None:
+            player = state.player(target)
+            pool = len(player.hand) + len(player.equip)
+            if pool <= 0:
+                frame.data[placed_key] = True
+                cursor += 1
+                continue
+            hi = min(max(int(player.hp), 1), pool)
+            picked = host.ask_selection(
+                frame,
+                owner=_ASK_POJUN_PICKED,
+                key=f"pojun:card:{target}",
+                actor=owner,
+                timing=Timing.USE_AFTER_DESIGNATE_TARGET,
+                spec=SelectionSpec(
+                    zones=(Zone.HAND, Zone.EQUIP), total=(1, hi), optional=True
+                ),
+                # 面只构造一次（引擎按 (owner, key) 缓存）：隐藏手牌的位置打乱消耗一次
+                # ``select`` 子流，重入绝不能再跑一遍。
+                build_face=lambda target=target: host.selection_face(
+                    target, (Zone.HAND, Zone.EQUIP), reveal_hand=(target == owner)
+                ),
+            )
+            if host.suspended(picked):
+                return "stay"
+            if not picked:
+                # 「至多」的放弃口：这个目标不扣，继续下一个。
+                frame.data[placed_key] = True
+                cursor += 1
+                continue
             groups = _group_by_source_zone(state, tuple(picked))
             frame.data[groups_key] = groups
+        host.begin_operation(None, target, frame=frame)
         while groups:
             _, card_ids = groups[0]
             control = host.place_on_hero_card(
@@ -286,6 +310,8 @@ def _pojun_effect(host: Any, frame: Frame) -> Control:
                 return "stay"
             groups = tuple(groups[1:])
             frame.data[groups_key] = groups
+        if host.end_operation(frame=frame) == "stay":
+            return "stay"
         frame.data[placed_key] = True
         # 标记 = "这批牌要在这个回合结束时还给他"的独立事实（用户 2026-11-20 口径）。
         host.add_marker(
@@ -297,6 +323,7 @@ def _pojun_effect(host: Any, frame: Frame) -> Control:
             effect=_return_skill_id(skill_id),
         )
         cursor += 1
+    frame.data.pop(_POJUN_ACTIVE, None)
     return None
 
 

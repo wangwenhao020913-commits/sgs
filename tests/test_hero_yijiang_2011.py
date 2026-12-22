@@ -110,10 +110,12 @@ class _Pojun:
         picks: tuple[int, ...] = (),
         activate: bool = True,
         slash: int | None = None,
+        take_all: bool = False,
     ) -> None:
         self.picks = picks
         self.activate = activate
         self.slash = slash
+        self.take_all = take_all
         self.played = False
         self.faces: list[tuple[str, ...]] = []
         self.selections: list[Any] = []
@@ -145,6 +147,9 @@ class _Pojun:
             for action in query.legal_actions:
                 if not isinstance(action, SelectCards):
                     continue
+                if self.take_all and len(action.picks) == len(query.slots):
+                    # 隐藏手牌槽没有牌面：按**槽位数**选满整批（手牌 + 装备区）。
+                    return action
                 # ``picks`` 是**槽位下标**：可见槽（装备区）带牌面，隐藏槽（别人手牌）不带。
                 picked = tuple(
                     int(query.slots[index].card.card_id)
@@ -298,6 +303,106 @@ def test_pojun_returns_the_cards_at_the_end_of_the_current_turn() -> None:
         and record.to_zone == ZoneRef(Zone.HAND, TARGET)
     ]
     assert len(returns) == 1, "只有一条整批归还（引擎兜底没有重复归还）"
+
+
+def test_pojun_cross_zone_batch_is_one_operation_and_one_loss_event() -> None:
+    """票 10：目标的一次扣牌（手牌 + 装备区）是**一条操作、一次 MOVE_AFTER**。
+
+    目标有一张手牌 + 一件装备：旧实现按来源区各开一条操作、各派发一次 ``MOVE_AFTER``，
+    两条都只有 1 张 ⇒ 第三座位的【弘援】②（"一次性失去至少两张牌"）一次都不问；合并成
+    一条操作后，一次失去 2 张 ⇒ ② 只问一次。逐区 ``card_move``、区序与"扣完才挂标记"的
+    既有形状同时钉住。
+    """
+    equip_armor = cards_of_type(PACK, "eight_diagrams")[0]
+    hand_card = DODGE[1]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=HERO, identity=Identity.LORD, hand=(SLASH[0], DODGE[0])),
+            SeatSpec(identity=Identity.LOYALIST, hand=(hand_card,), equip=(equip_armor,)),
+            SeatSpec(hero="mou_zhugejin", identity=Identity.REBEL),
+            SeatSpec(identity=Identity.REBEL),
+        ],
+        deck=deck_excluding(PACK, SLASH[0], DODGE[0], hand_card, equip_armor),
+        turn_seat=ME,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(first_seat=0, player_count=4),
+    )
+    engine = Engine(state, seed=7)
+    player = _Pojun(slash=SLASH[0], take_all=True)
+
+    _run(
+        engine,
+        player,
+        lambda e: any(m.name == POJUN_MARK for m in state.player(TARGET).markers),
+    )
+
+    key = hero_card_zone_key(TARGET, XUSHENG_POJUN)
+    assert state.hero_zone(TARGET, key) == (hand_card, equip_armor), (
+        "整批落在同一个区：手牌组在前、装备组在后"
+    )
+    assert state.player(TARGET).hand == [] and state.player(TARGET).equip == [], (
+        "手牌与装备区都被扣空"
+    )
+    moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.to_zone.zone is Zone.HERO
+        and record.to_zone.seat == TARGET
+    ]
+    assert [
+        (record.from_zone.zone, tuple(card.card_id for card in record.cards))
+        for record in moves
+    ] == [
+        (Zone.HAND, (hand_card,)),
+        (Zone.EQUIP, (equip_armor,)),
+    ], "仍按来源区各一条 card_move（手牌 → 装备区）"
+    dispatches = [
+        record
+        for record in engine.records
+        if record.kind == "timing"
+        and record.timing is Timing.MOVE_AFTER
+        and any(card.card_id in {hand_card, equip_armor} for card in record.cards)
+    ]
+    assert len(dispatches) == 1, "整批一次 MOVE_AFTER 派发（旧实现按来源区派发两次）"
+    asks = [
+        record
+        for record in engine.records
+        if record.kind == "query"
+        and str(getattr(record.query, "skill_id", "")).startswith(
+            "hongyuan:activate_loss"
+        )
+    ]
+    assert len(asks) == 1, "手牌 + 装备一次失去 2 张 ⇒ 弘援② 只问一次"
+
+
+def test_pojun_declining_the_pick_is_no_action() -> None:
+    """空批（放弃选牌）= 零动作：不建区、不搬牌、不挂标记（票 10 的"空批仍零动作"）。"""
+    equip_armor = cards_of_type(PACK, "eight_diagrams")[0]
+    state = _state(
+        SeatSpec(hand=(SLASH[0], DODGE[0])),
+        SeatSpec(hand=(DODGE[1],), equip=(equip_armor,)),
+    )
+    engine = Engine(state, seed=7)
+    player = _Pojun(picks=(), slash=SLASH[0])
+
+    _run(engine, player, lambda e: e.state.turn_seat != ME)
+
+    assert state.player(TARGET).hand == [DODGE[1]], "目标手牌没动"
+    assert state.player(TARGET).equip == [equip_armor], "目标装备区没动"
+    assert state.player(TARGET).hero_cards == {}, "空批不建区"
+    assert not [m for m in state.player(TARGET).markers if m.name == POJUN_MARK], (
+        "空批不挂标记"
+    )
+    assert [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.to_zone.zone is Zone.HERO
+    ] == [], "空批不搬牌"
 
 
 def test_pojun_never_offers_the_judge_zone() -> None:

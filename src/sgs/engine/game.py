@@ -3297,15 +3297,17 @@ class Engine:
         """主公杀死忠臣：逐来源区（手牌 / 装备区 / 判定区）各一条 ``card_move`` 入弃牌堆。
 
         **经移动入口搬牌**（票 33）：承载帧 = 死亡帧，故 delta 的坐标与旧实现逐字相同
-        （帧外临时帧会把 ``frame_id`` 记成 0，打翻既有基准），但每次弃置都派发
-        ``MOVE_AFTER``——主公是**存活角色**，"失去最后的手牌 / 装备区里的一张牌"这类
-        钩子按规则必须被问。
+        （帧外临时帧会把 ``frame_id`` 记成 0，打翻既有基准）。三区仍各记一条
+        ``card_move``，但**整批登记进同一条操作**（bug-batch-2026q6 票 10）：全部落地之后
+        只派发一次 ``MOVE_AFTER``——主公是**存活角色**，"失去最后的手牌 / 装备区里的一张牌"
+        这类钩子按规则必须被问，但"一次性失去多张"的钩子（【弘援】② 一类）只该看一次事件。
 
         **重入按"定格的分组 + 游标"续搬**（:data:`_LORD_PENALTY_GROUPS` /
         :data:`_LORD_PENALTY_MOVED`）：钩子提问会让本步挂起、应答后整步重入；而钩子
         可能已经在结算中途把牌摸回主公手里（【连营】就是），所以"要弃哪些牌"必须定格在
         首次进入的那一刻，搬的进度也必须记在帧私有里。续跑把同一组再交进来时，搬牌本身
-        由 :data:`_OPERATION_CURSOR` 的重入判据挡掉（"这次移动已经搬完"）。
+        由 :data:`_OPERATION_CURSOR` 的重入判据挡掉（"这次移动已经搬完"）；整批的派发
+        挂起时，游标由 :meth:`end_operation` 消费，不重派发。
         """
         groups = frame.data.get(_LORD_PENALTY_GROUPS)
         if groups is None:
@@ -3321,6 +3323,8 @@ class Engine:
             groups = tuple(found)
             frame.data[_LORD_PENALTY_GROUPS] = groups
         moved = int(frame.data.get(_LORD_PENALTY_MOVED, 0))
+        # 整批 = 一条操作、一次派发（票 10）：逐区的 delta / 坐标不变。
+        self.begin_operation(None, lord, frame=frame)
         while moved < len(groups):
             _source_ref, card_ids = groups[moved]
             control = self.move_in_frame(
@@ -3335,7 +3339,7 @@ class Engine:
                 return "stay"
             moved += 1
             frame.data[_LORD_PENALTY_MOVED] = moved
-        return None
+        return self.end_operation(frame=frame)
 
     def _reward_killer_draws(self, frame: Frame, killer: int) -> Control:
         """杀死反贼的奖惩摸牌：与摸牌阶段**同一原语、同一洗牌子流**（票 14 §5）。

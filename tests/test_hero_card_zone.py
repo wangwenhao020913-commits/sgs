@@ -62,6 +62,7 @@ from sgs.state import (
     MoveReason,
     Pass,
     QueryKind,
+    SelectCards,
     SelectOptions,
     UseCard,
     Zone,
@@ -1447,3 +1448,99 @@ def test_suppression_does_not_touch_the_hero_card_zone() -> None:
 
     assert state.hero_zone(0, QIANXUN_ZONE) == (0, 1), "失效不清区"
     assert state.player(0).hand == []
+
+
+# ---------------------------------------------------------------------------
+# ⑥ 跨区一次放置（bug-batch-2026q6 票 10）
+# ---------------------------------------------------------------------------
+
+
+def test_pojun_cross_zone_placement_is_one_operation_and_keeps_the_zone_visible() -> None:
+    """票 10：破军把目标"手牌 + 装备区"一次扣到武将牌上 = **一条操作、一次 MOVE_AFTER**。
+
+    目标 = 界陆逊（本局唯一的 ``MOVE_AFTER`` 提供者是它的【连营】）：旧实现按来源区各派发
+    一次，记录流里就有两条含目标牌的 ``MOVE_AFTER``。本用例同时钉住：两个来源区仍各一条
+    ``card_move``（手牌 → 装备区）、两张牌按该次序落进同一个区、在武将牌上**带牌面可见**，
+    并在当前回合结束时整批按原序还回目标手里。
+    """
+    slash = cards_of_type(PACK, "slash")[0]
+    hand_card = cards_of_type(PACK, "dodge")[0]
+    armor = cards_of_type(PACK, "eight_diagrams")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="xusheng_mobile", hand=(slash,)),
+            SeatSpec(hero=JIE_LUXUN, hp=3, hp_max=3, hand=(hand_card,), equip=(armor,)),
+        ],
+        deck=deck_excluding(PACK, slash, hand_card, armor),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine = Engine.from_state(state, seed=7)
+    key = hero_card_zone_key(VICTIM, XUSHENG_POJUN)
+
+    def user(query):
+        if query.kind == QueryKind.PLAY_PHASE:
+            action = _find(
+                query,
+                lambda a: isinstance(a, UseCard) and a.card.card_id == slash,
+            )
+            if action is not None:
+                return action
+            return _find(query, lambda a: isinstance(a, EndPhase))
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == XUSHENG_POJUN:
+            return _activate(query, XUSHENG_POJUN)
+        if query.kind == QueryKind.SELECT_CARDS:
+            return _find(
+                query,
+                lambda a: isinstance(a, SelectCards) and len(a.picks) == len(query.slots),
+            )
+        return None
+
+    players = [Scripted(user), _victim_script(engine)]
+    run_until(
+        engine,
+        players,
+        lambda e: ran_timing(e, Timing.RESOLVE_AFTER_END)
+        and bool(state.hero_zone(VICTIM, key)),
+    )
+
+    assert state.hero_zone(VICTIM, key) == (hand_card, armor), (
+        "手牌组在前、装备组在后，整批落进同一个区"
+    )
+    placement = _hero_deltas(engine, VICTIM)
+    assert [
+        (record.from_zone.zone, tuple(card.card_id for card in record.cards))
+        for record in placement
+    ] == [
+        (Zone.HAND, (hand_card,)),
+        (Zone.EQUIP, (armor,)),
+    ], "仍按来源区各一条 card_move"
+    slots, ids = engine.selection_face(VICTIM, (ZoneRef(Zone.HERO, VICTIM, key),))
+    assert all(slot.card is not None for slot in slots), "武将牌上的牌带牌面可见"
+    assert tuple(ids) == (hand_card, armor), "可见面按区内的牌序铺开"
+    dispatches = [
+        record
+        for record in engine.records
+        if record.kind == "timing"
+        and record.timing is Timing.MOVE_AFTER
+        and any(card.card_id in {hand_card, armor} for card in record.cards)
+    ]
+    assert len(dispatches) == 1, "整批一次 MOVE_AFTER 派发（旧实现按来源区派发两次）"
+
+    run_until(
+        engine,
+        players,
+        lambda e: any(
+            record.kind == "delta"
+            and record.delta_type == "card_move"
+            and record.from_zone.zone is Zone.HERO
+            and record.to_zone.zone is Zone.HAND
+            for record in e.records
+        ),
+    )
+
+    assert state.hero_zone(VICTIM, key) == ()
+    assert list(state.player(VICTIM).hand)[:2] == [hand_card, armor], (
+        "当前回合结束整批归还，原序不变（其后是目标自己摸牌阶段的两张）"
+    )
