@@ -20,11 +20,25 @@ from sgs.effects import CarrierKind
 from sgs.engine import Engine
 from sgs.skills import Hook, MoveStep, SkillDef, move_event
 from sgs.skills import catalog as catalog_module
-from sgs.skills.move_after import character_deltas
+from sgs.skills.move_after import (
+    character_deltas,
+    hand_loss,
+    hand_loss_cards,
+    loses_card,
+    lost_cards,
+)
+from sgs.skills.virtual import transformed_card
 from sgs.state import MoveReason, Phase, Zone, ZoneRef
 from sgs.timing import Timing
 
-from support import SeatSpec, build_state, cards_of_type, deck_excluding
+from support import (
+    PassPlayer,
+    SeatSpec,
+    build_state,
+    cards_of_type,
+    deck_excluding,
+    run_queries,
+)
 
 PACK = load_content_pack(deck_profile="standard_108")
 
@@ -40,7 +54,7 @@ def _inject_capture(captured: list) -> object:
     def handler(host, frame):  # noqa: ANN001 - 钩子协议
         event = move_event(frame)
         if event is not None and event.operation is not None:
-            captured.append(event.operation)
+            captured.append(event)
         return None
 
     definition = SkillDef(
@@ -100,7 +114,7 @@ def test_facts_group_each_character_by_zone_and_keep_judge_zone_as_a_fact():
         restore()
 
     assert captured, "钩子跑过（对照）"
-    operation = captured[0]
+    operation = captured[0].operation
     delta = operation.by_uid(0)
     assert delta is not None
     zones = {group.zone for group in delta.lost}
@@ -145,7 +159,7 @@ def test_facts_include_what_each_character_gained():
     finally:
         restore()
 
-    operation = captured[0]
+    operation = captured[0].operation
     giver = operation.by_uid(0)
     taker = operation.by_uid(1)
     assert giver is not None and taker is not None
@@ -182,7 +196,7 @@ def test_facts_follow_uid_not_seat():
         state.players[0].uid = first_uid
         state.players[1].uid = second_uid
 
-    operation = captured[0]
+    operation = captured[0].operation
     # 座位 0 现在住着 uid = second_uid 的那个人。
     assert operation.by_uid(second_uid) is not None, "事实按 uid 归位，不按座位"
     assert operation.by_uid(first_uid) is None, "座位 0 的旧身份不该拿到这条事实"
@@ -207,3 +221,90 @@ def test_character_deltas_is_the_same_layer_the_engine_fills():
     facts = character_deltas(state, steps)
     assert len(facts) == 1 and facts[0].uid == 0
     assert facts[0].judged_lost and facts[0].judged_lost[0].card_id == hand
+
+
+# ---------------------------------------------------------------------------
+# 票 11：事实层的 judged_lost 与 loses_card 同源（used_card_id 传进 character_deltas）
+# ---------------------------------------------------------------------------
+
+
+def _hand_engine(
+    *, hand: tuple[int, ...], equip: tuple[int, ...] = ()
+) -> Engine:
+    """两座位局：座位 0 手牌 / 装备按参数摆好，出牌阶段。"""
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hand=hand, equip=equip), SeatSpec(), SeatSpec()],
+        deck=deck_excluding(PACK, *hand, *equip),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    return Engine.from_state(state, seed=1)
+
+
+def _capture_use(engine: Engine, card, *, targets: tuple[int, ...] = ()) -> list:
+    """真走一次 ``Engine.start_use``，返回这次使用派发捕获的 ``MOVE_AFTER`` 事件。"""
+    captured: list = []
+    restore = _inject_capture(captured)
+    try:
+        engine.grant_skill(0, CAPTURE)
+        engine.start_use(card, source=0, targets=targets)
+        run_queries(
+            engine,
+            [PassPlayer() for _ in range(len(engine.state.players))],
+            lambda candidate: bool(captured),
+        )
+    finally:
+        restore()
+    assert captured, "使用链派发过 MOVE_AFTER"
+    return captured
+
+
+def test_judged_lost_and_loses_card_agree_when_a_hand_equipment_card_is_used():
+    """使用装备牌：``judged_lost`` 与 ``loses_card`` 同源（票 11 修 used_card_id 传递）。
+
+    此前事实层没拿到 ``used_card_id``，把「手牌 → 处理区 → 自己装备区」这张装备牌算进
+    ``judged_lost``，而 ``loses_card`` 按 2026-12-08 的既有专有规则答"不算失去" ⇒ 弘援②
+    （读 ``judged_lost``）与 ``loses_card`` 对同一次使用给出相反答案。``hand_loss`` 是
+    「失去最后一张手牌」的另一读法：牌确实离开手牌区 ⇒ 为真。
+    """
+    armor = _cards("eight_diagrams")[0]
+    engine = _hand_engine(hand=(armor,))
+    event = _capture_use(engine, engine.state.card(armor))[0]
+    delta = event.operation.by_uid(0)
+    assert delta is not None
+    assert not loses_card(event, 0), "既有裁定：使用装备牌不算失去"
+    assert lost_cards(event, 0) == ()
+    assert delta.judged_lost == (), "事实层与 loses_card 同源（used_card_id 传进去了）"
+    assert hand_loss(event, 0), "hand-loss 另一读法：牌离开了手牌区"
+    assert [card.card_id for card in hand_loss_cards(event, 0)] == [armor]
+
+
+def test_judged_lost_keeps_only_the_replaced_equipment_when_the_new_one_is_used():
+    """顶替：``lost_cards`` 数旧装备，``judged_lost`` 必须给出同一批（新装备不算失去）。"""
+    old, new = _cards("eight_diagrams")[0], _cards("renwang_shield")[0]
+    engine = _hand_engine(hand=(new,), equip=(old,))
+    event = _capture_use(engine, engine.state.card(new))[0]
+    delta = event.operation.by_uid(0)
+    assert delta is not None
+    assert loses_card(event, 0), "顶替：被顶掉的旧装备算失去"
+    assert [card.card_id for card in lost_cards(event, 0)] == [old]
+    assert [card.card_id for card in delta.judged_lost] == [old], (
+        "judged_lost 只数旧装备；新装备是「使用装备牌」，与 loses_card 同源不算"
+    )
+    assert [card.card_id for card in hand_loss_cards(event, 0)] == [new], (
+        "hand-loss 数的是离手的新装备"
+    )
+
+
+def test_judged_lost_counts_an_equipment_card_used_as_a_slash():
+    """装备牌被当【杀】用出去照算失去：``used_card_id`` 是虚拟牌，不吞实体来源牌。"""
+    armor = _cards("eight_diagrams")[0]
+    engine = _hand_engine(hand=(armor,))
+    card = transformed_card(engine.state, (armor,), "slash")
+    event = _capture_use(engine, card, targets=(1,))[0]
+    delta = event.operation.by_uid(0)
+    assert delta is not None
+    assert loses_card(event, 0), "转出的【杀】落点在弃牌堆"
+    assert [item.card_id for item in lost_cards(event, 0)] == [armor]
+    assert [item.card_id for item in delta.judged_lost] == [armor]

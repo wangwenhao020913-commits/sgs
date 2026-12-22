@@ -7473,6 +7473,12 @@ class Engine:
         手牌"是事件时点的事实（用户 2026-12-12 的【缔盟】报障）。
         """
         first = cursor.steps[0]
+        # 使用链的承载帧带 `card`（被使用的那张）；其余操作这里是 None。
+        used_card_id = (
+            getattr(frame.data.get("card"), "card_id", None)
+            if frame is not None
+            else None
+        )
         return MoveEvent(
             cards=first.cards,
             from_zone=first.from_zone,
@@ -7486,13 +7492,11 @@ class Engine:
                 cause=cursor.cause,
                 actor=cursor.actor,
                 moves=tuple(cursor.steps),
-                # 使用链的承载帧带 `card`（被使用的那张）；其余操作这里是 None。
-                used_card_id=(
-                    getattr(frame.data.get("card"), "card_id", None)
-                    if frame is not None
-                    else None
+                used_card_id=used_card_id,
+                # 事实层与 loses_card 同源（票 11）：used_card_id 也传进 judged_lost。
+                facts=character_deltas(
+                    self.state, tuple(cursor.steps), used_card_id=used_card_id
                 ),
-                facts=character_deltas(self.state, tuple(cursor.steps)),
             ),
         )
 

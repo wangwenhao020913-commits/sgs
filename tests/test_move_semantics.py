@@ -39,6 +39,8 @@ from sgs.skills.move_after import (
     MoveOperation,
     MoveStep,
     gains_card,
+    hand_loss,
+    hand_loss_cards,
     loses_card,
     lost_cards,
 )
@@ -304,6 +306,97 @@ def test_only_hand_and_equipment_lose_cards() -> None:
         for target in ((Zone.DISCARD, None), (Zone.HAND, OTHER), (Zone.HAND, ME)):
             assert not loses_card(_move(source, target), ME), (source, target)
 
+
+# ---------------------------------------------------------------------------
+# 「失去最后一张手牌」另一个读法：hand-loss（票 11）
+# ---------------------------------------------------------------------------
+
+
+def test_hand_loss_is_a_card_leaving_the_hand_zone_even_when_it_lands_in_my_equipment() -> None:
+    """**hand-loss = 牌离开手牌区**；它比 `loses_card` 宽，二者不能互相顶替（票 11）。
+
+    使用装备牌的真实链「手牌 → 处理区 → 自己的装备区」：`loses_card` 按 2026-12-08 的
+    既有专有规则答"不算失去"（润微 / 明哲 / 屯田 / 弘援 的裁定保持），但牌**确实离开了
+    手牌区** ⇒ `hand_loss` 答"算"（凶变② / 连营 / 空城公告一类读这一格）。
+    """
+    armor = CardRef(card_id=211, type="eight_diagrams", name="八卦阵", slot=SlotKind.ARMOR)
+    used = _operation(
+        (armor, (Zone.HAND, ME), (Zone.PROCESSING, None), MoveReason.USE),
+        (armor, (Zone.PROCESSING, None), (Zone.EQUIP, ME), MoveReason.PUT),
+        used=armor,
+    )
+    assert not loses_card(used, ME), "既有裁定：使用装备牌不算失去牌"
+    assert loses_card(used, ME) is False
+    assert hand_loss(used, ME), "牌离开过手牌区 ⇒ hand-loss"
+    assert hand_loss_cards(used, ME) == (armor,)
+
+
+def test_hand_loss_of_a_replacement_is_the_new_card_not_the_old_equipment() -> None:
+    """顶替：`loses_card` 数**旧装备**、`hand_loss` 数**新装备**（从手牌离开的那张）。
+
+    两条读法按**来源区**分工：新装备的来源是手牌 ⇒ hand-loss；旧装备的来源是装备区 ⇒
+    只进 `loses_card`。一次操作里两张牌不会互相吞掉（票 11 的「使用最后一张装备牌含顶替」）。
+    """
+    old, new = (
+        CardRef(card_id=311, type="chitu", name="赤兔", slot=SlotKind.HORSE_OFFENSE),
+        CardRef(card_id=312, type="dawan", name="大宛", slot=SlotKind.HORSE_OFFENSE),
+    )
+    event = _operation(
+        (new, (Zone.HAND, ME), (Zone.PROCESSING, None), MoveReason.USE),
+        (old, (Zone.EQUIP, ME), (Zone.DISCARD, None), MoveReason.LOSE),
+        (new, (Zone.PROCESSING, None), (Zone.EQUIP, ME), MoveReason.PUT),
+        used=new,
+    )
+    assert lost_cards(event, ME) == (old,), "既有裁定：只有被顶掉的旧装备算失去"
+    assert hand_loss_cards(event, ME) == (new,), "从手牌离开的是新装备"
+    assert hand_loss(event, ME)
+
+
+def test_hand_loss_reads_every_reason_a_card_leaves_the_hand() -> None:
+    """hand-loss **不按移动原因过滤**：用 / 弃 / 给 / 被拿走 / 重铸 / 上装备都算。"""
+    card = CardRef(card_id=411, type="slash", name="杀")
+    events: dict[str, MoveEvent] = {
+        "使用非装备牌": _operation(
+            (card, (Zone.HAND, ME), (Zone.PROCESSING, None), MoveReason.USE),
+            (card, (Zone.PROCESSING, None), (Zone.DISCARD, None), MoveReason.USE),
+        ),
+        "重铸": _operation((card, (Zone.HAND, ME), (Zone.DISCARD, None), MoveReason.REFORGE)),
+        "弃置": _operation((card, (Zone.HAND, ME), (Zone.DISCARD, None), MoveReason.DISCARD)),
+        "交给别人": _operation((card, (Zone.HAND, ME), (Zone.HAND, OTHER), MoveReason.PUT)),
+        "被顺手牵羊拿走": _operation((card, (Zone.HAND, ME), (Zone.HAND, OTHER), MoveReason.LOSE)),
+        "直接置入自己的装备区": _operation(
+            (card, (Zone.HAND, ME), (Zone.EQUIP, ME), MoveReason.PUT)
+        ),
+        "谦逊扣牌": _operation((card, (Zone.HAND, ME), (Zone.HERO, ME), MoveReason.LOSE)),
+    }
+    for name, event in events.items():
+        assert hand_loss(event, ME), f"{name}：牌离开了手牌区 ⇒ hand-loss"
+        assert hand_loss_cards(event, ME) == (card,), name
+
+
+def test_hand_loss_ignores_reordering_a_card_inside_the_hand_and_foreign_cards() -> None:
+    """手牌区内重排不算 hand-loss；不是从**我的手牌区**离开的也不算。"""
+    card = CardRef(card_id=412, type="peach", name="桃")
+    assert not hand_loss(_move((Zone.HAND, ME), (Zone.HAND, ME)), ME), "手牌区内重排不算"
+    assert hand_loss(_move((Zone.HAND, ME), (Zone.DISCARD, None)), ME), (
+        "直接构造的单步载荷（无 operation）也读同一判据"
+    )
+    for source in (
+        (Zone.EQUIP, ME),
+        (Zone.JUDGE, ME),
+        (Zone.HERO, ME),
+        (Zone.PROCESSING, None),
+        (Zone.HAND, OTHER),
+    ):
+        for target in ((Zone.DISCARD, None), (Zone.HAND, OTHER), (Zone.EQUIP, OTHER)):
+            assert not hand_loss(_move(source, target), ME), (source, target)
+    # 一张手牌**同一次操作里又回到自己手牌**：它离开过手牌区，hand-loss 仍成立；是否
+    # "最后一张手牌"由调用方叠 `hand_count_after` 判，两个判据不混。
+    back = _operation(
+        (card, (Zone.HAND, ME), (Zone.PROCESSING, None), MoveReason.USE),
+        (card, (Zone.PROCESSING, None), (Zone.HAND, ME), MoveReason.PUT),
+    )
+    assert hand_loss_cards(back, ME) == (card,)
 
 
 def test_a_counting_skill_still_passes_the_trigger_gate() -> None:
