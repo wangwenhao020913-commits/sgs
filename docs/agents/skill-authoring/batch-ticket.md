@@ -141,7 +141,7 @@ Human: 待（收口前改成 `过` 或 `不适用:<理由>`；见 `docs/agents/m
 - [ ] `src/sgs/data/loader.py` 扩展包元组**末位**追加（位置一改，固定种子的配将就动）
 - [ ] `src/sgs/skills/<hero>.py` + `catalog.py` 末尾晚 import + `*<pack>_skill_definitions()`
 - [ ] 技能要"记住一件事"（`skill_state` 位段）⇒ 登记 `tests/test_hero_skill_state_bits.py` 的
-      `_BITS` 一行，并从**下一个空位**起（今天 118；`shapes-registry.md` §3 有指针）——位段撞号不会报错，
+      `_BITS` 一行，并从**下一个空位**起（以 `tests/test_hero_skill_state_bits.py` 的 `_BITS` 尾注为准；`shapes-registry.md` §3 有指针）——位段撞号不会报错，
       只会让"该记住的事"在某个时刻被静默抹掉
 - [ ] `tools/sgs_web/descriptions.json` 每条技能一条（缺了前端印 id）
 - [ ] `tests/test_hero_card_zone.py` 放置技能登记表（放置类技能）
@@ -165,6 +165,9 @@ Human: 待（收口前改成 `过` 或 `不适用:<理由>`；见 `docs/agents/m
 
 - [ ] `ai-adaptation.md` §1 六条逐条写：`SKILL_VALUES`（常量档的说明必须写「不读任何字段」）、
       `_COVERAGE_CASES`、`tests/test_ai_cases.py` 回归、信息通道变则 §3.2 读点表一起改
+- [ ] **改了既有技能的 hook 时机** ⇒ 该技能的 A 行地址失效：同票在
+      `src/sgs/agents/weights_data.py` 重寻址对应 `a|hero...|…` 行（先确认是不是死键），并在
+      `docs/agents/ai-versions.md` 记账；没有测试 / parity 会替你报警（`ai-adaptation.md` §3.4）
 - [ ] `tests/test_card_family_sites.py`（新判族站点：该拦 / 不该拦各一条）
 - [ ] `tests/test_m5_no_leak.py`（新 delta / 新可见性通道：公开区与仍隐藏的区各一条）
 

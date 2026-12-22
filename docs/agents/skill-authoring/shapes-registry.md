@@ -27,7 +27,7 @@
 - **人读的总表** = `src/sgs/skills/hero_bingshi_shi.py` 的模块 docstring（位段归属 + 教训）；
 - **机械真源** = `tests/test_hero_skill_state_bits.py` 的 `_BITS`（AST 扫源码 ↔ 登记表双向核对 +
   两两不重叠 + 只许阶段掩码自己的分量落进 `_PHASE_STATE_MASK`）。**新增一条"要记住一件事"的
-  技能位就必须登记一行**，否则审计红；下一段的起点写在那张表尾注里（今天 **129**）。
+  技能位就必须登记一行**，否则审计红；下一段的起点以那张表的 `_BITS` 尾注为准（不在这里抄数字）。
 
 为什么这条要单列：位段挑错不会报错，只会让"该记住的事"在某个时刻被静默抹掉（用户 2026-12-07
 实机报障：锋藏占 bit 0 ⇒ 任意一名角色进出牌阶段就清空，"① 翻面后永不降级、② 误判没用手牌"，
@@ -44,20 +44,21 @@
 | `PHASE_JUDGE` | **判定阶段开始时**（doudizhu 票 07：斗地主地主【飞扬】`mode.doudizhu.feiyang` = 首个载体）：`src/sgs/engine/game.py:_phase_judge` 的入口改走 `_dispatch_phase_body(Timing.PHASE_JUDGE, "phase_judge")`（惰性：没有注册在该时机上的实例时只落原来那一条时机记录，**记录流逐字节不变**；有钩子时在**任何判定结算之前**给它一次机会）。帧 `source` = 当前回合角色（`actor=_TURN_SEAT`），`judge_entered` 在派发完成之后才置真 ⇒ 钩子可提问、可 `"stay"` 原地续跑；判定阶段自循环的重入（判完一张回来收尾）不重发本时机。被【神速】跳过的判定阶段**整段不存在**（连时机记录都不发、判定区的牌保留）⇒ 挂在这里的钩子不触发 |
 | `PHASE_DRAW` | 摸牌阶段（英姿、突袭、裸衣、恂恂） |
 | `PHASE_DISCARD_START` | 弃牌阶段开始（克己） |
-| `PHASE_DISCARD_END` | **弃牌阶段结束时**（神周瑜移动版【琴音】= 首个载体，huo-shenzhouyu-mobile 票 03）：与 `PHASE_FINISH` 同一条惰性派发（`_dispatch_phase_body`）；帧私有 `discard_phase_hand_discards` = 本阶段弃牌步实际弃置的手牌数，钩子条件读它 |
+| `PHASE_DISCARD_END` | **弃牌阶段结束时**（神周瑜移动版【琴音】= 首个载体，huo-shenzhouyu-mobile 票 03）：与 `PHASE_FINISH` 同一条惰性派发（`_dispatch_phase_body`）；帧私有 `discard_phase_hand_discards` = 本阶段弃牌步实际弃置的手牌数，钩子条件读它。**本时机派发前先关「本阶段」弃置计数窗口**（整肃鸣止先例）：奖励摸牌触发的额外弃置仍是 `MoveReason.DISCARD`，但不算弃牌阶段内（bug-batch-2026q6 票 08） |
 | `PHASE_DRAW_END` | **摸牌阶段结束时**（神诸葛亮【七星】② = 首个载体，huo-shenzhugeliang 票 03）：`_phase_draw_end` 改走 `_dispatch_phase_body`（惰性：没有注册实例时只落一条时机记录，记录流不变）。被【兵粮寸断】跳过的摸牌阶段**不经过本步** ⇒ 这个时点整段不存在、挂在上面的技能不触发 |
 | `PHASE_FINISH` | 结束阶段（闭月、观星二段、诛害、勤学二段） |
-| `PHASE_FINISH_END` | **结束阶段结束时**（马良【自书】① = 首个载体，bug-batch-2026q6 票 02）：派发点 = `Engine._phase_finish_end`，排在 `PHASE_FINISH` 之后、`TURN_END` 之前；**惰性**（没有注册在该时机上的实例时连时机记录都不落，47 条标准金录像逐字节不变）。牌面「其他角色的结束阶段结束时」与「回合结束时」是两个时点 |
+| `PHASE_FINISH_END` | **结束阶段结束时**（马良【自书】① = 首个载体，bug-batch-2026q6 票 02）：派发点 = `Engine._phase_finish_end`，排在 `PHASE_FINISH` 之后、`TURN_END` 之前；**惰性**（没有注册在该时机上的实例时连时机记录都不落，47 条标准金录像逐字节不变）。牌面「其他角色的结束阶段结束时」与「回合结束时」是两个时点。**写入窗口**（「回合外获得牌」在这个时点之前才打标）读 `src/sgs/state/models.py:finish_phase_end_window_open`；`TURN_END` 的归还（典型 =【破军】）在窗口之后、阵亡 / 翻面跳过结束阶段时窗口永不到来（`_turn_after_end` 先置真） |
 | `PHASE_PLAY_START` | **出牌阶段开始时**（yijiang-2014-round2 票 20：【激将】的机械锁 = 首个载体）：`_phase_play_start` 改走 `_dispatch_phase_body`（惰性：没有注册实例时只落一条时机记录，**记录流逐字节不变**——它此前只记时机、从不派发）。帧 `source` = 当前回合角色（`actor=_TURN_SEAT`），故"这是**我的**出牌阶段"读 `source == MATCH_OWNER_KEY`。**复位段（阶段位 / `slash_in_play_phase` / 上一张牌 / 诈降 / 天义）每次进本步都无条件跑**，本步**没有**"只跑一次"的闸（与 `TURN_START` 的 `turn_start_reset` 不同）⇒ 挂在这里的钩子不许依赖「本阶段」事实：会提问（挂起）的钩子一挂起，续跑就是**重入本步**、复位段再跑一遍，把这次钩子刚落下的这些事实抹掉。要让本时机能安全承载提问型钩子，先给复位段加一把「复位只跑一次」的闸（那是引擎语义改动，另开票，别在技能票里顺手加）。被【乐不思蜀】跳过时**本步照进**（复位照样跑），只是不派发 ⇒ 这个时点整段不存在、挂在上面的技能不触发 |
 | `PHASE_PLAY_END` | **出牌阶段结束时**（韬·曹操【倡义】= 首个载体，tao-caocao 票 02）：`_phase_play_end` 改走 `_dispatch_phase_body`（惰性：没有注册实例时只落一条时机记录，记录流不变）。**"本阶段"作用域的清理排在本步之后**；被【乐不思蜀】跳过的出牌阶段**不经过本步** ⇒ 这个时点整段不存在、挂在上面的技能不触发（与【兵粮寸断】跳摸牌阶段的 `PHASE_DRAW_END` 同一口径） |
 | `TURN_END` | 回合结束（博图；势钟会【肆恣】= 每个座位的回合末都结算的**强制**段——先摸后失、按座位环失体力，帧私有游标保证重入不重复） |
+| `TURN_AFTER_END` | **回合结束后**（马良【自书】的标记清扫 = 首个钩子载体，bug-batch-2026q6 票 13）：`src/sgs/engine/game.py:_turn_after_end` 走 `_dispatch_phase_body`，帧外、可提问、可 `"stay"`；有载体才建帧，无载体只落原记录（惰性）。**被翻面跳过的回合不发时机记录（`emit_record=False`），但仍派发钩子**——挂在它上面的簿记段不因跳过丢失（自书标记在当前回合末清扫）。与 `TURN_END` 分工：`TURN_END` 在回合末清理之前，本时机在清【酒】/【裸衣】/失效与归还放置区等收尾之后 |
 | `DAMAGE_TAKE` | 受到伤害时（**风包【狂骨】的距离定格**：造伤后的效果要按「扣减体力前」的场况判，而濒死 / 死亡结算夹在两者之间——死者的装备技 / 义从类距离修饰器已不再解析，现算会低估 1。它是扣减体力前**最后一个派发点**） |
 | `DAMAGE_BEFORE_START` / `DAMAGE_START` | **伤害结算开始前 / 开始时**（L7 的 0) / 1) 两步；yijiang-2011-xusheng-chunhua 票 90 解封，首个载体 = 张春华【绝情】。派发点 = `src/sgs/engine/steps.py:damage_before_start` / `damage_start`（`DAMAGE_STEPS` 的前两步），**惰性**：没有注册实例时连一条记录都不落。**这是唯一能"整段改写伤害事件"的挂点**——钩子写 `damage_rewritten` + `damage_replacement_amount`（两个帧私有槽，见 `src/sgs/state/models.py:DAMAGE_REWRITTEN_KEY`），引擎会跳过本帧其余步骤、另压一条 `LIFE_DECREASE` 帧（无来源、不碰护甲、不 `note_damage_*`、不传导）。它**不是** `Tag.PREVENTED`：防止是"数值减为 0、事件仍在"（规则 §4.14 L396–L401）。金额取 `src/sgs/effects/modifiers.py:damage_base_amount`（`伤害值基数`，不含"造成伤害时 / 受到伤害时 +N"） |
 | `DAMAGE_DEAL` | **造成伤害时**（L7.3 = 规则 §4.14 的时机 2)）：派发点 `src/sgs/engine/steps.py:damage_deal`（`actor` = 伤害来源；本帧逐点的四个帧私有键在这里重置）。官方规则集第四章把「造成伤害时❶/❷」定为**每次伤害事件能发动一次**。首个**武将**载体 = 马谡【制蛮】（yijiang-2011-chengong-masu 票 02：防止此伤害 + 获得其场上的一张牌）；装备侧既有【寒冰剑】/【麒麟弓】 |
-| `DAMAGE_AFTER_TAKE` | 受到伤害后（奸雄、反馈、遗计、刚烈、忘隙、耀武）——**注意 `per_point`**。**纯表现段的首个加伤载体 = 势钟会【肆恣】**（bingshi-shi-zhonghui 票 09 窗口 1）：`forced=True` + `announce_only=True`，条件 = 窗口生效 ∧ 这次伤害的渠道牌是【杀】族（与 `DAMAGE_BASE_AMOUNT` 修饰器同一条判据），handler 只调 `host.announce_skill` ⇒ 公告的是「+1 已经烘进这次伤害的数值」，不改任何结算、不多落时机记录 |
-| `DAMAGE_AFTER_DEAL` | 造成伤害后（忘隙、潜心、狂骨）——**注意 `per_point`** |
+| `DAMAGE_AFTER_TAKE` | 受到伤害后（奸雄、反馈、遗计、刚烈、忘隙、耀武）——**注意 `per_point`**。**纯表现段的首个加伤载体 = 势钟会【肆恣】**（bingshi-shi-zhonghui 票 09 窗口 1）：`forced=True` + `announce_only=True`，条件 = 窗口生效 ∧ 这次伤害的渠道牌是【杀】族（与 `DAMAGE_BASE_AMOUNT` 修饰器同一条判据），handler 只调 `host.announce_skill` ⇒ 公告的是「+1 已经烘进这次伤害的数值」，不改任何结算、不多落时机记录。**被防止的伤害不派发本时机**（`src/sgs/engine/steps.py:damage_is_prevented`；bug-batch-2026q6 票 14） |
+| `DAMAGE_AFTER_DEAL` | 造成伤害后（忘隙、潜心、狂骨）——**注意 `per_point`**。**被防止的伤害同样不派发**（同上） |
 | `LIFE_DECREASE_AFTER` | 失去体力后（诈降；势钟会【挟志】读帧私有 `LIFE_DECREASE_HP_LOSS_KEY`，护甲全吸收 = 0 不触发、`per_point=False` 逐事件一次，票 10） |
-| `MOVE_AFTER` | 失去牌后（连营、枭姬、清俭） |
+| `MOVE_AFTER` | 失去牌后（连营、枭姬、清俭）。**两种「失去」读法**：`失去牌` = `src/sgs/skills/move_after.py:loses_card`（牌真正离开自己的手牌 / 装备区；上装备、使用装备牌不算），`失去手牌` = `src/sgs/skills/move_after.py:hand_loss`（牌离开过手牌区，去向不限，使用装备牌算）——两格不许互相顶替，定义见 `GLOSSARY.md`「失去手牌」。要判「这张牌为什么进弃牌堆」读 `GameState.last_discard_cause(card_id)`（`move_card` 记的 `EffectContext.discard_cause`；直接调用缺省 `other`），别拿 `MoveReason` 当答案（bug-batch-2026q6 票 11 / 01）。多角色 / 按角色 id 的事实读 `src/sgs/skills/move_after.py:character_deltas`（`judged_lost` 与 `loses_card` 同源，`used_card_id` 负责「使用装备牌不算失去」） |
 | `USE_CHOOSE_TARGET` | **使用牌时选择目标**（L4.1；规则 §17.4 的目标选择步）：这一问在`start_use` 之前、牌**仍在手里**，故它是"这一次使用 / 打出的是不是**手牌**"最可靠的读点。首个**武将簿记**载体 = 自制包·锋·司马懿【锋藏】②（`forced=True` + `bookkeeping=True`：只记"本轮用过手牌"，静默、不进玩家可见面；与 `PLAY_ON_PLAY` 同一份记账，两处都判**来源实体牌当时是否真在手里**，故转化牌按来源牌算、牌堆顶那几张不算） |
 | `USE_ON_USE` | 使用牌时（集智） |
 | `USE_DESIGNATE_TARGET` | **指定目标时**（规则 §17.4 的 ①，在「成为目标时」之前）。该时机**一次使用只派发一次**（`targets` 是整表，不像「成为目标时」那样逐目标循环）⇒ 需要逐目标效果的技能在 handler 里按目标数 / 游标自己推进。首个载体 = 谋攻篇-同包·谋刘赪【掠影】② / 【莺舞】②（`mou-gong-tong` 票 01） |
@@ -156,18 +157,20 @@ owner, skill_id)`（mou-gongsunzan 票 01 的框架票 F1；首个载体 = 谋�
 | `Player.hand_limit_bonus` | `src/sgs/engine/game.py:add_hand_limit_bonus` | `src/sgs/effects/actions.py:hand_limit` | 回合末清；「手牌上限+N」（通用派生量） |
 | `Player.permanent_hand_limit_bonus` | `src/sgs/engine/game.py:add_permanent_hand_limit_bonus` | 同上（两格相加） | **不清**；「手牌上限永久+N」 |
 | `Player.attack_range_bonus` | `src/sgs/engine/game.py:add_attack_range_bonus` | `src/sgs/effects/actions.py:attack_range` | **不清**；「攻击距离永久+N」 |
-| `Player.charge_cap_halvings` | `src/sgs/engine/game.py:reduce_charge_cap` | `src/sgs/skills/catalog.py:charge_cap`（⇒ `charge_capability` 的 `cap`） | **不清**（本局累计）；不是"加式"而是**派生上限的修正**：`cap = ceil(Σy / 2**k)`；座位组件仍是既有的「蓄力点：X/Y」（上限 0 不画），**不**声明 `SkillDef.badge`（谋刘备【章武】② 是首个写入者，mou-gong-zhi-mouliubei 票 03） |
+| `Player.charge_cap_halvings` | `src/sgs/engine/game.py:reduce_charge_cap` | `src/sgs/skills/catalog.py:charge_cap`（⇒ `charge_capability` 的 `cap`） | **不清**（本局累计）；不是"加式"而是**派生上限的修正**：`cap = ceil(Σy / 2**k) + bonus`（`bonus` 见下一行）；座位组件仍是既有的「蓄力点：X/Y」（上限 0 不画），**不**声明 `SkillDef.badge`（谋刘备【章武】② 是首个写入者，mou-gong-zhi-mouliubei 票 03） |
+| `Player.charge_cap_bonus` | `src/sgs/engine/game.py:increase_charge_cap` | 同上 | **不清**（本局累计）；**加在最终值上、不参与减半**：`cap = ceil(Σy / 2**k) + bonus`；负增量只管 bonus（压到 0 并夹点数），不改 `Σy` / `k`；不新增 delta / 公开字段（bingshi-qi-dengai 票 03，用户 2026-12-23 签 Q2 / Q5） |
 
-这三格技能级加式 + 蓄力上限修正都**不发 delta / 不进 `PlayerView` / 记录流**（回放按同一条
+这三格技能级加式 + 蓄力上限两个修正都**不发 delta / 不进 `PlayerView` / 记录流**（回放按同一条
 技能动作重建）。座位组件由 `tools/sgs_web/projection.py:seat_hero_tags` 的通用派生量段现算
 （次序：临时 → 永久手牌 → 永久攻击 → 登记表产物），**不**声明 `SkillDef.badge`——它不是
 某一条技能私有的事实。
 
 新增「手牌上限 +N」/「攻击范围 +N」的效果**一律**写那三格、走那两个读点，不要在技能层另算
 一份：攻击范围是目标合法性的共享入口（`check_targets` 与 13 处 `targets_within_attack_range`
-调用点都只读它），抄第二份就会漏站点。新增「蓄力点上限被修正」的效果**一律**写
-`charge_cap_halvings` + `reduce_charge_cap`：上限的唯一读点是 `charge_cap`，别在技能层自己
-乘除（`gain_charge` / `spend_charge` / `_trim_charge_pool` 都读同一个 `cap`）。
+调用点都只读它），抄第二份就会漏站点。新增「蓄力点上限被修正」的效果**一律**按方向写两个入口：减半 =
+`charge_cap_halvings` + `reduce_charge_cap`；加式 = `charge_cap_bonus` + `increase_charge_cap`。
+上限的唯一读点是 `charge_cap`，别在技能层自己乘除 / 相加（`gain_charge` / `spend_charge` /
+`_trim_charge_pool` 都读同一个 `cap`）。
 
 ### 3.4 询问种类 `QueryKind`
 
@@ -223,7 +226,7 @@ owner, skill_id)`（mou-gongsunzan 票 01 的框架票 F1；首个载体 = 谋�
 | 步骤 | 短名 | 用途 |
 |---|---|---|
 | `PickCards` | `cards` | 选牌（`lo`/`hi`/`zones`/`face`/`card_types`/`slot_kinds`/`suits`/`exclude_cards`；`suits` = **花色白名单**，sp8-liuyan 票 04 加：刘焉【立牧】/ 界【国色】的「一张方块牌」靠它把源牌步收窄，清单 / 校验器 / 执行器读同一份过滤） |
-| `PickSeats` | `seats` | 选角色（`pool` 可依赖前序答案） |
+| `PickSeats` | `seats` | 选角色（`pool` 可依赖前序答案）。**`lo` / `hi` 可以是 `SeatBound`**：int，或 `(state, frame, owner, 前序答案) -> int`；执行器 / 校验器 / 预览清单三处只读 `src/sgs/skills/flow.py:_seat_bounds` 这一份解析。`hi < lo` 响亮失败（不静默夹取）；牌名算出 0 个目标时该步不出现 / 清单 `StepPool.max = 0` 自动跳过（yijiang-2014-round2 票 18） |
 | `PickOption` | `option` | 闭集选项（`options` 可以是**可调用档**，按前序答案现算；`disabled` = **显示但不可选**的那几项（同形态的可调用档）⇒ 清单的 `StepPool.disabled` 让界面置灰、校验器拒收；`revealed` = 观看授予 ⇒ 选择型弹窗里牌面 + 选项同窗：韬·刘备【义起】的「看弃牌堆顶 x 张再选一种类型」是**一问**） |
 | `PickProvide` | `provide` | 选一张用于"提供"的牌（转化 / 提供者） |
 | `Arrange` | `arrange` | 排列（观星）；含它的流水线不下发预发动清单。规格可以是 `DeckTopArrange`（牌堆顶 / 底）或 `TwoRowArrange`（**两行交换**：具名行 + 定切分 + 不枚举候选 + 行内不调序；首个载体 = 神诸葛亮【七星】），后者见 §4.1 |
@@ -345,17 +348,12 @@ A 族的 `flow` 住在 `ActiveSkill` 声明上，钩子 / 接缝的 `flow` 住�
 **三条登记互不覆盖**（同一 id 的两条 `SkillDef` 会被 `CATALOG` 的字典推导静默覆盖，故
 "一条技能两半"必须挂在**同一条**声明上）。
 
-### 3.10 未落文档的框架能力（缺口登记）
+### 3.10 可用性判据与转化清单逐张置灰
 
-这三条**已经在代码里活着**，但 `开发文档/` 与 `docs/` 都没有对应记载——它们是"框架有心跳、
-文档没跟上"的登记，不是示范。写到它们时：(a) 读下面点名的符号；(b) 不许另写一份；(c) 语义
-有歧义就按 §4 的 **D1 停**、开裁定票。补齐后把该行挪进对应的 §3.x 表、本节删掉。
-
-| 能力 | 落点 | 状态 | 缺口 |
-|---|---|---|---|
-| 转化清单**逐张置灰**（源牌级 / 产物级） | `src/sgs/skills/heroes.py:unusable_transform_sources`、`src/sgs/skills/heroes.py:conversion_product_types`、`src/sgs/skills/heroes.py:conversion_sources_by_product`；判据共用 `src/sgs/effects/actions.py:check_usable` | 已实现（table-ux-overhaul 票 12） | 源牌级 = 这张源牌的**所有产物都不可用**才置灰，**灰的仍进 `options`**（同时进 `StepPool.disabled`）、不删行；产物级 = 牌名步按 `check_usable` 整条判（空城 ⇒【杀】灰、满血 ⇒【桃】灰） |
-| 座位步的**动态上下界** `SeatBound` | `src/sgs/skills/flow.py:SeatBound`、`src/sgs/skills/flow.py:_seat_bounds` | 已实现（yijiang-2014-round2 票 18 / P9） | `04` / `06` / 本文件都没有这一节；执行器 / 校验器 / 预览清单三处共读它，别各写一份。目标由牌名决定时 `lo=0` ⇒ 清单不下发该步、或标 `StepPool.max = 0` 自动跳过 |
-| 「这张牌此刻能不能用」`check_usable` | `src/sgs/effects/actions.py:check_usable`（`require_targets=` 两档） | 已实现（票 12 扩） | 新写同类判据**应当读它**，不许各自重写一份；语义口径未落文档 |
+| 能力 | 落点 | 判据 |
+|---|---|---|
+| 「这张牌此刻能不能用」`check_usable` | `src/sgs/effects/actions.py:check_usable`（`require_targets=` 两档） | **唯一判据**：`require_targets=True` = 时机 / 禁用 / 次数 / 目标池整条；`False` = 前三条（源牌级置灰用）。同一问句只许调它，不许在技能里另写一条使用校验链（table-ux-overhaul 票 12 签认） |
+| 转化技能清单**逐张置灰** | `src/sgs/skills/heroes.py:unusable_transform_sources`、`src/sgs/skills/heroes.py:conversion_product_types`、`src/sgs/skills/heroes.py:conversion_sources_by_product`；读取方 = `src/sgs/skills/flow.py:manifest` + 校验器 + 前端清单 | **源牌级** = 该源牌声明的**全部产物**都过不了 `check_usable(require_targets=False)` 才置灰；灰的**仍进 `options`**（同时进 `StepPool.disabled`）、**不删行**。**产物级** = 逐产物按 `check_usable` 整条判（空城 ⇒【杀】灰、满血 ⇒【桃】灰）；没合法目标就灰、源牌可保持亮。**目标级**由座位池 / 预览回答。只覆盖声明表单源（可变张数 / 多源组由 `groups` / 候选回答） |
 
 ### 3.11 显示组件登记表
 
@@ -366,7 +364,7 @@ A 族的 `flow` 住在 `ActiveSkill` 声明上，钩子 / 接缝的 `flow` 住�
 | 类别 | 落点 | 通道 | 可见性 | 今天谁在用 | 加一档要落齐哪几处 |
 |---|---|---|---|---|---|
 | **小窗口类** | 武将块上的常驻状态标签（`seat-view.js:fillHeroTags` → `.hero-tag` chip；没有标签整块隐藏） | `players[].hero_tags`，每项 `{tag, label[, parts][, card]}`：`label` 恒为纯文本，`parts` 只在需要**逐段上色**时出现（每段 `{text, tone?}`，`tone` ∈ `red` / `black`，取 `tools/sgs_web/display.py:SUIT_LABELS` 这唯一一份花色→颜色表），`parts` 的文本拼起来恒等于 `label`；`card` 只在**标签要附一张牌面**时出现（`display.card_payload` 的形状，悬停 = 与武将牌上的牌区**同一个** `showCardPreview`）；**不进** `PlayerView` / `PlayerPublic` / 记录流 | 公开 | 手牌上限+N（通用派生量，不属于任何一条技能）、**手牌上限永久+N / 攻击距离永久+N（票 03 的另两条通用派生量，与手牌上限+N 同一个投影函数、同一条刷新通道）**、裸衣两版、勤政、渐营两版、博图、父荫、雄乱、义绝、铁骑、武翊、**激将（mou-gong-zhi 票 01：欠着的「跳过出牌阶段」画在**被令的座位**上，`BadgeScope.TABLE` —— 整桌一次读位段，不是每座位问一遍）**、**义云（一条技能两条 spec：自己座位画记录的花色 / 目标座位画失效标记；`BADGE_PROVIDERS` 的值是一**组** spec）**、**连营（qunying 票 01：两条"下一张牌"待生效位合成一条标签「连营下一张牌：无限制 / 横置目标 / 无」，恒显）**、**舌剑（qunying 票 05：牌堆顶的牌对所有人可见 ⇒「舌剑：<点数><花色符号><牌名>」常驻，带 `card` 供悬浮卡面预览）**、**整肃（huangfusong 票 03 / zhujun 票 02：「整肃-擂进 / 变阵 / 鸣止」，挂在**标记持有者**的座位上——一枚任务一条 chip，授予者身上没有；zhujun 起声明在**标记自身效果**的定义上，不是授予技能的声明上）**、**智迟（yijiang-2011-chengong-masu 票 01：读 `Player.zhichi_active`，未生效不画、失去技能由 `SELF` 实例闸自动消失）**、**肆恣（bingshi-shi-zhonghui 票 09：「肆恣 X」= 剩余回合数，额外分支加「（额外）」；读技能侧的 `sgs.skills.active:sizi_window`，未激活不画）**、**挟志（bingshi-shi-zhonghui 票 10：「挟志：出杀次数 +N」= 永久加成的累计值，N=0 不画；读座位字段 `Player.xiezhi_slash_bonus` 的公开读口 `src/sgs/skills/hero_bingshi_shi.py:xiezhi_slash_bonus`；手牌上限那半由通用派生量「手牌上限永久+N」画一次，**不重复登记**）** | ① `BadgeKind` 加成员（闭集，`tests/test_web.py` 的审计用例写死成员集合，加成员必须同票改它）；② 声明面：A 族写 `ActiveSkill.badge`、L 族写 `PhaseBodySkill.badge`，其余声明直接写 `SkillDef.badge`；③ `sgs_web.projection.BADGE_PROVIDERS` 按 **skill id** 登记构造器（键集与"声明了 `badge` 的 skill id 集"**强制相等**——漏登 = 标签永远不出现，幽灵登记 = 画一条没人声明的东西）；**键可以是标记自身效果的定义 id**（zhujun 票 02：`hero.huangfusong.zhengjun_mark` / `hero.zhujun.houfeng_mark`）——那种标签画在**标记持有者**的座位上、由"这枚标记在不在"决定，且 `display.seat_display` 会按**同一条声明**把这类标记从 `players[].markers`（标记 chip）里过滤掉，故同一个任务不会在座位上出现两次（判据读 `CATALOG[marker.effect].badge`，不认技能名）；④ 需要上色时前端消费 `parts`；⑤ 票面 + `06`（§5「程序化约定与偏离一手」）登记 + 本表；⑥ **刷新通道**：`projection.PAYLOAD_KEYS` 的 `("player", "hero_tags")` 是 `fact`（`display_fact_values` 逐步骤采样、随 `display_facts` 下发）——**漏了它，标签只能在 `commitView`（= 下一次询问）才刷新**（ui-live-refresh 票 02 的报障就是它） |
-| **座位计点组件（蓄力点）** | 武将块上的常驻一格「蓄力点：X/Y」（`seat-view.js:chargeRow` → `.charge-row` / `.charge-tag`；上限为 0 时一个节点都不加） | `players[].charge` = `{points, cap} | null`，由 `projection.PAYLOAD_KEYS` 的 `("player", "charge")` 以 `fact` 通道逐步骤采样（`cadence="step"`）：`points` = `Player.charge_points`，`cap` = `sgs.skills.charge_capability` 现算的 Σy；**不进** `PlayerView` / 记录流（`PlayerPublic.charge_points` 是 `exclude`），变化另发 `charge_point` delta | 公开（座位卡上人人可见） | 谋诸葛瑾【弘援】（`ChargeDecl(1, 3, 1)`，zhugejin-sp-mou 票 00 / 02；`hero.mou_zhugejin.hongyuan`） | ① 数据侧 `HeroSkill.charge` + 代码侧 `SkillDef.charge`（加载期逐值对账，两半都必写）；② `Player.charge_points` + `charge_point` delta（公开面 ⇒ `_DELTA_PAYLOAD_RULES` 记 `PUBLIC`、`_DELTA_SUBJECT_FIELD` / `ENGINE_LEVEL_FACT_CLASSES` / `tests/test_m5_no_leak.py` 各登记一行）；③ 唯一两个写入口 `Engine.gain_charge` / `spend_charge`（同一道 `min(points, cap)` 夹取）+ 开局播种 `_seed_charge_pools`（无 delta）+ `grant_skill` / `_skill_gone` 的运行期调整；④ 目录查询 `sgs.skills.charge_capability`（明哲 ① 与"付不起"共用）；⑤ 本表的载荷键 + `PAYLOAD_KEYS` 刷新通道 + 前端一格；⑥ 票面 + 账本登记 + 本表。 |
+| **座位计点组件（蓄力点）** | 武将块上的常驻一格「蓄力点：X/Y」（`seat-view.js:chargeRow` → `.charge-row` / `.charge-tag`；上限为 0 时一个节点都不加） | `players[].charge` = `{points, cap} | null`，由 `projection.PAYLOAD_KEYS` 的 `("player", "charge")` 以 `fact` 通道逐步骤采样（`cadence="step"`）：`points` = `Player.charge_points`，`cap` = `sgs.skills.charge_capability` 现算的 `ceil(Σy / 2**k) + charge_cap_bonus`；**不进** `PlayerView` / 记录流（`PlayerPublic.charge_points` 是 `exclude`），变化另发 `charge_point` delta | 公开（座位卡上人人可见） | 谋诸葛瑾【弘援】（`ChargeDecl(1, 3, 1)`，zhugejin-sp-mou 票 00 / 02；`hero.mou_zhugejin.hongyuan`） | ① 数据侧 `HeroSkill.charge` + 代码侧 `SkillDef.charge`（加载期逐值对账，两半都必写）；② `Player.charge_points` + `charge_point` delta（公开面 ⇒ `_DELTA_PAYLOAD_RULES` 记 `PUBLIC`、`_DELTA_SUBJECT_FIELD` / `ENGINE_LEVEL_FACT_CLASSES` / `tests/test_m5_no_leak.py` 各登记一行）；③ 唯一两个写入口 `Engine.gain_charge` / `spend_charge`（同一道 `min(points, cap)` 夹取）+ 开局播种 `_seed_charge_pools`（无 delta）+ `grant_skill` / `_skill_gone` 的运行期调整；④ 目录查询 `sgs.skills.charge_capability`（明哲 ① 与"付不起"共用）；⑤ 本表的载荷键 + `PAYLOAD_KEYS` 刷新通道 + 前端一格；⑥ 票面 + 账本登记 + 本表。 |
 | **弹窗类** | 技能按钮 / 询问面打开的弹窗 | `SkillDef.appearance: AppearanceKind \| None` + `sgs_web.projection.APPEARANCE_BUILDERS`（按 **kind** 索引）：数据由技能自己写、组件只负责显示，接入层按它在"只读面 / 发动面"两条面上派生同一份**自见载荷** | 自见 | 化身（`AVATAR`，今天唯一成员；载荷里含别人的化身牌，故只发给持有者） | ① `AppearanceKind` 加成员（闭集审计按"一个成员恰一条构造器"核）；② 登记一条构造器 + 新增前端组件与对应弹窗模板（`modal.js:DIALOG_KINDS`）/ 技能按钮入口；③ 自见载荷是**新信息通道** ⇒ 过 `ai-adaptation.md` 的 checklist 与不泄露分类（非持有者的载荷要抹）；④ 票面 + 账本登记 + 本表；⑤ **刷新通道**：`projection.PAYLOAD_KEYS` 的 `("skill", "appearance")` 是 `fact`（整份替换语义）——组件数据由技能自己写、**不进记录流**，不登记这一行就是"化身界面要等到下一次询问才更新"（ui-live-refresh 票 02 的报障） |
 
 **第三类声明（不是新组件、不是新弹窗）**：`SkillDef.option_descriptions`（zhujun 票 03）——

@@ -355,7 +355,7 @@ bash tools/setup-dev.sh                                # 只在**新机器 / 换
 | 新机制（翻面 / 拼点 / 标记…） | 先 C1 停 → 架构缺口票 → 缺口落地那张票 | 落地后上一条自动接上；`Timing` 四轴计数由 `tests/test_timing.py` 对账 |
 | 新 UI 形态（新询问弹窗、新交互面） | 落地那张 UI 票 | 审计测试核"UI 触点表"引用的符号在 `tools/sgs_web/static/*.js` 里存在 |
 | 新**装载点 / 登记面**（声明级 `SkillDef.flow`、`register_activation`、`ACTIVATIONS` 这类"技能怎么被挂进引擎"的公共件） | 落地那张**框架**票 | 机械检查只覆盖"文档点名的 `文件:符号` 真的存在"（`tests/test_skill_authoring_docs.py`）；**"该不该有这一行"是判断题**，由评审的 Standards 轴 enforce——票 20 的 `SkillDef.flow` 就是漏在这里被评审抓到的 |
-| 票面的 **AI 打分登记**（打分档 / 锚 / 新 `Score.add` 项名） | 写技能票的人（`batch-ticket.md` 的「AI 打分登记」一节） | 机械面 = `tests/test_heuristic_ai.py` 的三向同步（漏条目即红）+ `tests/test_ai_features.py` 的键空间 / 锚 / 尾部追加；**票面缺这一节**只有评审抓得住 |
+| 票面的 **AI 打分登记**（打分档 / 锚 / 新 `Score.add` 项名） | 写技能票的人（`batch-ticket.md` 的「AI 打分登记」一节） | 机械面 = `tests/test_heuristic_ai.py` 的三向同步（漏条目即红）+ `tests/test_ai_features.py` 的键空间 / 锚 / 尾部追加；**票面缺这一节**只有评审抓得住。**改了既有技能的 hook 时机** ⇒ 旧 A 行地址失效、无报错：同票重寻址 `weights_data.py` 并在 `ai-versions.md` 记账（`ai-adaptation.md` §3.4） |
 | 新账本裁定 | **用户** | 账本行由用户签；本流程只提案 |
 | 本文件（`skill-authoring.md`）的**读单 / §6 自身体检 / §4 停手表**有改动 | 改这份文档的人 | 入口 skill `skills/hero-skill/SKILL.md` 的 § 锚点必须跟着动；`tests/test_skill_authoring_docs.py` 核锚点存在（仓内那份缺席即红；本机安装副本的装法见 `diy-heroes.md` 的「装 skill」表） |
 

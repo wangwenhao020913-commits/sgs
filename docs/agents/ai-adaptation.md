@@ -156,7 +156,10 @@
 
 现状里几处"不读"值得知道（这几处是有意为之，不是漏登记）：`RespondQuery` 的 `required` /
 `window_frame`（候选里只有合法牌；嵌套靠处理区顶牌是无懈来判，不读层号）、
-`SkillActivationQuery` 的三个冻结报文（生产者恒给 `0 / 0 / ()`）。
+`SkillActivationQuery` 的三个冻结报文（生产者恒给 `0 / 0 / ()`）；ai-neural-pilot 01a 的
+`PlayerPublic.gender` 与 `PlayerView.self_card_use_counts` 是研究试点字段，也登记为**不读**
+——现有 v16 启发式不读（视角性别 / 当前行动座位的原始 per-key 计数），研究侧另行读取，
+不进记牌 / 身份推断的输入。
 反方向的先例是 `RespondQuery` 的 `cause` / `target`：D1 无懈目标化（票 18）起它们进打分，
 写成"不读"就把那条规则藏起来了——评审时对照读取方。另一条同类先例是 `deck_count` /
 `discard`：C1 记牌 P(闪)（票 20）起两者进 `_score_attack` 的守恒量 / 未知池计算，登记已从
@@ -295,6 +298,13 @@ token（**只**这一项，不做 A / C 提取），桶化发生在权重键上�
   必须先登记 `sgs.state.ENGINE_LEVEL_FACT_CLASSES`（现有纪律）⇒ 自动进 C 的键空间；新技能的
   效果编号由 `Cause` 声明派生 ⇒ A 键自动成立。**都不需要回来补表**，这也是锚"从键派生"的
   理由。
+- **改 hook 时机 = 该技能的 A 行地址失效**：A 族键 `a|<技能>|<触发点>|<序>|<事实类>|<关系类>`
+  含触发点。改了既有技能的 hook 时机，旧行就读不到（死键），**没有报错、parity 也不报警**
+  （`SKILL_VALUES` / B 行照旧）⇒ 拟合静默丢失。改时机前先查该技能在
+  `src/sgs/agents/weights_data.py` 的 A 行：重寻址到新触发点（例：`bd87fcb6` 把 7 条
+  `a|hero.maliang.zishu|…` 从 `TURN_END` / `TURN_START` 移到 `PHASE_FINISH_END` /
+  `TURN_AFTER_END`），或重拟合开新 `ai-vN`；两者都要在 `docs/agents/ai-versions.md` 记账。
+  当前主树在 `ai-v16` 之后就有这样一笔未命名重寻址，**不是新拟合**。
 
 **第四张表：斗地主修正表**（`ai-v18` 票 01 / ADR-047）：另一张表、另一套键，**只在
 `variant == "doudizhu"` 且表非零时**才进候选分。

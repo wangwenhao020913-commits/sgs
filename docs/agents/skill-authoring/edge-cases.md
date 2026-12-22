@@ -27,8 +27,9 @@
 | G8 | 同帧第二次触发 | "是否发动"的答案会被第一次复用（已裁定，不改）。**同一个流程里问多遍"交给谁 / 选哪个"**要自己给每一问不同身份（`skill_id` 带序号，例：`f"{WEILIN}:assign:{n}"`）：引擎的答案缓存 / 应答积压按 `(kind, actor, 发问帧)` 认，两问共用一个身份 ⇒ 第 2 问直接读回第 1 问的答案，**还绕过本问的候选校验**（用户 2026-12-07 报障：【威临】"一人一张"变成同一角色拿多张）。引擎现已兜底报错（`Engine._require_legal_option*`） | `06`（§5「程序化约定与偏离一手」）F8 行；`tests/test_skill_flow.py::test_a_cached_option_answer_must_still_pass_the_current_face` |
 | G9 | 状态在途中翻转（目标死亡、体力变化让判据翻假） | 在飞帧要继续（把判据定格在帧私有） | 界【谦逊】/【救援】的在飞放行 |
 | G10 | 收尾：死亡 / 平局 / 断牌堆 | 摸牌短摸即平局；死亡走终局清栈 | `tests/test_death.py` |
-| G12 | 一批牌**跨来源区**（手牌 + 装备区、手牌 + 牌堆顶 / 手牌等价区） | 直接把整批交给 `Engine.move_in_frame`：它按**当前所在区**分组、逐组搬，每组一条 `card_move`（`move_card` 只认同一个来源区域；自己拼批量 = `一次 move_card 只能有一个来源区域`）。跨区 + `to_top` 会抛（分组后置顶次序表达不了），那种调用方自己分组 | 2026-12-08 retro 票 03；`tests/test_equipment_loss.py::test_a_batch_spanning_two_source_zones_moves_as_two_card_moves` |
+| G12 | 一批牌**跨来源区**（手牌 + 装备区、手牌 + 牌堆顶 / 手牌等价区） | 直接把整批交给 `Engine.move_in_frame`：它按**当前所在区**分组、逐组搬，每组一条 `card_move`（`move_card` 只认同一个来源区域；自己拼批量 = `一次 move_card 只能有一个来源区域`）。**跨区分组仍是同一条操作、一次 `MOVE_AFTER`**；要拼多次搬牌成一条操作就用 `Engine.begin_operation` / `end_operation`（各次 `move_in_frame` 登记成操作里的步骤），别逐区各开一条操作。跨区 + `to_top` 会抛（分组后置顶次序表达不了），那种调用方自己分组 | 2026-12-08 retro 票 03；`tests/test_equipment_loss.py::test_a_batch_spanning_two_source_zones_moves_as_two_card_moves`；bug-batch-2026q6 票 09 / 10 |
 | G11 | 操作者 / 目标在结算中阵亡 | 能实现则实现：逐段判；不询问死者、不向死者授予；前置未生效则后续不派生；并列段各自判；死亡时技能窗口例外（武魂） | `06`（§4 ADR-031）/ `GLOSSARY.md`「前置效果」/ 票 92 |
+| G13 | 「失去牌」用哪一种读法 | `失去牌` 读 `loses_card`（牌真正离开自己的手牌 / 装备区；上装备、使用装备牌不算）；「失去最后一张手牌 / 失去手牌」读 `hand_loss`（牌离开过手牌区，去向不限，使用装备牌算）。两读法不同，按牌面选 | `06` §5.53 / §5.86；`GLOSSARY.md`「失去手牌」；`tests/test_move_semantics.py::test_hand_loss_is_a_card_leaving_the_hand_zone_even_when_it_lands_in_my_equipment` |
 
 ## 2. 按形状组
 
