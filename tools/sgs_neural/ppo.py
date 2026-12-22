@@ -3176,6 +3176,7 @@ PPO_LINE_BATCHES = {
 }
 PPO_SNAPSHOT_IDS = ("S1", "S2", "S3", "S4", "S5")
 PPO_FORK_PREFIX_BLOCKS = 4
+PPO_PREFLIGHT_BLOCK_LIMIT = PPO_FORK_PREFIX_BLOCKS + 1
 PPO_FORK_SNAPSHOT_MODE = "off"
 PPO_FORK_LINES = ("ppo-1-nosnap", "ppo-2-nosnap")
 """票 08 两条 no-snapshot 分支：显示 / 登记名与保留的旧 line RNG 标识。"""
@@ -3230,6 +3231,19 @@ PPO_FORK_SPECS: dict[str, dict[str, Any]] = {
         "source_dev_4k_mean_pp": 0.5859375,
     },
 }
+PPO_PREFLIGHT_LINES: dict[str, str] = {
+    "ppo-1": "ppo-1-preflight",
+    "ppo-2": "ppo-2-preflight",
+}
+"""票 08b 对照等价预检线（旧 control → snapshot-on fork）；本轮只实现，不启动。"""
+for _source_line, _preflight_line in PPO_PREFLIGHT_LINES.items():
+    PPO_FORK_SPECS[_preflight_line] = {
+        **PPO_FORK_SPECS[f"{_source_line}-nosnap"],
+        "default_run_name": f"neural-{_preflight_line}",
+        "snapshot_mode": "mixed",
+        "block_limit": PPO_PREFLIGHT_BLOCK_LIMIT,
+    }
+del _source_line, _preflight_line
 TICKET04_PPO_LINE_PLANNED_SECONDS = 18_000.0
 TICKET04_PPO_LINE_CAP_SECONDS = 19_800.0
 
@@ -3247,6 +3261,7 @@ def ppo_line_spec(line: str) -> dict[str, Any]:
             "snapshot_mode": "mixed",
             "fork": False,
             "prefix_blocks": 0,
+            "block_limit": PPO_BLOCKS_PER_LINE,
         }
     spec = PPO_FORK_SPECS.get(line)
     if spec is None:
@@ -3262,7 +3277,13 @@ def ppo_line_spec(line: str) -> dict[str, Any]:
         "snapshot_mode": snapshot_mode,
         "fork": True,
         "prefix_blocks": PPO_FORK_PREFIX_BLOCKS,
+        "block_limit": int(spec.get("block_limit", PPO_BLOCKS_PER_LINE)),
     }
+
+
+def line_block_limit(line: str) -> int:
+    """一条线允许训练到的最大块数；预检线只允许 block 4 的单块。"""
+    return int(ppo_line_spec(line)["block_limit"])
 
 
 def line_rng_id(line: str) -> str:
@@ -4804,7 +4825,7 @@ def _run_ppo_line_locked(
     run_name: str | None = None,
     workers: int = 8,
     shard_games: int = 25,
-    max_blocks: int = PPO_BLOCKS_PER_LINE,
+    max_blocks: int | None = None,
     resume: bool = False,
     allow_rerun: bool = False,
     rerun_reason: str | None = None,
@@ -4823,14 +4844,17 @@ def _run_ppo_line_locked(
     ``None`` 时拒绝到达第一个开发检查点。块级续跑只在最新 checkpoint 的模型 / 优化器 /
     批次 / 已完成块摘要全部匹配时允许。
     """
-    if isinstance(max_blocks, bool) or not isinstance(max_blocks, int) or not 1 <= max_blocks <= PPO_BLOCKS_PER_LINE:
-        raise PPOError(f"max_blocks 必须是 1..24：{max_blocks!r}")
     if isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= storage.MAX_WORKERS:
         raise PPOError(f"workers 必须是 1..{storage.MAX_WORKERS}：{workers!r}")
     if isinstance(shard_games, bool) or not isinstance(shard_games, int) or shard_games < 1:
         raise PPOError(f"shard_games 必须是正整数：{shard_games!r}")
     line = str(line)
     spec = ppo_line_spec(line)
+    limit = int(spec["block_limit"])
+    if max_blocks is None:
+        max_blocks = limit
+    if isinstance(max_blocks, bool) or not isinstance(max_blocks, int) or not 1 <= max_blocks <= limit:
+        raise PPOError(f"{line} 的 max_blocks 必须是 1..{limit}：{max_blocks!r}")
     training_line = str(spec["line_rng_id"])
     batch_name = str(spec["batch"])
     run_name = run_name or str(spec["default_run_name"])
@@ -5934,7 +5958,7 @@ def run_ppo_line(
     run_name: str | None = None,
     workers: int = 8,
     shard_games: int = 25,
-    max_blocks: int = PPO_BLOCKS_PER_LINE,
+    max_blocks: int | None = None,
     resume: bool = False,
     allow_rerun: bool = False,
     rerun_reason: str | None = None,
@@ -5952,6 +5976,11 @@ def run_ppo_line(
     """
     line = str(line)
     spec = ppo_line_spec(line)
+    limit = int(spec["block_limit"])
+    if max_blocks is None:
+        max_blocks = limit
+    if isinstance(max_blocks, bool) or not isinstance(max_blocks, int) or not 1 <= max_blocks <= limit:
+        raise PPOError(f"{line} 的 max_blocks 必须是 1..{limit}：{max_blocks!r}")
     if not spec["fork"] and fork_source_run_dir is not None:
         raise PPOError("只有 fork 分支可以指定 fork_source_run_dir")
     resolved_root = storage.require_run_root(storage.resolve_run_root(run_root))
@@ -6065,6 +6094,8 @@ __all__ = [
     "PPO_FORK_LINES",
     "PPO_FORK_PREFIX_BLOCKS",
     "PPO_FORK_SPECS",
+    "PPO_PREFLIGHT_BLOCK_LIMIT",
+    "PPO_PREFLIGHT_LINES",
     "PPO_PROTOCOL",
     "PPO_SNAPSHOT_IDS",
     "PPO_GAMES_PER_LINE",
@@ -6108,6 +6139,7 @@ __all__ = [
     "load_ppo_feature_cache",
     "line_available_snapshot_ids",
     "line_block_game_specs",
+    "line_block_limit",
     "line_new_games",
     "line_opponent_mix_schedule",
     "line_registration_models",

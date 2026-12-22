@@ -19,7 +19,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from . import bc, ppo, registry, stats, storage
+from . import bc, ppo, preflight, registry, stats, storage
 from .collect import new_stop_file, run_bounded_tasks, whiteboard_facts
 from .queries import SAME_FACE_POLICY_SEMANTIC_V2
 
@@ -2997,6 +2997,7 @@ def run_final_evaluation_v2(
     *,
     bc_run_dir: str | os.PathLike[str],
     line_run_dirs: Mapping[str, str | os.PathLike[str]],
+    control_preflight_run_dirs: Mapping[str, str | os.PathLike[str]],
     ppo_models: Mapping[str, Mapping[str, Any]] | None = None,
     run_root: str | os.PathLike[str] | None = None,
     run_name: str = "neural-final-2-eval",
@@ -3009,7 +3010,11 @@ def run_final_evaluation_v2(
     resamples: int = stats.PAIRED_BOOTSTRAP_RESAMPLES,
     seed: int = stats.PAIRED_BOOTSTRAP_SEED,
 ) -> dict[str, Any]:
-    """票 08 六臂最终确认：`neural-final-2` 4,096 副 × 6 臂 = 24,576 局，只读一次。"""
+    """票 08 六臂最终确认：`neural-final-2` 4,096 副 × 6 臂 = 24,576 局，只读一次。
+
+    必须提供两条 snapshot-on preflight run 目录；本函数现场重算语义基准等价并对照冻结
+    基准，失败即停，不能靠调用方自填 pass 字段。
+    """
     frozen = ppo.load_ticket03_models(bc_run_dir)
     if not isinstance(line_run_dirs, Mapping):
         raise EvaluationError("六臂最终确认必须提供四条线的 line-run 目录")
@@ -3023,6 +3028,30 @@ def run_final_evaluation_v2(
         ppo_models=ppo_models,
         expected_lines=FINAL2_LINE_ARMS,
         current_code_lines=FINAL2_TREATMENT_ARMS,
+    )
+    code = storage.git_state()
+    if not isinstance(code, Mapping) or code.get("dirty"):
+        raise EvaluationError("正式评测拒绝 dirty worktree；必须先提交并保持工作树清洁")
+    current_commit = code.get("commit")
+    if not isinstance(current_commit, str) or not current_commit:
+        raise EvaluationError("无法确定当前代码 commit，不能校验预检时效")
+    expected_preflight_env = {
+        source_line: storage.sha256_text(
+            storage.canonical_json(
+                ppo.training_environment_summary(
+                    ppo.PPO_PREFLIGHT_LINES[source_line]
+                )
+            )
+        )
+        for source_line in FINAL2_CONTROL_ARMS
+    }
+    preflight_evidence = preflight.validate_control_preflight(
+        control_run_dirs={
+            line: line_run_dirs[line] for line in FINAL2_CONTROL_ARMS
+        },
+        preflight_run_dirs=control_preflight_run_dirs,
+        expected_code_commit=current_commit,
+        expected_environment_sha256=expected_preflight_env,
     )
     batch = _seed_batch("neural-final-2")
     arms = {
@@ -3050,6 +3079,7 @@ def run_final_evaluation_v2(
             line: dict(expected)
             for line, expected in TICKET08_CONTROL_BEST.items()
         }
+        summary["control_preflight"] = preflight_evidence
         return summary
 
     return _execute_evaluation_stage(
@@ -3074,6 +3104,14 @@ def run_final_evaluation_v2(
         registry_metadata_extra={
             "protocol_detail": FINAL2_PROTOCOL,
             "final_arms": list(FINAL2_ARMS),
+            "control_preflight": {
+                "protocol": preflight_evidence["protocol"],
+                "status": preflight_evidence["status"],
+                "semantic_sha256": {
+                    line: preflight_evidence["lines"][line]["semantic_sha256"]
+                    for line in FINAL2_CONTROL_ARMS
+                },
+            },
         },
     )
 

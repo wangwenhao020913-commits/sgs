@@ -7,6 +7,7 @@ direct 读出替换，以及旧 control 作为历史对照的资格边界。
 
 from __future__ import annotations
 
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -19,7 +20,7 @@ for entry in (ROOT / "tools", ROOT / "src"):
     if str(entry) not in sys.path:
         sys.path.insert(0, str(entry))
 
-from sgs_neural import eval as ev, ppo, registry, seeds, storage  # noqa: E402
+from sgs_neural import eval as ev, ppo, preflight, registry, seeds, storage  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -691,6 +692,70 @@ def test_fork_runner_starts_after_4k_keeps_prefix_and_uses_old_rng_without_count
     assert report["completed_blocks"] - 4 == 1
 
 
+def test_final2_requires_preflight_run_dirs_as_a_mandatory_keyword() -> None:
+    signature = inspect.signature(ev.run_final_evaluation_v2)
+    parameter = signature.parameters["control_preflight_run_dirs"]
+    assert parameter.default is inspect.Parameter.empty
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_final2_refuses_when_preflight_validation_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        ev.ppo,
+        "load_ticket03_models",
+        lambda *a, **k: {
+            "models": {
+                "bc": {"dir": "/fake/bc", "sha256": "b" * 64},
+                "bc_plus": {"dir": "/fake/bc-plus", "sha256": "p" * 64},
+            },
+            "guardrail": {"triggered": False, "status": "not_triggered"},
+        },
+    )
+    monkeypatch.setattr(ev, "_verify_ticket08_control_best", lambda dirs: None)
+    monkeypatch.setattr(
+        ev,
+        "_resolve_formal_ppo_models",
+        lambda **kwargs: {
+            line: {
+                "dir": f"/fake/{line}/model",
+                "sha256": f"{index:x}" * 64,
+                "policy_version": line,
+            }
+            for index, line in enumerate(ev.FINAL2_LINE_ARMS, start=1)
+        },
+    )
+    monkeypatch.setattr(
+        storage, "git_state", lambda *a, **k: {"commit": "c" * 40, "dirty": False}
+    )
+    monkeypatch.setattr(
+        ev.ppo, "training_environment_summary", lambda line: {"mode": "preflight-env"}
+    )
+
+    def reject(**kwargs):
+        raise preflight.PreflightError("preflight failed")
+
+    monkeypatch.setattr(ev.preflight, "validate_control_preflight", reject)
+    executed: list[dict] = []
+    monkeypatch.setattr(
+        ev, "_execute_evaluation_stage", lambda **kwargs: executed.append(kwargs)
+    )
+    dirs = {line: tmp_path / line for line in ev.FINAL2_LINE_ARMS}
+    preflight_dirs = {
+        line: tmp_path / f"preflight-{line}" for line in ev.FINAL2_CONTROL_ARMS
+    }
+    with pytest.raises(preflight.PreflightError, match="preflight failed"):
+        ev.run_final_evaluation_v2(
+            bc_run_dir=tmp_path / "bc-run",
+            line_run_dirs=dirs,
+            control_preflight_run_dirs=preflight_dirs,
+            run_root=tmp_path / "runs",
+            ledger_root=tmp_path / "ledger",
+        )
+    assert executed == []
+
+
 def test_final2_controls_must_be_the_frozen_4k_and_24k_best(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -856,6 +921,30 @@ def test_run_final2_uses_final_2_six_arms_and_protocol_without_running_games(
         },
     )
     monkeypatch.setattr(ev, "_verify_ticket08_control_best", lambda dirs: None)
+    monkeypatch.setattr(ev, "summarize_final_v2", lambda *a, **k: {})
+    monkeypatch.setattr(ev, "_ticket03_sensitivity_reference", lambda *a: {})
+    monkeypatch.setattr(
+        storage, "git_state", lambda *a, **k: {"commit": "c" * 40, "dirty": False}
+    )
+    monkeypatch.setattr(
+        ev.ppo, "training_environment_summary", lambda line: {"mode": "preflight-env"}
+    )
+    gate_calls: list[dict] = []
+    evidence = {
+        "kind": "control_equivalence_preflight",
+        "protocol": preflight.CONTROL_EQUIVALENCE_PROTOCOL,
+        "status": "passed",
+        "lines": {
+            line: {"semantic_sha256": f"{index}" * 64}
+            for index, line in enumerate(ev.FINAL2_CONTROL_ARMS, start=1)
+        },
+    }
+
+    def fake_gate(**kwargs):
+        gate_calls.append(kwargs)
+        return evidence
+
+    monkeypatch.setattr(ev.preflight, "validate_control_preflight", fake_gate)
     monkeypatch.setattr(
         ev,
         "_resolve_formal_ppo_models",
@@ -876,13 +965,35 @@ def test_run_final2_uses_final_2_six_arms_and_protocol_without_running_games(
 
     monkeypatch.setattr(ev, "_execute_evaluation_stage", fake_execute)
     dirs = {line: tmp_path / line for line in ev.FINAL2_LINE_ARMS}
+    preflight_dirs = {
+        line: tmp_path / f"preflight-{line}" for line in ev.FINAL2_CONTROL_ARMS
+    }
     result = ev.run_final_evaluation_v2(
         bc_run_dir=tmp_path / "bc-run",
         line_run_dirs=dirs,
+        control_preflight_run_dirs=preflight_dirs,
         run_root=tmp_path / "runs",
         ledger_root=tmp_path / "ledger",
     )
     assert result == {"ok": True}
+    expected_env = storage.sha256_text(
+        storage.canonical_json({"mode": "preflight-env"})
+    )
+    assert gate_calls == [
+        {
+            "control_run_dirs": {
+                line: dirs[line] for line in ev.FINAL2_CONTROL_ARMS
+            },
+            "preflight_run_dirs": preflight_dirs,
+            "expected_code_commit": "c" * 40,
+            "expected_environment_sha256": {
+                line: expected_env for line in ev.FINAL2_CONTROL_ARMS
+            },
+        }
+    ]
+    summary = captured["summary_builder"]([])
+    assert summary["control_preflight"] == evidence
+    assert captured["registry_metadata_extra"]["control_preflight"]["status"] == "passed"
     assert captured["batch_name"] == "neural-final-2"
     assert captured["stage"] == "final"
     assert captured["protocol"] == ev.FINAL2_PROTOCOL
