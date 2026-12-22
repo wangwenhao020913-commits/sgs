@@ -495,14 +495,14 @@ def test_gongqing_only_applies_to_its_owner():
 # ---------------------------------------------------------------------------
 
 
-def _table(seats, *, deck=(), turn_seat: int | None = 0, phase=None):
+def _table(seats, *, deck=(), turn_seat: int | None = 0, phase=None, pack=PACK):
     """多座位的构造局面（**不**经 ``RuleConfig``：默认配置 = 无身份局，3 座也不要求主公）。
 
     本文件既有的 ``_state`` 按座位数配 ``RuleConfig``（3 不在值域内）；送丧 / 展骥 / 问计 /
     屯江 需要"至少还有一个别人活着"的局面，故另给这一条。
     """
     return build_state(
-        pack=PACK,
+        pack=pack,
         seats=tuple(seats),
         deck=tuple(deck),
         turn_seat=turn_seat,
@@ -991,14 +991,16 @@ class _WenjiGiver:
         return PassPlayer().respond(query)
 
 
-def _wenji_engine(*, give: int, play_after: int | None):
+def _wenji_engine(
+    *, give: int, play_after: int | None, hand: tuple[int, ...] = (), pack=PACK
+):
     seats = [
-        SeatSpec(hero=LIUQI, hp=3, hp_max=3),
+        SeatSpec(hero=LIUQI, hp=3, hp_max=3, hand=hand),
         SeatSpec(hand=(give,), hp=3, hp_max=3),
         SeatSpec(),
     ]
     engine = Engine.from_state(
-        _table(seats, deck=deck_excluding(PACK, give)), seed=41
+        _table(seats, deck=deck_excluding(pack, give, *hand), pack=pack), seed=41
     )
     actor = _WenjiActor(
         play_card=None if play_after is None else engine.state.card(play_after)
@@ -1064,6 +1066,40 @@ def test_wenji_does_not_block_a_card_with_another_name():
     )
     assert engine.state.player(0).wenji_names == ("dodge",)
     assert giver.dodges == 1, "牌名不同的【杀】照常询问【闪】"
+
+
+@pytest.mark.parametrize(
+    ("give_type", "play_type"),
+    [
+        ("slash", "fire_slash"),
+        ("fire_slash", "thunder_slash"),
+        ("thunder_slash", "slash"),
+    ],
+)
+def test_wenji_treats_the_whole_slash_family_as_one_name(give_type, play_type):
+    """【杀】族同名：交来任一种【杀】，本回合使用的其他【杀】族同样不能被响应。"""
+    pack = load_content_pack(deck_profile="standard_ex_160")
+    give = next(
+        card_id
+        for card_id, card in enumerate(pack.deck.cards)
+        if card.type == give_type
+    )
+    play = next(
+        card_id
+        for card_id, card in enumerate(pack.deck.cards)
+        if card.type == play_type
+    )
+    engine, actor, giver = _wenji_engine(
+        give=give, play_after=play, hand=(play,), pack=pack
+    )
+    run_queries(
+        engine,
+        [actor, giver, PassPlayer()],
+        lambda current: current.state.player(1).hp == 2,
+    )
+    owner = engine.state.player(0)
+    assert owner.wenji_names == ("slash",), "杀族只记一个牌名键"
+    assert giver.dodges == 0, "交来【杀】族 ⇒ 本回合其他【杀】族也不能被响应"
 
 
 def test_wenji_is_not_offered_when_nobody_can_give_a_card():

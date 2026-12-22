@@ -643,6 +643,8 @@ def _zhanji(host: Any, frame: Frame) -> Any:
 # 第 2 步由**目标**作答（样板 = 锋·于禁【节钺】，账本 L1092"交给你一张牌由交出者挑"）。
 # 禁令 = 第二个 ``forced`` 钩子（``USE_AFTER_DESIGNATE_TARGET`` + ``Tag.UNRESPONSIVE``
 # 全场档，样板 = 界黄盖【诈降】；窗口覆盖口径 = 账本 L936"只关闭牌类响应窗口"）。
+# 「与此牌牌名相同」的牌名键 = 行为表共享键（``behavior_for(card).count_key``）：【杀】族
+# （普通 / 火 / 雷 / 转化产物）按同一牌名；其余牌名 = 产物牌型 id（bug-batch-2026q6 票 03）。
 #
 # 屯江：``PHASE_FINISH`` 钩子（零步；样板 = 界貂蝉【闭月】）+ 两条**回合作用域**的引擎侧
 # 事实（票 05；用户 2026-11-12 签 Q6 = 引擎侧、Q8 = 只数存活角色的势力种数）。
@@ -695,7 +697,10 @@ def _wenji_condition(host: Any, frame: Frame) -> bool:
 
 
 def _wenji_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Any:
-    """提交点：把那张牌放进刘琦的手牌，并记下它的牌名（本回合内同名牌不可被响应）。"""
+    """提交点：把那张牌放进刘琦的手牌，并记下它的牌名计数键（本回合内同牌名不可被响应）。
+
+    牌名键读行为表的共享计数键：普通 / 火 / 雷 / 转化产物【杀】都是 ``"slash"``。
+    """
     state = host.state
     owner = int(frame.data["skill_owner"])
     target = _wenji_giver(state, frame, owner, answers)
@@ -712,7 +717,7 @@ def _wenji_effect(host: Any, frame: Frame, answers: FlowAnswers) -> Any:
         )
         if control == "stay":
             return "stay"
-    name = str(state.card(card).type)
+    name = behavior_for(state.card(card)).count_key
     player = state.player(owner)
     if name and name not in player.wenji_names:
         player.wenji_names = (*player.wenji_names, name)
@@ -743,7 +748,10 @@ WENJI_FLOW = SkillFlow(
 
 
 def _wenji_unresponsive_condition(host: Any, frame: Frame) -> bool:
-    """``USE_AFTER_DESIGNATE_TARGET``：本回合、自己使用的、牌名在禁令集合里的牌。"""
+    """``USE_AFTER_DESIGNATE_TARGET``：本回合、自己使用的、牌名计数键在禁令集合里的牌。
+
+    键与写入点同源（``behavior_for(card).count_key``）：【杀】族共用一个键。
+    """
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None:
         return False
@@ -755,7 +763,7 @@ def _wenji_unresponsive_condition(host: Any, frame: Frame) -> bool:
     card = frame.data.get("card")
     if card is None:
         return False
-    return str(card.type) in host.state.player(owner).wenji_names
+    return behavior_for(card).count_key in host.state.player(owner).wenji_names
 
 
 def _wenji_unresponsive(host: Any, frame: Frame) -> None:

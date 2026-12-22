@@ -40,7 +40,9 @@ r"""SP武将组1 的武将技能：马良【自书】【应援】（``sp1`` 包�
 - **自书② 是「获得牌」不是「摸牌」**（用户逐字补一句）：判据 = :func:`gains_card`（落点
   是自己手牌），**来源不限**（摸牌 / 顺手牵羊 / 交给 / 遗计都算）；粒度 = **逐事件**
   （一次移动 N 张只摸 1 张）；
-- **「每种牌名」= 产物牌名**（转化 / 虚拟牌按产物），**发动（提交）即占位**、放弃不占位；
+- **「每种牌名」= 产物牌名**（转化 / 虚拟牌按产物），但【杀】族共用一个牌名计数键（读行为表
+  `CardBehavior.count_key`：普通 / 火 / 雷 / 转化产物【杀】都算 `"slash"`，每回合合计只占一次；
+  bug-batch-2026q6 票 03）；**发动（提交）即占位**、放弃不占位；
   交出的是**进入弃牌堆的那批来源实体牌**（丈八蛇矛的两张手牌当【杀】⇒ 交 2 张）。
 """
 
@@ -443,9 +445,14 @@ def _other_alive_seats(
     return tuple(p.seat for p in state.players if p.alive and p.seat != owner)
 
 
-def _yingyuan_name(card: Any) -> str:
-    """这张牌**作为什么牌名**被使用：产物牌名（``CardRef.type``；转化 / 虚拟牌按产物）。"""
-    return str(card.type)
+def _yingyuan_count_key(card: Any) -> str:
+    """这张牌**作为什么牌名计数**被使用：行为表的共享计数键（产物牌型；转化 / 虚拟牌按产物）。
+
+    【杀】族归一（bug-batch-2026q6 票 03）：普通 / 火 / 雷与转化产物【杀】的
+    ``behavior_for(card).count_key`` 都是 ``"slash"``，故三种杀在本回合只占一次；
+    其余牌名的键 = 产物牌型 id（与原来的 ``card.type`` 等价）。
+    """
+    return behavior_for(card).count_key
 
 
 def _yingyuan_used_card(frame: Frame) -> Any:
@@ -524,7 +531,7 @@ def _yingyuan_condition(host: Any, frame: Frame) -> bool:
         return False
     if not _other_alive_seats(state, frame, owner, ()):
         return False
-    return _yingyuan_name(card) not in state.player(owner).yingyuan_names
+    return _yingyuan_count_key(card) not in state.player(owner).yingyuan_names
 
 
 def _yingyuan_effect(host: Any, frame: Frame, answers: Any) -> Control:
@@ -543,7 +550,7 @@ def _yingyuan_effect(host: Any, frame: Frame, answers: Any) -> Control:
         frame.data[_YINGYUAN_DONE] = True
         card = _yingyuan_used_card(frame)
         if card is not None:
-            name = _yingyuan_name(card)
+            name = _yingyuan_count_key(card)
             player = state.player(owner)
             if name not in player.yingyuan_names:
                 player.yingyuan_names = (*player.yingyuan_names, name)

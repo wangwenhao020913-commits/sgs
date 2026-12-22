@@ -73,6 +73,7 @@ from support import (
     SeatSpec,
     build_state,
     cards_of_type,
+    deck_excluding,
     ran_timing,
     run_queries,
     run_turns,
@@ -698,6 +699,124 @@ def test_yingyuan_declining_does_not_spend_the_name():
     assert _yingyuan_condition(engine, frame) is True
     assert engine.state.player(ME).yingyuan_names == (), "只是问了一句，不占位"
     assert frame.data.get("yingyuan_done") is None
+
+
+def test_yingyuan_records_a_fire_slash_under_the_slash_family_key():
+    """【杀】族共用一个牌名计数键：火【杀】记成 ``slash``，不是 ``fire_slash``。"""
+    pack = load_content_pack(deck_profile="standard_ex_160")
+    fire_slash = cards_of_type(pack, "fire_slash")[0]
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(),
+            SeatSpec(hero=MALIANG, hand=(fire_slash,)),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(pack, fire_slash),
+        turn_seat=ME,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=19)
+    script = _Yingyuan(state, use_card=fire_slash, seat=0)
+    run_queries(
+        engine,
+        [PassPlayer(), script, PassPlayer()],
+        lambda e: fire_slash in e.state.player(0).hand,
+    )
+    assert script.asked >= 1, "应援必须被问一次"
+    assert engine.state.player(ME).yingyuan_names == ("slash",), (
+        "火【杀】与普通【杀】在牌名计数上同属【杀】族"
+    )
+
+
+def test_yingyuan_condition_treats_fire_and_thunder_slashes_as_the_slash_name():
+    """条件读点：本回合已发动过【杀】族 ⇒ 火 / 雷【杀】都不再触发。"""
+    from sgs.skills.hero_sp1 import _yingyuan_condition
+
+    pack = load_content_pack(deck_profile="standard_ex_160")
+    fire_slash = cards_of_type(pack, "fire_slash")[0]
+    thunder_slash = cards_of_type(pack, "thunder_slash")[0]
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(),
+            SeatSpec(hero=MALIANG, hand=(fire_slash, thunder_slash)),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(pack, fire_slash, thunder_slash),
+        turn_seat=ME,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=20)
+    engine.state.player(ME).yingyuan_names = ("slash",)
+    for card in (fire_slash, thunder_slash):
+        assert _yingyuan_condition(engine, _yingyuan_condition_frame(engine, card)) is False
+
+
+def test_yingyuan_does_not_ask_again_after_the_slash_family_was_used_this_turn():
+    """本回合先普通【杀】再火【杀】（连弩解限）：【杀】族合计只授予一次。"""
+    pack = load_content_pack(deck_profile="standard_ex_160")
+    slash = cards_of_type(pack, "slash")[0]
+    fire_slash = cards_of_type(pack, "fire_slash")[0]
+    crossbow = cards_of_type(pack, "crossbow")[0]
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(),
+            SeatSpec(
+                hero=MALIANG,
+                hand=(slash, fire_slash),
+                equip=(crossbow,),
+            ),
+            SeatSpec(),
+        ],
+        deck=deck_excluding(pack, slash, fire_slash, crossbow),
+        turn_seat=ME,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=21)
+
+    class _TwoSlashes:
+        """座位 1（马良）：依次用普通【杀】、火【杀】指定座位 0，应援问就发动。"""
+
+        def __init__(self):
+            self.uses = 0
+            self.asked = 0
+
+        def respond(self, query):
+            if query.kind == "PLAY_PHASE":
+                if self.uses < 2:
+                    card_id = (slash, fire_slash)[self.uses]
+                    self.uses += 1
+                    return UseCard(
+                        card=state.card(card_id),
+                        targets=(0,),
+                        answers_seq=query.seq,
+                    )
+                return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+            if query.kind == "SKILL_ACTIVATION":
+                self.asked += 1
+                for action in query.legal_actions:
+                    if isinstance(action, ActivateSkill) and action.skill_id == YINGYUAN:
+                        return action
+            if query.kind == "SELECT_OPTION":
+                for action in query.legal_actions:
+                    if isinstance(action, SelectOption) and action.choice == "seat:0":
+                        return action
+            return _pass(query)
+
+    script = _TwoSlashes()
+    run_queries(
+        engine,
+        [PassPlayer(), script, PassPlayer()],
+        lambda e: script.uses == 2
+        and e.pending is not None
+        and e.pending.kind == "PLAY_PHASE",
+    )
+    assert script.asked == 1, "【杀】族已经占位，第二张【杀】不再问"
+    assert engine.state.player(ME).yingyuan_names == ("slash",)
+    assert slash in engine.state.player(0).hand, "第一次的【杀】被交出去"
+    assert fire_slash not in engine.state.player(0).hand, "第二次的【杀】没有被交出去"
 
 
 # ---------------------------------------------------------------------------
