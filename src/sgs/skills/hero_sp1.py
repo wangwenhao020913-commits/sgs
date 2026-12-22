@@ -30,6 +30,10 @@ r"""SP武将组1 的武将技能：马良【自书】【应援】（``sp1`` 包�
   ``steps.py:death_before_start`` 会补发一条 ``TURN_END``，没有守卫就会违背"当前角色阵亡则
   不弃置"；而阵亡会跳过整个结束阶段 ⇒ ``PHASE_FINISH_END`` 根本不派发（与 13 票的标记清扫
   同一条事实）；
+- **自书① 的写入窗口**（**bug-batch-2026q6 票 12**）：回合外获得只在本回合的
+  ``PHASE_FINISH_END`` 弃置窗口**尚未来到**时打标（读可读回合事实
+  ``GameState.finish_phase_end_window_open``）；窗口之后（典型 = ``TURN_END`` 的破军归还）
+  或本回合不会再有窗口（回合角色阵亡）时获得的牌**不打标**（打上就永远等不到弃置）；
 - **自书标记 = 牌标签**（``CardTagType.ZISHU`` + 新读取方 ``CardTagReader.SKILL_LOCAL``）：
   寿命两条都由**载体自己**兑现——离开手牌（``LEAVE_ZONE``，本模块的 ``MOVE_AFTER`` 调
   ``clear_card_tags(..., cards=…)``）+ 回合开始时清除（``TURN_START`` 簿记钩子）；
@@ -253,7 +257,10 @@ def _zishu_move(host: Any, frame: Frame) -> Control:
 
     - **离开我的手牌** ⇒ 寿命②：清掉这批牌上的「自书」标记（``LEAVE_ZONE`` 的触发点由
       载体自己调——登记表不替它接）；
-    - **回合外获得** ⇒ ①：给这次获得的**每一张**牌打标记（逐张，用户裁定"给这个牌一个标记"）；
+    - **回合外获得** ⇒ ①：给这次获得的**每一张**牌打标记（逐张，用户裁定"给这个牌一个标记"）
+      ——但只在当前回合的 ``PHASE_FINISH_END`` 弃置窗口**还在前方**时
+      （``GameState.finish_phase_end_window_open``；**票 12**）。窗口已过（典型 =
+      ``TURN_END`` 的破军归还）或本回合不会再有窗口（回合角色阵亡）时**不打标**；
     - **自己的回合内获得** ⇒ ②：摸一张（单独一次摸牌，防自递归）。
 
     跨区分组的操作里"离开手牌"与"获得"都可能不在首条移动上，故两处都读
@@ -276,11 +283,15 @@ def _zishu_move(host: Any, frame: Frame) -> Control:
         # 没有"当前回合角色"（开局发牌一类）：既不是"其他角色的回合"、也不是"你的回合"。
         return None
     if int(state.turn_seat) != owner:
-        for card in gained:
-            host.add_card_tag(
-                int(card.card_id),
-                CardTag(tag_type=ZISHU_TAG, owner=owner, skill_id=ZISHU),
-            )
+        # ① 只跟踪**会进入本回合弃置窗口**的回合外获得（bug-batch-2026q6 票 12）：
+        # 窗口（当前回合的 `PHASE_FINISH_END`）已过 / 本回合不会再来 ⇒ 不打标。判据是
+        # 可读的回合事实，不按牌名 / 技能名排除破军。
+        if state.finish_phase_end_window_open():
+            for card in gained:
+                host.add_card_tag(
+                    int(card.card_id),
+                    CardTag(tag_type=ZISHU_TAG, owner=owner, skill_id=ZISHU),
+                )
         return None
     return _zishu_draw(host, frame, owner, event)
 

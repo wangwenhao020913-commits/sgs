@@ -1057,6 +1057,56 @@ def test_sheque_ignores_the_bazhen_virtual_armor() -> None:
     ), "没有标签时八阵确实会进【闪】候选（否则上一条断言是空绿）"
 
 
+def test_sheque_composite_activation_uses_a_ling_only_slash() -> None:
+    """射却的**预发动复合提交**：只有铃里有【杀】时，清单候选与提交都照常落到那张铃。
+
+    用户 2026-12-22 报障（票 05）的前端症状是铃牌灰着点不动；服务端候选侧必须先把
+    “铃-only 也进清单”钉死，否则前端修好了也只是点亮一个列不进的选项：
+    ``PickProvide`` 的候选面走 :func:`provide_face`（手牌 + 铃 + 牌堆顶等价牌），
+    这里在**手牌为空、仅铃有一张【杀】**的形状上，提交前端拼出的
+    ``ActivateSkill(picks=(铃的【杀】,))``，断言它真的发起使用（目标掉血、牌进弃牌堆、
+    铃离区）。
+    """
+    slash = _cards("slash")[0]
+    armor = _cards("eight_diagrams")[0]
+    state = _state(zone=(slash,), other_equip=(armor,), turn_seat=1)
+    engine = Engine.from_state(state, seed=7)
+    seen: dict[str, Any] = {}
+
+    def driver(query):
+        if query.kind == QueryKind.SKILL_ACTIVATION and query.skill_id == SHECUE:
+            seen["activation"] = query
+            seen["manifest"] = tuple(
+                query.activation_preactivations.get(SHECUE, ())
+            )
+            # 前端 `preactivation.js:buildPreativationAction` 拼出的复合动作。
+            return ActivateSkill(
+                skill_id=SHECUE,
+                picks=(slash,),
+                answers_seq=query.seq,
+            )
+        return _decline(query)
+
+    seat0 = Scripted(driver)
+    seat1 = Scripted(_decline)
+    run_until(
+        engine,
+        [seat0, seat1],
+        lambda e: e.state.player(1).hp == 3,
+    )
+
+    assert seen.get("activation") is not None, "只有铃里有【杀】也必须发【射却】的发动询问"
+    manifest = seen["manifest"]
+    assert manifest, "这一问要带预发动清单（前端一次提交 ActivateSkill 的前提）"
+    assert manifest[0].kind == "card", manifest[0]
+    assert str(slash) in manifest[0].pool[0].options, (
+        "清单候选必须含铃里的那张【杀】（`provide_face` 的手牌等价区追加）"
+    )
+    assert engine.state.player(1).hp == 3, "预发动提交后真的发起使用并命中"
+    assert slash in engine.state.discard, "这张铃【杀】用完照常进弃牌堆"
+    assert engine.state.hero_zone(0, hero_card_zone_key(0, JINFAN)) == (), "那张铃离区"
+
+
 def test_sheque_cancels_when_the_provide_face_is_empty() -> None:
     """兜底：走到「提供一张【杀】」那一步时面是空的 ⇒ 整条取消、零副作用。
 

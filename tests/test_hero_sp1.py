@@ -229,6 +229,53 @@ def test_zishu_does_not_tag_cards_gained_in_its_own_turn():
     assert not _has_tag(engine.state, card)
 
 
+def test_zishu_tags_and_discards_cards_gained_before_the_finish_phase_end_window():
+    """bug-batch-2026q6 票 12：窗口**之前**的回合外获得照常打标，并在该时点弃置。"""
+    card = _cards("peach")[0]
+    engine, _ = _state(hand=(), turn_seat=0)
+    _gain(engine, card)
+    assert _has_tag(engine.state, card), "窗口尚未来到 ⇒ 打「自书」标记"
+    engine._phase_finish_end()
+    assert card in engine.state.discard, "结束阶段结束时把窗口内的获得弃置"
+    assert not _has_tag(engine.state, card), "弃置离开手牌 ⇒ 寿命②顺手清标记"
+
+
+def test_zishu_does_not_tag_cards_gained_after_the_finish_phase_end_window():
+    """bug-batch-2026q6 票 12：结束阶段结束时的弃置窗口过去后，回合外获得的牌不再打标。
+
+    典型 = 破军在 ``TURN_END`` 归还给马良的牌（发生在窗口之后）：旧实现只看"回合外获得"
+    ⇒ 打上标记却再也不会被自书①弃置。
+    """
+    card = _cards("peach")[0]
+    engine, _ = _state(hand=(), turn_seat=0)
+    engine._phase_finish_end()
+    _gain(engine, card)
+    assert card in engine.state.player(ME).hand
+    assert not _has_tag(engine.state, card), "窗口已过 ⇒ 不再打「自书」标记"
+
+
+def test_zishu_window_resets_at_the_next_turn():
+    """bug-batch-2026q6 票 12：窗口位作用域 = **一个回合**，下一回合重新打开。"""
+    first, second = _cards("peach")[0], _cards("dodge")[0]
+    engine, _ = _state(hand=(), turn_seat=0)
+    engine._phase_finish_end()
+    _gain(engine, first)
+    assert not _has_tag(engine.state, first), "前置：第一回合的窗口已经过去"
+    engine.state.turn_seat = OTHER
+    engine._turn_start()
+    _gain(engine, second)
+    assert _has_tag(engine.state, second), "新回合的窗口尚未来到 ⇒ 照常打标"
+
+
+def test_zishu_does_not_tag_cards_gained_after_the_turn_player_died():
+    """bug-batch-2026q6 票 12：回合角色阵亡（跳过结束阶段）⇒ 本回合不会再有弃置窗口。"""
+    card = _cards("peach")[0]
+    engine, _ = _state(hand=(), turn_seat=0)
+    engine.state.player(0).alive = False
+    _gain(engine, card)
+    assert not _has_tag(engine.state, card), "窗口不会再来 ⇒ 不给回合外获得的牌打标"
+
+
 def test_zishu_marks_are_cleared_when_the_card_leaves_the_hand():
     """寿命②：离开手牌即清（弃置 / 交给别人 / 使用都算）。"""
     card = _cards("peach")[0]
@@ -473,6 +520,9 @@ def test_zishu_discard_precedes_pojun_return_in_a_real_turn():
     )
     assert marked in engine.state.discard
     assert returned in engine.state.player(ME).hand
+    assert not _has_tag(engine.state, returned), (
+        "票 12：破军归还在弃置窗口之后 ⇒ 不打「自书」标记，也不在本回合末被弃置"
+    )
 
 
 # ---------------------------------------------------------------------------
