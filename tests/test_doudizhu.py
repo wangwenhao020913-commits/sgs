@@ -2288,9 +2288,22 @@ def test_a_friendly_fire_row_set_never_switches_the_attack_to_the_teammate(
     把"指向队友"与"帮队友解判定"混在一起 ⇒ 「杀有兵粮寸断的队友」也吃到正分、AI 改杀队友。
     现在三类已分开（伤害 / 解判定 / 其他），同形状的边界行**换不了招**。
     """
+    import ai_eval.doudizhu as doudizhu_eval
     from ai_eval.director import canonical_action, point_query
+    from sgs_doudizhu import ALL_AI_SEAT, doudizhu_draw, doudizhu_rule_config
 
-    query = point_query(335486110689537726, seq=223, seat=1)
+    seed = 335486110689537726
+    # 固定 2026-12-19 反例的配将面（席 0 界曹仁移动版 / 席 1 马良 / 席 2 刘焉）：
+    # 2026-12-23 荀攸、势桓阶进启用池后默认抽签会换人；本用例测的是 AI 修正权重，
+    # 不是配将名录。身份 / 地主 / 牌堆仍走 seed，只有三名武将钉死。
+    draw = doudizhu_draw(seed=seed)
+    pinned = {**draw, "ai_heroes": ("maliang", "liuyan")}
+    config = doudizhu_rule_config(
+        draw=pinned, chosen_hero="jie_caoren_mobile", human_seat=ALL_AI_SEAT
+    )
+    monkeypatch.setattr(doudizhu_eval, "doudizhu_all_ai_config", lambda _seed: config)
+
+    query = point_query(seed, seq=223, seat=1)
     rows = (
         (weight_module.correction_key("farmer", "g2_ally_judge_help"), 8000),
         (weight_module.correction_key("farmer", "g2_ally_other"), 8000),
