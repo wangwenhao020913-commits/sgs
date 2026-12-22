@@ -27,17 +27,20 @@ D 族的形态差别只有一处：它**不建帧、也不产候选**，而是�
   M5-03 的 ``MoveReason.REFORGE``（铁索重铸）因此
   照常触发【连营】/【枭姬】：本族**不按原因过滤**，也不新增"弃置触发"的第二条通道——
   将来若出现弃置类触发，它必须显式比较 ``MoveEvent.reason``、把 REFORGE 排除在外。
-- **失去判据 = 操作末态**（spec D4，shan-shenzhaoyun 票 04）：一次操作结束后，这张牌是否仍
-  在其主人的手牌区 / 装备区；不在 ⇒ 算失去。**"使用装备牌"不再有特判**——使用装备牌的整条
-  链（手牌 → 处理区 → 装备区）是**一个操作**，末态在装备区，判据自己就得出"不算"；顶替的
-  旧装备末态在弃牌堆 ⇒ 算；跨区来源按张数算。读法见 :func:`lost_cards`。
+- **失去牌判据 = 路径 + 落点声明**（2026-12-19）：牌从自己的手牌区 / 装备区离开、且那一步
+  的去向不是自己的手牌区 / 装备区 ⇒ 算失去；**使用装备牌**由 ``used_card_id`` + 行为表的
+  ``final_zone`` 判"不算"（润微 / 明哲 / 屯田 / 弘援 的既有裁定）。顶替的旧装备被顶出去 ⇒
+  算；跨区来源按张数算。读法见 :func:`lost_cards` / :func:`loses_card`。
+- **失去手牌判据 = hand-loss**（票 11）：牌在这条操作里**离开自己的手牌区**就算（不管原因与
+  最终去向，含使用装备牌落进自己的装备区），只排除手牌 → 同一人手牌的区内重排。读法见
+  :func:`hand_loss_cards` / :func:`hand_loss`；「失去最后一张手牌」类技能读它。
 
 两条技能的逐字语义（票 07 §要做什么 6 的表 + 票 23 的触发粒度）：
 
 =========================  ======  ==================================================
 技能                        锁定    触发条件
 =========================  ======  ==================================================
-陆逊【连营】                非锁定   ``loses_card``（离开自己的手牌区）∧ 移动后手牌为空
+陆逊【连营】                非锁定   ``hand_loss``（离开自己的手牌区）∧ 移动后手牌为空
 孙尚香【枭姬】              非锁定   ``from_zone == EQUIP``（含顶替：先旧后新的旧装备那条）
 =========================  ======  ==================================================
 
@@ -46,10 +49,11 @@ D 族的形态差别只有一处：它**不建帧、也不产候选**，而是�
 （:attr:`MoveAfterSkill.trigger_count` / :func:`_lost_equipment_count`）；【连营】写"失去
 **最后的手牌**"（无限定词）⇒ 一次失去只触发**一次**（D-9，布尔判据 :func:`_emptied_hand`）。
 
-**失去判据只有一份**（票 07；票 04 起读**操作末态**）：标版 :func:`_emptied_hand` 与界版
-``hero_zone._lost_last_hand`` 都读 :func:`loses_card`——这条操作结束后牌仍在本人的手牌区 /
-装备区（上装备、装备回手、区内重排、**使用装备牌**）**不算失去**；去别人的手牌 / 装备区、
-弃牌堆、处理区、牌堆、判定区、武将牌上才算（账本 §5.53）。
+**「失去最后一张手牌」的判据只有一份**（票 11 的 hand-loss）：标版 :func:`_emptied_hand`
+与界版 ``hero_zone._lost_last_hand``、空城公告、武翊④、凶变② 都读 :func:`hand_loss`——牌在
+这条操作里**离开自己的手牌区**就算（含使用装备牌：手牌 → 处理区 → 自己的装备区）；去向仍是
+自己的手牌区（区内重排）不算。**「失去牌」**（:func:`loses_card`，账本 §5.53 的 2026-12-08
+专有规则：使用装备牌不算）是**另一个读法**，润微 / 明哲 / 屯田 / 弘援 读它，票 11 不改。
 
 两条都是**非锁定技**（技能面写了"你可以"）⇒ 发动是询问出来的，故 :func:`_dispatch` 会
 先发一次 ``SKILL_ACTIVATION`` 询问。钩子**可以**提问并挂起：``move_in_frame`` 返回
@@ -113,6 +117,8 @@ __all__ = [
     "dispatch_move_after",
     "gained_cards",
     "gains_card",
+    "hand_loss",
+    "hand_loss_cards",
     "lost_equipment_instances",
     "loses_card",
     "lost_cards",
@@ -227,12 +233,19 @@ class CharacterDelta:
 
 
 def character_deltas(
-    state: GameState, steps: tuple[MoveStep, ...]
+    state: GameState,
+    steps: tuple[MoveStep, ...],
+    *,
+    used_card_id: int | None = None,
 ) -> tuple[CharacterDelta, ...]:
     """把一条操作的全部步骤折成**按角色（uid）、按区**的事实（bingshi-shi-lusu 票 06）。
 
     在 ``Engine._operation_event`` 里、派发**之前**算一次：``hand_after`` 因此是"事件时点"
     的定格，后续插入结算改不动它。座位 → uid 的换算走 :meth:`GameState.uid_of`。
+
+    ``used_card_id`` = 这次操作用出的那张牌（只有使用链带；票 11）：转发给
+    :func:`_loss_sources_seat`，让 ``judged_lost`` 与 :func:`loses_card` 对「使用装备牌」
+    给出同一个答案（弘援② 读 ``judged_lost``，不能与 ``loses_card`` 分叉）。
     """
     lost: dict[int, dict[Zone, list[CardRef]]] = {}
     gained: dict[int, dict[Zone, list[CardRef]]] = {}
@@ -257,7 +270,12 @@ def character_deltas(
         judged = (
             ()
             if seat is None
-            else tuple(card for card, _step in _loss_sources_seat(steps, seat))
+            else tuple(
+                card
+                for card, _step in _loss_sources_seat(
+                    steps, seat, used_card_id=used_card_id
+                )
+            )
         )
         out.append(
             CharacterDelta(
@@ -298,10 +316,11 @@ class MoveOperation:
     used_card_id: int | None = None
     """**这次操作用出的那张牌**的 id（2026-12-19 的加法：判「使用装备牌」用）。
 
-    只有使用链的承载帧带 ``card``；其余操作这里是 ``None``。它只服务
+    只有使用链的承载帧带 ``card``；其余操作这里是 ``None``。它服务
     :func:`_loss_sources_seat` 的一条例外——「使用**装备牌**不算失去」要认"这张牌就是
     被当装备用出去的那张"，而不是"这张牌本身是装备牌"（把红装备当【杀】用出去的
-    【武圣】照算失去）。帧私有，不进记录流。
+    【武圣】照算失去）。``loses_card`` 与 :func:`character_deltas` 的 ``judged_lost``
+    都经 :func:`_loss_sources_seat` 读它（票 11：同源）。帧私有，不进记录流。
     """
 
     facts: tuple[CharacterDelta, ...] = ()
@@ -725,6 +744,42 @@ def loses_card(event: MoveEvent | None, seat: int) -> bool:
     return bool(lost_cards(event, seat))
 
 
+def hand_loss_cards(event: MoveEvent | None, seat: int) -> tuple[CardRef, ...]:
+    """这条操作里从 ``seat`` 的**手牌区**离开的牌（票 11 的 hand-loss；每张一次）。
+
+    与 :func:`lost_cards` / :func:`loses_card` 是**两个读法**，不能互相顶替：
+
+    - **hand-loss**（本函数）= 牌在这条操作里**离开过** ``seat`` 的手牌区，去向不限
+      （弃牌堆 / 别人的区 / 处理区 / 自己的装备区 / 武将牌上 / 牌堆都算），也不看
+      :class:`~sgs.state.MoveReason`；只排除**手牌 → 同一人的手牌**（区内重排）。
+      使用装备牌（手牌 → 处理区 → 自己的装备区）因此**算**。
+    - **失去牌**（``loses_card``）= 2026-12-08 的专有规则「牌真正离开自己的手牌 / 装备区」，
+      上装备、使用装备牌都**不算**；润微 / 明哲 / 屯田 / 弘援 读那一格，**不随本函数改**。
+
+    「失去**最后一张**手牌」类技能（标 / 界【连营】、【空城】公告、武翊④、凶变②）读本函数
+    ∧ :func:`hand_count_after` 为 0；比 ``loses_card`` 宽出来的那一格正是「使用最后一张装备牌」。
+    同一张牌在一条操作里可以出现多次（使用装备牌：手牌 → 处理区 → 装备区），按牌去重。
+    """
+    found: list[CardRef] = []
+    seen: set[int] = set()
+    for step in operation_steps(event):
+        if step.from_zone.seat != seat or step.from_zone.zone is not Zone.HAND:
+            continue
+        if step.to_zone.seat == seat and step.to_zone.zone is Zone.HAND:
+            continue
+        for card in step.cards:
+            if card.card_id in seen:
+                continue
+            seen.add(card.card_id)
+            found.append(card)
+    return tuple(found)
+
+
+def hand_loss(event: MoveEvent | None, seat: int) -> bool:
+    """这条操作对 ``seat`` 算不算**失去手牌**（布尔版；判据见 :func:`hand_loss_cards`）。"""
+    return bool(hand_loss_cards(event, seat))
+
+
 def hand_count_after(event: MoveEvent | None, uid: int) -> int | None:
     """这条操作**末态**时该角色（**uid**）的手牌数；``None`` = 事件没带定格（手工载荷）。
 
@@ -943,8 +998,8 @@ class MoveAfterSkill(HeroSkillDecl):
 def _emptied_hand(state: GameState, move: MoveEvent, owner: int) -> bool:
     """陆逊【连营】的触发条件（票 07 §要做什么 6 的表，第一行；票 04 起读整条操作）。
 
-    这条操作里有**从 ``owner`` 的手牌区失去**的牌（:func:`lost_cards` 的 ``HAND`` 档：
-    去向仍在本人的手牌区 ⇒ 不算——重排 / 上装备；交给别人的手牌照算）∧ **操作结束后**
+    这条操作里有**从 ``owner`` 的手牌区失去**的牌（:func:`hand_loss`：牌离开手牌区即算，
+    含使用最后一张装备牌；只排除手牌 → 同一人手牌的区内重排）∧ **操作结束后**
     ``hand`` 为空。判定读操作末态：全部移动已经在派发之前跑完，故"手牌为空"就是操作末态。
 
     "末态"取**派发前定格**的那一份（:func:`hand_count_after`，票 04 的补正）：同一个派发里
@@ -956,7 +1011,7 @@ def _emptied_hand(state: GameState, move: MoveEvent, owner: int) -> bool:
     ``owner`` 在【顺手牵羊】一类里写的是**拿走牌的人**），它必须等于 ``owner``——否则别人
     掉光手牌会把陆逊的【连营】点亮。
     """
-    if not lost_cards(move, owner, zone=Zone.HAND):
+    if not hand_loss(move, owner):
         return False
     frozen = hand_count_after(move, state.uid_of(owner))
     if frozen is not None:

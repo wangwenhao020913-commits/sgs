@@ -21,6 +21,7 @@ if str(REPO_ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 from sgs.data import (
+    ContentPack,
     Identity,
     Kingdom,
     RuleConfig,
@@ -60,6 +61,7 @@ from sgs.state import (
     Pass,
     Phase,
     PlayCard,
+    Reforge,
     SelectCards,
     SelectOption,
     SelectOptions,
@@ -82,6 +84,7 @@ from support import (
 )
 
 PACK = load_content_pack(deck_profile="standard_108")
+PACK_EX = load_content_pack(deck_profile="standard_ex_160")
 
 
 # ---------------------------------------------------------------------------
@@ -89,7 +92,9 @@ PACK = load_content_pack(deck_profile="standard_108")
 # ---------------------------------------------------------------------------
 
 
-def _engine(seats: list[SeatSpec], *, turn_seat: int = 0) -> Engine:
+def _engine(
+    seats: list[SeatSpec], *, turn_seat: int = 0, pack: ContentPack = PACK
+) -> Engine:
     """身份局构造：``turn_seat`` 给主公（先手）⇒ 回合从这一座起跑。"""
     rest = [Identity.REBEL, Identity.LOYALIST, Identity.RENEGADE, Identity.REBEL, Identity.LOYALIST]
     filled: list[SeatSpec] = []
@@ -120,9 +125,9 @@ def _engine(seats: list[SeatSpec], *, turn_seat: int = 0) -> Engine:
         for card_id in zone
     }
     state = build_state(
-        pack=PACK,
+        pack=pack,
         seats=filled,
-        deck=deck_excluding(PACK, *sorted(used)),
+        deck=deck_excluding(pack, *sorted(used)),
         turn_seat=turn_seat,
         phase=Phase.PLAY,
         rule_config=RuleConfig(player_count=len(filled)),
@@ -138,6 +143,7 @@ def _guanyu_engine(
     hp: int = 4,
     turn_seat: int = 0,
     others: tuple[str, ...] = ("caocao", "liubei", "sunquan"),
+    pack: ContentPack = PACK,
 ) -> Engine:
     """座位 0 = 魔·关羽（真名关羽）；其余三座默认非蜀（避免同真名冲突）。"""
     return _engine(
@@ -146,6 +152,7 @@ def _guanyu_engine(
             *(SeatSpec(hero=hero) for hero in others),
         ],
         turn_seat=turn_seat,
+        pack=pack,
     )
 
 
@@ -517,15 +524,27 @@ def test_last_card_before_on_use() -> None:
 
 
 # ---------------------------------------------------------------------------
-# T04 毒侵弃牌 → 失去最后手牌 → 入境；装备照旧
+# T04 毒侵弃牌 → 失去最后手牌 → 入境；使用最后一张装备牌（含顶替）也算
 # ---------------------------------------------------------------------------
 
 
 def test_duqin_discard_enters_with_equipment() -> None:
-    """T04：用一张、毒侵弃另一张 ⇒ 装备保留、手牌补至 2、进境一次；上来装备不算失去。"""
+    """T04：毒侵弃牌 / 使用最后一张装备牌（含顶替）/ 重铸 / 非装备牌失最后一张手牌都触发凶变②。
+
+    票 11（2026-12-22）改口径：「失去所有手牌」读 **hand-loss**（牌离开手牌区），故
+    **使用最后一张装备牌也算**。润微 / 明哲 / 屯田 / 弘援 的「使用装备牌不算失去」是
+    `loses_card` 的另一读法，不由本组改动。
+
+    **时序取舍（票 11 明确接受，不宣称对齐）**：装备使用链保持「顶替旧装备 + 新装备落位
+    = 一个操作」，其 ``MOVE_AFTER`` 仍在 ``use_after_end`` 派发 ⇒ 装备路径上【毒侵】先结算、
+    凶变②后才触发（非装备牌仍在 ``use_choose_target`` 派发，凶变②先于毒侵）。拆开装备操作
+    会改 47 条金录像，票 11 的裁定是保留金录像、接受这一格时序差。
+    """
     slash = cards_of_type(PACK, "slash")[0]
     peach = cards_of_type(PACK, "peach")[0]
     armor = cards_of_type(PACK, "eight_diagrams")[0]
+    armor2 = cards_of_type(PACK, "renwang_shield")[0]
+    iron_chain = cards_of_type(PACK_EX, "iron_chain")[0]
 
     # ① 身上有装备、手牌 2 张：用一张 → 毒侵弃另一张 → 手牌 0 → 凶变②摸 2 入境一次。
     engine = _guanyu_engine(hand=(slash, peach), equip=(armor,))
@@ -552,13 +571,16 @@ def test_duqin_discard_enters_with_equipment() -> None:
         marker for marker in engine.state.player(0).markers if marker.name == "鸷烈境"
     ], "鸷烈境不再是标记（mo-realm 票 02 去标记化）"
 
-    # ② 只把最后一张装备牌当装备穿上：不算失去手牌 ⇒ 不入境（毒侵照收：手牌空 ⇒ 自动 ①）。
+    # ② 只把最后一张装备牌当装备穿上：牌离开手牌区 ⇒ hand-loss ⇒ 凶变②触发；
+    #    装备路径的派发仍在 use_after_end ⇒ 【毒侵】先结算（票 11 明确接受的时序差）。
     engine = _guanyu_engine(hand=(armor,))
     players = _drive_card(engine, engine.state.card(armor), targets=())
-    assert not _in_realm(engine, 0), "上来装备不算失去手牌"
+    assert _in_realm(engine, 0), "使用最后一张装备牌离开手牌区 ⇒ 凶变②入境"
     assert list(engine.state.player(0).equip) == [armor], "装备落位"
-    assert engine.state.player(0).hand == [], "手牌用光"
-    assert engine.state.player(0).hp == 3 and _xiong(engine, 0) == 1, "毒侵照收（自动 ①）"
+    assert len(engine.state.player(0).hand) == 2, "凶变②摸 2"
+    assert engine.state.player(0).hp == 3, "装备路径：【毒侵】仍先结算，失 1 点体力"
+    assert _xiong(engine, 0) == 1, "毒侵先结算：获得 1 枚凶"
+    assert not _duqin_asks(players[0]), "手牌已空 ⇒ 毒侵没有可弃的手牌（不发弃牌面）"
 
     # ③ 把同一张装备牌从手中转杀：是失去手牌 ⇒ 凶变②先摸 2 入境，毒侵失效。
     engine = _guanyu_engine(hand=(armor,))
@@ -572,6 +594,36 @@ def test_duqin_discard_enters_with_equipment() -> None:
     assert engine.state.player(0).hp == 4, "毒侵已被锁定技失效，没有失体"
     assert list(engine.state.player(0).equip) == [], "那张牌是当杀用掉的，没有上装备"
     assert engine.state.player(1).hp == 3, "转出的【杀】造成 1 点伤害"
+
+    # ④ 顶替：最后一张手牌装备顶掉同槽旧装备 ⇒ 新装备离手 ⇒ hand-loss ⇒ 凶变②；
+    #    同样在 use_after_end 派发 ⇒ 【毒侵】先结算；旧装备照常进弃牌堆。
+    engine = _guanyu_engine(hand=(armor2,), equip=(armor,))
+    players = _drive_card(engine, engine.state.card(armor2), targets=())
+    assert _in_realm(engine, 0), "顶替用出的最后一张装备牌离开手牌区 ⇒ 凶变②入境"
+    assert list(engine.state.player(0).equip) == [armor2], "新装备落位"
+    assert armor in engine.state.discard, "被顶替的旧装备进弃牌堆"
+    assert len(engine.state.player(0).hand) == 2, "凶变②摸 2"
+    assert engine.state.player(0).hp == 3, "装备路径：【毒侵】仍先结算，失 1 点体力"
+    assert _xiong(engine, 0) == 1, "毒侵先结算：获得 1 枚凶"
+    assert not _duqin_asks(players[0]), "手牌已空 ⇒ 毒侵没有可弃的手牌（不发弃牌面）"
+
+    # ⑤ 重铸：最后一张牌重铸照旧触发（重铸是失去，不是使用）。
+    engine = _guanyu_engine(hand=(iron_chain,), pack=PACK_EX)
+    engine.start_reforge(
+        Reforge(card=engine.state.card(iron_chain), answers_seq=0), source=0
+    )
+    _step_through(engine, [_Script() for _ in engine.state.players])
+    assert _in_realm(engine, 0), "重铸最后一张手牌 ⇒ 凶变②入境"
+    assert len(engine.state.player(0).hand) == 3, "凶变②摸 2 + 重铸摸 1"
+    assert iron_chain in engine.state.discard, "重铸的牌进了弃牌堆"
+
+    # ⑥ 非装备牌：最后一张【杀】离手照旧先触发凶变②，毒侵失效（对照）。
+    engine = _guanyu_engine(hand=(slash,))
+    players = _drive_card(engine, engine.state.card(slash), targets=(1,))
+    assert _in_realm(engine, 0), "最后一张非装备手牌离手 ⇒ 凶变②入境"
+    assert not _duqin_asks(players[0]), "非装备牌时序不变：凶变②先于毒侵"
+    assert engine.state.player(0).hp == 4 and len(engine.state.player(0).hand) == 2
+    assert engine.state.player(1).hp == 3, "那张【杀】造成 1 点伤害"
 
 
 def _use_handler(*, source: int | None = None, product: str | None = None,

@@ -170,7 +170,7 @@ from .use_after import JIANYING_FLOW, _jianying_condition
 # 算不算获得 / 失去手牌"——那是 :mod:`sgs.skills.move_after` 的**唯一**判据（票 24 的口径），
 # 不在技能里抄第二份。import 方向与上面 `use_after` 那一行同姿态：`move_after` 只反向依赖
 # `catalog` 末尾 import 之前就已定义的声明面，不依赖本模块 ⇒ 不回环。
-from .move_after import gains_card, loses_card, lost_cards, move_event
+from .move_after import gains_card, hand_loss, loses_card, lost_cards, move_event
 # 【琴音】的帧私有键（本局弃牌步实际弃置的张数）：谋姜维【挑衅】② 读同一份计数
 # （`PHASE_DISCARD_END` 的阶段体帧上由 `_phase_discard_end` 并进）。
 from .phase_body import QINYIN_HAND_DISCARDS_KEY
@@ -11294,8 +11294,9 @@ def _wuyi_note_used(host: Any, frame: Any) -> Any:
 def _wuyi_hand_moved_condition(host: Any, frame: Any) -> bool:
     """④ 的触发条件：这次移动**动过我的手牌** ∧ X ≥ 4 ∧ 手牌数此刻不是 4。
 
-    两个判据都取既有唯一实现：``gains_card`` / ``loses_card``（`move_after.py`，票 24 的
-    "摸牌也算获得"口径）。回填自己那一次移动（摸到 4 / 弃到 4）因此条件不成立 —— 收敛。
+    两个判据：``gains_card``（进手牌区）与 :func:`~sgs.skills.move_after.hand_loss`（牌离开
+    手牌区；票 11 起含使用装备牌——「动过手牌」的另一半，不读只认「失去牌」的 ``loses_card``）。
+    回填自己那一次移动（摸到 4 / 弃到 4）因此条件不成立 —— 收敛。
     """
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None:
@@ -11303,7 +11304,7 @@ def _wuyi_hand_moved_condition(host: Any, frame: Any) -> bool:
     event = move_event(frame)
     if event is None:
         return False
-    if not (gains_card(event, owner) or loses_card(event, owner)):
+    if not (gains_card(event, owner) or hand_loss(event, owner)):
         return False
     if not _wuyi_unlocked(host.state, owner, WUYI_FIXED_HAND):
         return False

@@ -45,7 +45,13 @@ from .catalog import (
     hero_card_zone_key,
 )
 from .flow import FlowAnswers, PickCards, SkillFlow, zero_step_effect
-from .move_after import MoveEvent, hand_count_after, loses_card, lost_cards, move_event
+from .move_after import (
+    MoveEvent,
+    hand_count_after,
+    hand_loss,
+    hand_loss_cards,
+    move_event,
+)
 
 __all__ = [
     "JIE_LIANYING",
@@ -147,27 +153,29 @@ QIANXUN_FLOW = SkillFlow(name="qianxun", steps=(), effect=zero_step_effect(_qian
 
 
 def _lost_hand_cards(move: MoveEvent | None, owner: int) -> int:
-    """这条操作里 ``owner`` 从**手牌**失去的张数（= 【连营】的 X；票 04 起读整条操作）。
+    """这条操作里 ``owner`` 从**手牌**失去的张数（= 【连营】的 X；票 11 起读 hand-loss）。
 
-    判据是 :func:`~sgs.skills.move_after.lost_cards` 的 ``HAND`` 档：来源是 ``owner`` 的
-    手牌区、且**操作末态**不在其手牌 / 装备区（交给别人 / 弃置 / 使用非装备牌都算；上装备、
-    装备回手、区内重排、使用装备牌都不算）。来源不是手牌的步骤 ⇒ 0（"X 可为 0"的裁定）。
-    多步操作（制衡一次弃手牌 + 装备、跨区转化）里手牌那一步不在首条也照样数得到。
+    判据是 :func:`~sgs.skills.move_after.hand_loss_cards`：牌在这条操作里**离开 ``owner``
+    的手牌区**即算（去向不限——使用装备牌落进自己的装备区也算；手牌 → 同一人手牌的区内重排
+    不算）。来源不是手牌的步骤 ⇒ 0（"X 可为 0"的裁定）。多步操作（制衡一次弃手牌 + 装备、
+    跨区转化）里手牌那一步不在首条也照样数得到。
     """
-    return len(lost_cards(move, owner, zone=Zone.HAND))
+    return len(hand_loss_cards(move, owner))
 
 
 def _lost_last_hand(move: MoveEvent | None, owner: int) -> int:
     """【连营】的触发判据：失去的是**最后**的手牌；返回 X（0 = 不发动）。
 
-    **失去判据只有一份**（票 04 起读**操作末态**）：与标准版【连营】同读
-    :func:`~sgs.skills.move_after.loses_card`——牌真正离开自己的手牌区 / 装备区才算失去
-    （去别人的区 / 弃牌堆 / 处理区 / 判定区 / 武将牌上）；上装备、装备收回手牌、区内重排、
-    **使用装备牌**都不算（账本 `开发文档/06` §5.53）。
+    **「失去手牌」判据只有一份**（票 11 的 hand-loss）：与标准版【连营】、空城公告、武翊④、
+    凶变② 同读 :func:`~sgs.skills.move_after.hand_loss`——牌在这条操作里**离开自己的手牌区**
+    即算，含使用装备牌（手牌 → 处理区 → 自己的装备区）；去向仍是自己的手牌区（区内重排）
+    不算。「失去牌」（:func:`~sgs.skills.move_after.loses_card`，账本 `开发文档/06` §5.53
+    的 2026-12-08 专有规则：使用装备牌不算）是**另一个读法**，润微 / 明哲 / 屯田 / 弘援
+    读它，不随本处改。
     界版在它之上只加自己那一半：**X = 这条操作里从手牌失去的张数**；
     "操作结束后手牌为空"由 :func:`_lianying_condition` 读操作末态判。
     """
-    if not loses_card(move, owner):
+    if not hand_loss(move, owner):
         return 0
     return _lost_hand_cards(move, owner)
 
