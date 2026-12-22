@@ -913,8 +913,13 @@ def _yinghun_state(
     seats: int = 2,
     first_seat: int = 0,
     deck: tuple[int, ...] | None = None,
+    observer_hero: str | None = None,
 ):
-    """座位 0 = 孙坚移动版；座位 1 = 目标；其余无武将。``own_hp`` ⇒ X = 上限 − 当前。"""
+    """座位 0 = 孙坚移动版；座位 1 = 目标；其余无武将。``own_hp`` ⇒ X = 上限 − 当前。
+
+    ``observer_hero``：给座位 2 摆一个观察者武将（例如 ``mou_zhugejin`` 的【弘援】②，
+    用来断言"跨区一次失去 2 张"）；显式给出时至少 3 个座位。
+    """
     used = {*target_hand, *target_equip, *target_judge}
     specs = [
         SeatSpec(hero=SUNJIAN, hp=own_hp, hp_max=own_hp_max),
@@ -928,7 +933,9 @@ def _yinghun_state(
             alive=target_alive,
         ),
     ]
-    specs.extend(SeatSpec() for _ in range(seats - 2))
+    if observer_hero is not None:
+        specs.append(SeatSpec(hp=4, hero=observer_hero))
+    specs.extend(SeatSpec() for _ in range(max(seats, len(specs)) - len(specs)))
     rule_config = (
         None
         if first_seat == 0
@@ -1248,6 +1255,60 @@ def test_yinghun_discards_in_one_move():
     moves = _discard_moves(engine, 1)
     assert len(moves) == 1, "两张牌一次搬完（逐张会派发两次「失去牌后」）"
     assert len(moves[0].cards) == 2
+
+
+def test_yinghun_discards_hand_and_equip_as_one_operation():
+    """票 09：英魂弃置"手牌一张 + 装备一张" ⇒ **一条操作、一次 ``MOVE_AFTER`` 派发**。
+
+    记录流仍按来源区两条 ``card_move``；座位 2 的【弘援】② 只被问一次（整批 2 张失去）。
+    旧实现按区手写循环 ⇒ 两条操作各 1 张 ⇒ 弘援② 不触发、时机被派发两次。
+    """
+    hand = _cards("slash")[1]
+    equip = _cards("chitu")[0]
+    state = _yinghun_state(
+        own_hp=2,
+        own_hp_max=4,
+        target_hand=(hand,),
+        target_equip=(equip,),
+        observer_hero="mou_zhugejin",
+    )
+    engine = Engine.from_state(state, seed=7)
+    holder = _HongyuanSeat()
+
+    def pick_one_hand_one_equip(query):
+        for action in query.legal_actions:
+            if isinstance(action, SelectCards) and len(action.picks) == 2:
+                zones = {query.slots[index].ref.zone for index in action.picks}
+                if zones == {Zone.HAND, Zone.EQUIP}:
+                    return action
+        raise AssertionError("英魂弃置面里没有手牌 + 装备各一张的候选")
+
+    players = [
+        Yinghun(option=YINGHUN_DRAW_ONE_DISCARD_X),
+        Yinghun(option=YINGHUN_DRAW_ONE_DISCARD_X, pick_action=pick_one_hand_one_equip),
+        holder,
+    ]
+    run_queries(engine, players, lambda e: ran_timing(e, Timing.PHASE_DRAW))
+
+    moves = _discard_moves(engine, 1)
+    assert len(moves) == 2, "按来源区两条 card_move（手牌一条 / 装备一条）"
+    assert {record.from_zone.zone for record in moves} == {Zone.HAND, Zone.EQUIP}
+    assert all(record.to_zone == ZoneRef(Zone.DISCARD) for record in moves)
+    assert all(record.owner == 1 for record in moves), "归属 = 弃置者（座位 1）"
+    discarded = {card.card_id for record in moves for card in record.cards}
+    assert len(discarded) == 2
+
+    assert len(holder.loss_asks) == 1, "跨区一次失去 2 张 ⇒ 弘援② 只被问一次"
+
+    dispatches = [
+        record
+        for record in engine.records
+        if record.kind == "timing"
+        and record.timing is Timing.MOVE_AFTER
+        and any(card.card_id in discarded for card in record.cards)
+    ]
+    assert len(dispatches) == 1, "整批一次 MOVE_AFTER 派发"
+    assert dispatches[0].actor == 1, "操使者 = 目标（座位 1）"
 
 
 def test_yinghun_x_is_snapshotted_from_lost_hp():

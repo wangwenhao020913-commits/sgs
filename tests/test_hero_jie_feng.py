@@ -897,6 +897,61 @@ def test_jie_kuanggu_uses_the_distance_before_the_hp_deduction() -> None:
     assert engine.state.player(0).hp == 3, "快照距离 2 ⇒ 狂骨不触发"
 
 
+class _JieIceSwordActor:
+    """座位 0（界魏延）：接受【寒冰剑】并逐轮选牌；狂骨若被问（缺陷形态）则放弃。"""
+
+    def respond(self, query):
+        if query.kind == "SKILL_ACTIVATION":
+            if query.skill_id == JIE_KUANGGU:
+                return _find(query, lambda action: isinstance(action, Pass)) or (
+                    query.legal_actions[0]
+                )
+            return _find(
+                query, lambda action: isinstance(action, ActivateSkill)
+            ) or query.legal_actions[0]
+        if query.kind == "SELECT_CARDS":
+            return _find(query, lambda action: isinstance(action, SelectCards)) or (
+                query.legal_actions[0]
+            )
+        return _find(query, lambda action: isinstance(action, Pass)) or (
+            query.legal_actions[0]
+        )
+
+
+def test_jie_kuanggu_does_not_trigger_when_ice_sword_prevents_the_damage():
+    """真实链：界魏延 3 血挂【寒冰剑】出【杀】，目标放弃【闪】、魏延接受寒冰剑。
+
+    ``DAMAGE_AFTER_DEAL`` 不派发 ⇒ 狂骨连「是否发动」都不问，也不回复。
+    """
+    ice_sword = _cards("ice_sword")[0]
+    peaches = tuple(_cards("peach")[:2])
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=JIE_WEIYAN, hp=3, hand=(SLASH,), equip=(ice_sword,)),
+            SeatSpec(hp=4, hand=peaches),
+        ],
+        deck=deck_excluding(PACK, SLASH, ice_sword, *peaches),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=1)
+    engine.start_use(state.card(SLASH), source=0, targets=(1,))
+    run_queries(
+        engine,
+        [_JieIceSwordActor(), PassPlayer()],
+        lambda e: not e.stack and ran_timing(e, Timing.DAMAGE_END),
+    )
+
+    assert state.player(1).hp == 4, "寒冰剑防止伤害 ⇒ 目标体力不变"
+    assert state.player(0).hp == 3, "狂骨不触发 ⇒ 魏延不回血"
+    assert _asks(engine, JIE_KUANGGU) == [], "造伤后的狂骨钩子不派发（连问都不问）"
+    assert not any(
+        record.kind == "timing" and record.timing is Timing.RECOVER_VALUE
+        for record in engine.records
+    ), "也不压回复帧"
+
+
 # ---------------------------------------------------------------------------
 # 界魏延移动版【奇谋】
 # ---------------------------------------------------------------------------

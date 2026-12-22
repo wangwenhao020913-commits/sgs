@@ -700,6 +700,148 @@ def test_weilin_option_one_forces_cards_out_of_hand_and_equip() -> None:
     )
 
 
+def test_weilin_option_one_handover_of_hand_and_equip_is_one_operation() -> None:
+    """票 09：威临①交"手牌一张 + 装备一张" ⇒ **一条操作、一次 ``MOVE_AFTER`` 派发**。
+
+    牌堆顶的红牌先交给座位 1（它手牌区只有这一张）；座位 1 的装备区再放一张红装备。
+    选项①把它们交回司马懿时，两条来源区仍各一条 ``card_move``，但整批是一条操作：
+    座位 2 的【弘援】② 只被问一次。旧实现按区手写循环 ⇒ 两条操作各 1 张 ⇒ 弘援②
+    不触发、时机被派发两次。
+    """
+    from sgs.data import color_of_suit
+    from sgs.state import (
+        MoveReason,
+        SelectCards,
+        SelectOption,
+        SelectOptions,
+        Zone,
+        ZoneRef,
+    )
+
+    from sgs.engine.game import instantiate_cards
+
+    pack = _pack()
+    cards = list(pack.deck.cards)
+    red = [
+        index
+        for index, card in enumerate(cards)
+        if color_of_suit(card.suit).value == "red"
+    ]
+    pieces = instantiate_cards(pack)
+    red_equip = next(index for index in red if pieces[index].slot is not None)
+    anchor = next(index for index in red if index != red_equip)
+    used = {anchor, red_equip}
+    order = [index for index in range(len(cards)) if index not in used]
+    # 座位 0 的摸牌阶段摸走 2 张 ⇒ 出牌阶段开始时牌堆顶 = anchor。
+    deck = tuple(order[:2]) + (anchor,) + tuple(order[2:])
+    state = build_state(
+        pack=pack,
+        seats=[
+            SeatSpec(hero="feng_simayi"),
+            SeatSpec(equip=(red_equip,)),
+            SeatSpec(hp=4, hero="mou_zhugejin"),
+        ],
+        deck=deck,
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=15)
+    engine.grant_skill(0, WEILIN)
+
+    def respond(query):
+        kind = str(getattr(query.kind, "value", query.kind))
+        skill_id = str(getattr(query, "skill_id", ""))
+        if kind == "SELECT_OPTIONS":
+            if ":assign:" in skill_id:
+                return SelectOptions(answers_seq=query.seq, choices=(query.options[0],))
+            return SelectOptions(answers_seq=query.seq, choices=("seat:1",))
+        if kind == "SELECT_CARDS":
+            return next(
+                action
+                for action in query.legal_actions
+                if isinstance(action, SelectCards)
+            )
+        if kind == "SELECT_OPTION":
+            if skill_id == WEILIN:
+                return next(
+                    action
+                    for action in query.legal_actions
+                    if isinstance(action, SelectOption) and action.choice == "交牌"
+                )
+            if skill_id.startswith("hongyuan:activate_loss"):
+                return next(
+                    action
+                    for action in query.legal_actions
+                    if isinstance(action, SelectOption) and action.choice == "activate"
+                )
+            return next(
+                action
+                for action in query.legal_actions
+                if isinstance(action, SelectOption)
+            )
+        return _Say().respond(query)
+
+    def _weilin_action(running):
+        if running.pending is None or running.pending.actor != 0:
+            return None
+        for item in running.pending.legal_actions:
+            if getattr(item, "skill_id", None) == WEILIN:
+                return item
+        return None
+
+    players = [SimpleNamespace(respond=respond) for _ in range(3)]
+    _drive(engine, players, lambda running: _weilin_action(running) is not None)
+    engine.submit(_weilin_action(engine))
+    _drive(
+        engine,
+        players,
+        lambda running: running.finished
+        or (
+            running.pending is not None
+            and running.pending.kind == QueryKind.PLAY_PHASE
+            and running.pending.actor == 0
+            and anchor in running.state.player(0).hand
+            and red_equip in running.state.player(0).hand
+        ),
+        limit=4000,
+    )
+
+    moves = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.PUT
+        and record.from_zone.seat == 1
+        and record.to_zone == ZoneRef(Zone.HAND, 0)
+    ]
+    assert len(moves) == 2, "按来源区两条 card_move（手牌一条 / 装备一条）"
+    assert {record.from_zone.zone for record in moves} == {Zone.HAND, Zone.EQUIP}
+    assert all(record.owner == 0 for record in moves), "归属 = 收牌人（司马懿）"
+    assert anchor in engine.state.player(0).hand
+    assert red_equip in engine.state.player(0).hand
+
+    asks = [
+        record
+        for record in engine.records
+        if record.kind == "query"
+        and str(getattr(record.query, "skill_id", "")).startswith(
+            "hongyuan:activate_loss"
+        )
+    ]
+    assert len(asks) == 1, "跨区一次失去 2 张 ⇒ 弘援② 只被问一次"
+
+    dispatches = [
+        record
+        for record in engine.records
+        if record.kind == "timing"
+        and record.timing is Timing.MOVE_AFTER
+        and record.actor == 1
+        and any(card.card_id in {anchor, red_equip} for card in record.cards)
+    ]
+    assert len(dispatches) == 1, "整批一次 MOVE_AFTER 派发"
+    assert dispatches[0].actor == 1, "操使者 = 交牌者（座位 1）"
+
+
 def test_round_end_fires_once_per_round_not_once_per_turn() -> None:
     """实机报障（用户 2026-12-07）：**每轮**结束 ≠ 每回合结束。
 

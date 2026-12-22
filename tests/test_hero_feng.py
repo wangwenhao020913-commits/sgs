@@ -3611,6 +3611,68 @@ def test_kuanggu_reads_the_mount_chain():
     assert state.player(0).hp == 4, "计算距离 1 ⇒ 狂骨回复 1 点"
 
 
+class _IceSwordKuangguActor:
+    """座位 0：接受【寒冰剑】并逐轮选牌；其余询问能放弃就放弃。"""
+
+    def respond(self, query):
+        if query.kind == "SKILL_ACTIVATION":
+            action = next(
+                (item for item in query.legal_actions if isinstance(item, ActivateSkill)),
+                None,
+            )
+            if action is not None:
+                return action
+        if query.kind == "SELECT_CARDS":
+            action = next(
+                (item for item in query.legal_actions if isinstance(item, SelectCards)),
+                None,
+            )
+            if action is not None:
+                return action
+        for action in query.legal_actions:
+            if isinstance(action, Pass):
+                return action
+        return query.legal_actions[0]
+
+
+def test_kuanggu_does_not_recover_when_ice_sword_prevents_the_damage():
+    """真实链：魏延 3 血挂【寒冰剑】出【杀】，目标放弃【闪】、魏延接受寒冰剑。
+
+    寒冰剑在 ``DAMAGE_DEAL`` 置 ``Tag.PREVENTED`` 并弃目标两张牌 ⇒ 目标体力不变；
+    ``DAMAGE_AFTER_DEAL`` 不派发 ⇒ 狂骨不回复、也不压回复帧。
+    """
+    ice_sword = cards_of_type(PACK, "ice_sword")[0]
+    peaches = tuple(cards_of_type(PACK, "peach")[:2])
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(
+                hero=WEIYAN,
+                hp=3,
+                hand=(_KUANGGU_SLASH,),
+                equip=(ice_sword,),
+            ),
+            SeatSpec(hp=4, hand=peaches),
+        ],
+        deck=deck_excluding(PACK, _KUANGGU_SLASH, ice_sword, *peaches),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=17)
+    engine.start_use(state.card(_KUANGGU_SLASH), source=0, targets=(1,))
+
+    run_queries(
+        engine,
+        [_IceSwordKuangguActor(), PassPlayer()],
+        _kuanggu_use_chain_done,
+    )
+
+    assert state.player(1).hp == 4, "寒冰剑防止伤害 ⇒ 目标体力不变"
+    assert state.player(0).hp == 3, "狂骨不回复（造成伤害后不派发）"
+    assert _kuanggu_hp_changes(engine, 0) == [], "魏延一条回复体力 delta 都没有"
+    assert Timing.RECOVER_VALUE not in _kuanggu_timings(engine), "也不压回复帧"
+
+
 # ---------------------------------------------------------------------------
 # 夏侯渊【神速】（`feng-xiahouyuan` 票 01）：回合开始时一至两项 → 跳阶段 + 无距离【杀】
 #

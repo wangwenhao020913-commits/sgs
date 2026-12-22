@@ -483,9 +483,12 @@ def _slash_played(engine) -> bool:
 class _QingjianDriver:
     """按座位应答：清俭的两步 + （可选）反馈一步；其余最小合法。"""
 
-    def __init__(self, *, seat: int, second_gain: bool) -> None:
+    def __init__(
+        self, *, seat: int, second_gain: bool, cross_zone_pick: bool = False
+    ) -> None:
         self.seat = seat
         self.second_gain = second_gain
+        self.cross_zone_pick = cross_zone_pick
         self.played_harvest = False
         self.played_slash = False
         self.qingjian_queries: list = []
@@ -526,6 +529,16 @@ class _QingjianDriver:
                 and zones == (Zone.HAND, Zone.EQUIP)
                 and query.spec.total[0] == 1
             ):
+                if self.cross_zone_pick:
+                    # 票 09：手牌一张 + 装备区一张，验"同一批 = 一条操作"。
+                    for action in query.legal_actions:
+                        if isinstance(action, SelectCards) and len(action.picks) == 2:
+                            zones = {
+                                query.slots[index].ref.zone for index in action.picks
+                            }
+                            if zones == {Zone.HAND, Zone.EQUIP}:
+                                return action
+                    raise AssertionError("清俭的选牌面里没有手牌 + 装备各一张的候选")
                 # 清俭的"展示任意张牌"：给**前两张**（基本 + 锦囊 = 两类）。
                 for action in query.legal_actions:
                     if isinstance(action, SelectCards) and action.picks == (0, 1):
@@ -581,6 +594,73 @@ def test_qingjian_reveals_the_chosen_cards_in_one_show():
         cards_of_type(PACK, "slash")[0],
         cards_of_type(PACK, "dismantlement")[0],
     }, "这一条 show 带齐选中的两张"
+
+
+def test_qingjian_gives_hand_and_equip_as_one_operation():
+    """票 09：清俭一次交出"手牌一张 + 装备一张" ⇒ **一条操作、一次 ``MOVE_AFTER`` 派发**。
+
+    记录流仍按来源区各一条 ``card_move``（手牌 / 装备），但整批是一条操作：座位 3 的
+    【弘援】② 只被问一次（"一次性失去至少两张"）。旧实现手写按区循环，两条操作各只有
+    1 张 ⇒ 弘援② 不触发、``MOVE_AFTER`` 被派发两次。
+    """
+    harvest = cards_of_type(PACK, "harvest")[0]
+    basic = cards_of_type(PACK, "slash")[0]
+    trick = cards_of_type(PACK, "dismantlement")[0]
+    equip = cards_of_type(PACK, "chitu")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hand=(harvest,), identity=Identity.LORD),
+            SeatSpec(hand=(basic, trick), equip=(equip,)),
+            SeatSpec(),
+            SeatSpec(hp=4, hero="mou_zhugejin"),
+        ],
+        deck=_deck_excluding(harvest, basic, trick, equip),
+        turn_seat=0,
+        rule_config=RuleConfig(player_count=4),
+    )
+    state.player(1).granted_skills.append(JIE_QINGJIAN)
+    engine = Engine.from_state(state, seed=7)
+    players = [
+        _QingjianDriver(seat=seat, second_gain=False, cross_zone_pick=(seat == 1))
+        for seat in range(4)
+    ]
+    run_until(engine, players, _harvest_settled)
+
+    puts = [
+        record
+        for record in engine.records
+        if record.kind == "delta"
+        and record.delta_type == "card_move"
+        and record.reason is MoveReason.PUT
+        and record.from_zone.seat == 1
+        and record.to_zone == ZoneRef(Zone.HAND, 2)
+    ]
+    assert len(puts) == 2, "按来源区两条 card_move（手牌一条 / 装备一条）"
+    assert {record.from_zone.zone for record in puts} == {Zone.HAND, Zone.EQUIP}
+    assert all(record.owner == 2 for record in puts), "归属 = 收牌人（座位 2）"
+    given = {card.card_id for record in puts for card in record.cards}
+    assert len(given) == 2
+
+    asks = [
+        record
+        for record in engine.records
+        if record.kind == "query"
+        and str(getattr(record.query, "skill_id", "")).startswith(
+            "hongyuan:activate_loss"
+        )
+    ]
+    assert len(asks) == 1, "跨区一次失去 2 张 ⇒ 弘援② 只被问一次"
+
+    dispatches = [
+        record
+        for record in engine.records
+        if record.kind == "timing"
+        and record.timing is Timing.MOVE_AFTER
+        and any(card.card_id in given for card in record.cards)
+    ]
+    assert len(dispatches) == 1, "整批一次 MOVE_AFTER 派发"
+    assert dispatches[0].actor == 1, "操使者 = 清俭持有者（座位 1）"
 
 
 def test_qingjian_gives_cards_and_boosts_the_turn_player_not_itself():
