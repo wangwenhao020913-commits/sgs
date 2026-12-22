@@ -2,8 +2,8 @@ r"""SP武将组1 的武将技能：马良【自书】【应援】（``sp1`` 包�
 
 **模块内的技能归属**（一条技能住哪一族，就住那个模块）：
 
-- 马良【自书】= 本模块（``MOVE_AFTER`` ×2 + ``TURN_END`` + ``TURN_START`` 簿记：锁定技、
-  零询问、没有流水线）；
+- 马良【自书】= 本模块（``MOVE_AFTER`` ×2 + ``PHASE_FINISH_END`` + ``TURN_START`` 簿记：
+  锁定技、零询问、没有流水线）；
 - 马良【应援】= 本模块（``MOVE_AFTER`` 钩子 + 一步选座位流水线）；
 - 同一包的另一名武将（SP孙尚香）的【良助】【返乡】住本模块（票 02 追加），
   ☆【枭姬】住 :mod:`sgs.skills.move_after`（D 族"失去牌后"的唯一装载点，与马云騄【马术】
@@ -24,9 +24,12 @@ r"""SP武将组1 的武将技能：马良【自书】【应援】（``sp1`` 包�
 
 - **应援按移动版现行 = OL 历史第 2 版**（用户资产）实现；OL 现行是**另一个技能**
   （每种类别 / 让目标随机从牌堆获得同类型牌），**不实现**、账本留档（A1 事实成立）；
-- **自书① 的结算点 = ``TURN_END``**（用户原话"当前角色回合结束时"）**+「回合角色存活 ∧
-  回合角色 ≠ 我」守卫**——身份局里死者是回合角色时 ``steps.py:death_before_start`` 会补发
-  一条 ``TURN_END``，没有守卫就会违背"当前角色阵亡则不弃置"；
+- **自书① 的结算点 = ``PHASE_FINISH_END``**（**bug-batch-2026q6 票 02**：用户 2026-12-22
+  明确把牌面逐字的"其他角色的结束阶段结束时"与"回合结束时"分开，结算点从 ``TURN_END`` 移来）
+  **+「回合角色存活 ∧ 回合角色 ≠ 我」守卫**——身份局里死者是回合角色时
+  ``steps.py:death_before_start`` 会补发一条 ``TURN_END``，没有守卫就会违背"当前角色阵亡则
+  不弃置"；而阵亡会跳过整个结束阶段 ⇒ ``PHASE_FINISH_END`` 根本不派发（与 13 票的标记清扫
+  同一条事实）；
 - **自书标记 = 牌标签**（``CardTagType.ZISHU`` + 新读取方 ``CardTagReader.SKILL_LOCAL``）：
   寿命两条都由**载体自己**兑现——离开手牌（``LEAVE_ZONE``，本模块的 ``MOVE_AFTER`` 调
   ``clear_card_tags(..., cards=…)``）+ 回合开始时清除（``TURN_START`` 簿记钩子）；
@@ -145,7 +148,7 @@ _ZISHU_GUARD = "zishu_guard"
 """帧私有：本次摸牌**是自书自己摸的**（嵌套派发期间置位，摸完清掉）。"""
 
 _ZISHU_BATCH = "zishu_batch"
-"""帧私有：本次 `TURN_END` 要弃置的那批牌（在飞帧定格，挂起续跑不重算）。"""
+"""帧私有：本次 `PHASE_FINISH_END` 要弃置的那批牌（在飞帧定格，挂起续跑不重算）。"""
 
 _ZISHU_SWEPT = "zishu_swept"
 """帧私有：本次 `TURN_START` 的到期清扫已经做过（重入不重扫）。"""
@@ -283,11 +286,12 @@ def _zishu_move(host: Any, frame: Frame) -> Control:
 
 
 def _zishu_discard_condition(host: Any, frame: Frame) -> bool:
-    """① 的结算条件：**其他角色的回合结束** ∧ 回合角色**存活** ∧ 我手里有带标记的牌。
+    """① 的结算条件：**其他角色的结束阶段结束时** ∧ 回合角色**存活** ∧ 我手里有带标记的牌。
 
     「存活」这一条是用户 2026-11-18 明写的「如果当前角色阵亡，则不会弃置这些牌」——
     身份局里死者是回合角色时，``steps.py`` 的 ``death_before_start`` 会补发一条
-    ``TURN_END``，没有守卫就会在那一刻弃置。
+    ``TURN_END``，没有守卫就会在那一刻弃置。阵亡跳过整个结束阶段时
+    ``PHASE_FINISH_END`` 本就不派发，本守卫仍是两道闸里的第二道。
     """
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None:
@@ -393,8 +397,14 @@ _ZISHU_DEF = SkillDef(
         # `MoveEvent` 判、互斥，且"是否关于我"是一条判据（与【连营】【枭姬】的
         # `condition` 同姿态；同技能同时机挂多条钩子会把"关于我"的探针拆成互相矛盾的两问）。
         Hook(Timing.MOVE_AFTER, handler=_zishu_move, condition=_zishu_move_condition),
-        # ① 其他角色的回合结束时弃置那批牌（锁定技：不问，`forced` 只表达"这一段强制"）。
-        Hook(Timing.TURN_END, handler=_zishu_discard, condition=_zishu_discard_condition),
+        # ① 其他角色的**结束阶段结束时**弃置那批牌（bug-batch-2026q6 票 02；锁定技：不问，
+        # `forced` 只表达"这一段强制"）。时点在 `PHASE_FINISH_END`，早于 `TURN_END` 的
+        # 破军归还段。
+        Hook(
+            Timing.PHASE_FINISH_END,
+            handler=_zishu_discard,
+            condition=_zishu_discard_condition,
+        ),
         # 寿命① 回合开始时清除（簿记段：静默、不进玩家的面）。
         Hook(
             Timing.TURN_START,

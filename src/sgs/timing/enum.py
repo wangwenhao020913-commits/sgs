@@ -380,20 +380,26 @@ EMPTY_LOG: tuple[Timing, ...] = (
     Timing.INTERVAL_DRAW_TO_PLAY,
     Timing.INTERVAL_PLAY_TO_DISCARD,
     Timing.INTERVAL_DISCARD_TO_FINISH,
-    # 结束阶段：只发阶段体 PHASE_FINISH，边界不 dispatch。
+    # 结束阶段：只发阶段体 PHASE_FINISH 与**惰性解封**的 PHASE_FINISH_END（见下）；起点边界不 dispatch。
     Timing.PHASE_FINISH_START,
-    Timing.PHASE_FINISH_END,
 )
-"""已实现类里的**空日志**节点（M2 定格 = 11）：枚举位保留、记录流里不出现。
+"""已实现类里的**空日志**节点（M2 定格 = 11；bug-batch-2026q6 票 02 解封
+``PHASE_FINISH_END`` 后余 10）：枚举位保留、记录流里不出现。
 
 票 18 承票 06 §7 的明文登记：5 个 ``INTERVAL_*`` 与准备 / 判定 / 结束三个阶段的
 ``*_START`` / ``*_END`` 一律不 dispatch、不记；摸牌 / 出牌 / 弃牌三个阶段的阶段体与边界都发。
+（例外 = 结束阶段的终点 ``PHASE_FINISH_END``：bug-batch-2026q6 票 02 把它解封为**惰性**
+dispatch 的时机，见下。）
 这些节点"结构性存在"（枚举成员 + 阶段口径），由 :data:`EMPTY_LOG` 单列，不混进
 :data:`DISPATCH_WHITELIST`。
 
 **票 26 起的读法**：本常量界定的是**边界节点**，不是"该阶段整体为空"。判定阶段的边界仍
 留在本表（票 17 §3 明定"判定阶段边界节点**不转**"），但它的阶段体自票 26 起会 dispatch
 L14 的判定事件——判定阶段因此不再空过。53/64/19/11 的 M2 定格由票 32 一次性执行。
+
+**bug-batch-2026q6 票 02** 把 ``PHASE_FINISH_END`` 移出本表（解封为 dispatch 白名单的成员）：
+它是马良【自书】①"其他角色的结束阶段结束时"的结算点。派发**惰性**（没有注册在该时机上的
+实例时连时机记录都不落 ⇒ 47 条标准金录像逐字节不变），故解封不改变任何无载体对局。
 """
 
 _EMPTY_LOG_MEMBERS = frozenset(EMPTY_LOG)
@@ -405,10 +411,15 @@ DISPATCH_WHITELIST: tuple[Timing, ...] = tuple(
 + huo-taishici-xunyu 票 03 解封 2 + tao-caocao 票 03 解封 1 + feng-yujin 票 02 新增 1
 + chenqun-guyong 票 03 解封 2 + yijiang-2011-xusheng-chunhua 票 90 解封 2
 + huangfusong 票 02 新增 1 + bingshi-shi-zhonghui 票 06 解封 2
-+ feng-simayi 票 03 新增 1 = 68）：
++ feng-simayi 票 03 新增 1 + bug-batch-2026q6 票 02 解封 1 = 69）：
 真的会 dispatch、可在记录流里观测的节点。
 
-= 79 个已实现类 − 11 个空日志节点（票 18 登记、票 25 落地、票 32 定格）。覆盖清单
+**bug-batch-2026q6 票 02** 的增量 = ``PHASE_FINISH_END``（从 :data:`EMPTY_LOG` 解封，不是
+新成员）：派发点 :meth:`~sgs.engine.game.Engine._phase_finish_end` 排在 ``_phase_finish``
+之后、``_turn_end`` 之前；**惰性** —— 没有注册在该时机上的实例时连时机记录都不落
+（47 条标准金录像逐字节不变）。首个载体 = 马良【自书】①。
+
+= 79 个已实现类 − 10 个空日志节点（票 18 登记、票 25 落地、票 32 定格；bug-batch-2026q6 票 02 解封 1 个）。覆盖清单
 （``tests/support/timing_coverage.py``）的键集必须**恰等于**本集合，且每个节点都要在
 它声明的基准 / 用例产出的记录流里实测出现。
 """
