@@ -1006,3 +1006,784 @@ def test_run_final2_uses_final_2_six_arms_and_protocol_without_running_games(
     assert captured["arms"]["bc"]["policy_version"] == "bc"
     assert captured["arms"]["bc_plus"]["policy_version"] == "bc_plus"
     assert set(captured["registry_models"]) == set(ev.FINAL2_ARMS)
+
+
+# ---------------------------------------------------------------------------
+# final2 守卫：warmup 与 in-flight 单位（票 08 技术重试前置修复）
+# ---------------------------------------------------------------------------
+
+
+def test_evaluation_task_work_units_are_games_for_arms_and_direct(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, list[dict]] = {}
+
+    def fake_run_evaluation_tasks(tasks, **kwargs):
+        captured[kwargs["task_fn"].__name__] = [dict(task) for task in tasks]
+        return {"results": []}
+
+    monkeypatch.setattr(ev, "run_evaluation_tasks", fake_run_evaluation_tasks)
+    seeds = tuple(range(30))
+    arms = {f"arm-{index}": {"sha256": "a" * 64} for index in range(6)}
+    ev.evaluate_arms(
+        seeds=seeds,
+        arms=arms,
+        workers=8,
+        shard_deals=25,
+        run_dir=tmp_path / "arms-run",
+    )
+    ev.evaluate_direct(
+        seeds=seeds,
+        lines={"ppo-1": {"sha256": "l1"}, "ppo-2": {"sha256": "l2"}},
+        bc_spec={"sha256": "b" * 64},
+        workers=8,
+        shard_deals=25,
+        run_dir=tmp_path / "direct-run",
+    )
+    arms_tasks = captured["evaluation_arms_task"]
+    direct_tasks = captured["evaluation_direct_task"]
+    assert [task["work_units"] for task in arms_tasks] == [150, 30]
+    assert [task["work_units"] for task in direct_tasks] == [100, 20]
+    assert arms_tasks[0]["work_units"] == len(arms_tasks[0]["seeds"]) * len(arms)
+    assert direct_tasks[0]["work_units"] == (
+        len(direct_tasks[0]["deals"]) * 2 * 2
+    )
+
+
+def test_evaluation_guard_warmup_matches_ppo_task_threshold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_guard = storage.RuntimeGuard
+
+    class SpyGuard(real_guard):
+        records: list[tuple[dict, dict]] = []
+
+        def check(self, **kwargs):
+            summary = super().check(**kwargs)
+            type(self).records.append((dict(kwargs), dict(summary)))
+            return summary
+
+    SpyGuard.records = []
+    monkeypatch.setattr(storage, "RuntimeGuard", SpyGuard)
+    monkeypatch.setattr(
+        storage, "git_state", lambda *a, **k: {"commit": "e" * 40, "dirty": False}
+    )
+    clock = [0.0]
+    monkeypatch.setattr(storage.time, "perf_counter", lambda: clock[0])
+    batch = NS(seeds=tuple(range(4096)), sha256="s" * 64)
+    monkeypatch.setattr(ev, "_seed_batch", lambda name: batch)
+
+    def fake_run_evaluation_tasks(tasks, *, on_result, poll, in_flight_state, **kwargs):
+        assert len(tasks) == 164
+        first_wave = tasks[:8]
+        assert [task["work_units"] for task in first_wave] == [150] * 8
+        in_flight_state["tasks_in_flight"] = 8
+        in_flight_state["units_in_flight"] = float(
+            sum(task["work_units"] for task in first_wave)
+        )
+        in_flight_state["tasks_completed"] = 0
+        # 票 08 原始失败的时刻：首轮 8 个 worker 尚未返回结果，已过 58s。
+        clock[0] = 58.0
+        poll()
+        results: list[dict] = []
+        for index in range(8):
+            in_flight_state["units_in_flight"] -= float(tasks[index]["work_units"])
+            in_flight_state["tasks_in_flight"] = 8 - (index + 1)
+            in_flight_state["tasks_completed"] = index + 1
+            result = {
+                "task_id": f"eval/{index:05d}",
+                "games_started": 0,
+                "games_completed": 0,
+                "rows": [],
+                "elapsed_seconds": 0.0,
+                "peak_rss_mib": 0.0,
+            }
+            results.append(result)
+            on_result(result)
+        # 首轮任务完成后 scheduler 会补派下一轮；此时 warmup 必须已经结束。
+        in_flight_state["tasks_in_flight"] = 8
+        in_flight_state["units_in_flight"] = float(
+            sum(task["work_units"] for task in tasks[8:16])
+        )
+        in_flight_state["tasks_completed"] = 8
+        poll()
+        return {
+            "results": results,
+            "errors": [],
+            "stop_requested": False,
+            "tasks_total": len(tasks),
+            "tasks_completed": 8,
+            "tasks_submitted": 16,
+            "tasks_not_submitted": len(tasks) - 16,
+        }
+
+    monkeypatch.setattr(ev, "run_evaluation_tasks", fake_run_evaluation_tasks)
+    (tmp_path / "runs").mkdir()
+    arms = {f"arm-{index}": {"sha256": "a" * 64} for index in range(6)}
+    with pytest.raises(ev.EvaluationError, match="评测未完成"):
+        ev._execute_evaluation_stage(
+            stage="final",
+            run_name="warmup-regression",
+            batch_name="fake-batch",
+            seeds=batch.seeds,
+            arms=arms,
+            run_root=tmp_path / "runs",
+            ledger_root=tmp_path / "ledger",
+            planned_seconds=12_292.0,
+            cap_seconds=13_521.2,
+            planned_remaining_seconds=3_600.0,
+            registry_models={arm: spec["sha256"] for arm, spec in arms.items()},
+            expected_games=24_576,
+            summary_builder=lambda rows: {},
+            consume_batch_once=False,
+        )
+    records = [item for item in SpyGuard.records]
+    checks = [record for record in records if "warmup" in record[0]]
+    polls = [record for record in checks if record[0].get("label") == "poll"]
+    assert len(polls) == 2
+    assert polls[0][0]["warmup"] is True
+    assert polls[0][0]["in_flight_units"] == 1_200.0
+    assert polls[0][0]["completed"] == 0.0
+    assert polls[1][0]["warmup"] is False
+    assert polls[1][0]["in_flight_units"] == 1_200.0
+    task_calls = [
+        record for record in checks if str(record[0].get("label", "")).startswith("task ")
+    ]
+    assert [record[0]["warmup"] for record in task_calls] == [True] * 7 + [False]
+    assert [record[0]["in_flight_units"] for record in task_calls] == [
+        1_050.0,
+        900.0,
+        750.0,
+        600.0,
+        450.0,
+        300.0,
+        150.0,
+        0.0,
+    ]
+    assert all(
+        record[1]["predicted_stage_seconds"] <= 13_521.2 for record in checks
+    )
+
+# ---------------------------------------------------------------------------
+# 票 08 final-2 技术重试：守卫修复 + evaluation-only commit + 一次性 marker
+# ---------------------------------------------------------------------------
+
+
+def _write_final2_retry_fixture(tmp_path: Path) -> dict:
+    training_commit = ev.FINAL2_TECHNICAL_RETRY_TRAINING_COMMIT
+    eval_commit = "f" * 40
+    batch_sha = "s" * 64
+    runs = tmp_path / "runs"
+    ledger_root = tmp_path / "ledger"
+    runs.mkdir()
+    line_run_dirs = {
+        line: runs / f"neural-{line}" for line in ev.FINAL2_LINE_ARMS
+    }
+    environment_sha = storage.sha256_text(storage.canonical_json({"mode": "dev-env"}))
+    for line, run_dir in line_run_dirs.items():
+        run_dir.mkdir(parents=True)
+        code = training_commit if line in ev.FINAL2_TREATMENT_ARMS else "o" * 40
+        (run_dir / "line-manifest.json").write_text(
+            storage.canonical_json(
+                {
+                    "line": line,
+                    "code_commit": code,
+                    "environment_sha256": environment_sha,
+                }
+            ),
+            encoding="utf-8",
+        )
+    preflight_dirs = {
+        source: runs / f"preflight-{source}" for source in ev.FINAL2_CONTROL_ARMS
+    }
+    preflight_env = storage.sha256_text(
+        storage.canonical_json({"mode": "preflight-env"})
+    )
+    for source, run_dir in preflight_dirs.items():
+        run_dir.mkdir(parents=True)
+        (run_dir / "line-manifest.json").write_text(
+            storage.canonical_json(
+                {
+                    "line": f"ppo-{source[-1]}-preflight",
+                    "code_commit": training_commit,
+                    "environment_sha256": preflight_env,
+                }
+            ),
+            encoding="utf-8",
+        )
+    marker_dir = runs / ev.FINAL2_TECHNICAL_RETRY_ORIGINAL_MARKER_NAME
+    marker_dir.mkdir()
+    marker_path = marker_dir / "run-registry.json"
+    marker_path.write_text(
+        storage.canonical_json(
+            {
+                "protocol": registry.TICKET08_PROTOCOL,
+                "run_id": ev.FINAL2_TECHNICAL_RETRY_ORIGINAL_MARKER_NAME,
+                "status": "completed",
+                "identity": {"batch_name": "neural-final-2"},
+                "metadata": {"one_shot": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    failed_dir = runs / ev.FINAL2_TECHNICAL_RETRY_ORIGINAL_RUN_NAME
+    failed_dir.mkdir()
+    failed_registry_path = failed_dir / "run-registry.json"
+    failed_registry_path.write_text(
+        storage.canonical_json(
+            {
+                "protocol": registry.TICKET08_PROTOCOL,
+                "run_id": ev.FINAL2_TECHNICAL_RETRY_ORIGINAL_RUN_NAME,
+                "status": "failed",
+                "identity": {"batch_name": "neural-final-2"},
+                "error": "EvaluationError: synthetic known failure",
+            }
+        ),
+        encoding="utf-8",
+    )
+    protocol_dir = ledger_root / storage.TICKET03_PROTOCOL
+    protocol_dir.mkdir(parents=True)
+
+    def write_attempt(key: str, payload: dict) -> Path:
+        path = protocol_dir / key / "attempt-0001.json"
+        path.parent.mkdir()
+        path.write_text(storage.canonical_json(payload), encoding="utf-8")
+        return path
+
+    failed_attempt_path = write_attempt(
+        "known-failed-attempt",
+        {
+            "kind": "execution_attempt",
+            "protocol": storage.TICKET03_PROTOCOL,
+            "run_name": ev.FINAL2_TECHNICAL_RETRY_ORIGINAL_RUN_NAME,
+            "status": "failed",
+            "games_completed": 682,
+            "wall_seconds": 58.29,
+            "code": {"commit": training_commit},
+            "run_dir": str(failed_dir),
+        },
+    )
+    write_attempt(
+        "training-attempt",
+        {
+            "kind": "execution_attempt",
+            "protocol": storage.TICKET03_PROTOCOL,
+            "run_name": "neural-ppo-1-nosnap",
+            "status": "completed",
+            "wall_seconds": 10_800.25,
+            "code": {"commit": training_commit},
+        },
+    )
+    write_attempt(
+        "evaluation-attempt",
+        {
+            "kind": "execution_attempt",
+            "protocol": storage.TICKET03_PROTOCOL,
+            "run_name": "previous-eval-only-attempt",
+            "status": "completed",
+            "wall_seconds": 4.0,
+            "code": {"commit": eval_commit},
+        },
+    )
+    write_attempt(
+        "old-attempt",
+        {
+            "kind": "execution_attempt",
+            "protocol": storage.TICKET03_PROTOCOL,
+            "run_name": "old-ticket",
+            "status": "completed",
+            "wall_seconds": 50.0,
+            "code": {"commit": "x" * 40},
+        },
+    )
+    evidence = {
+        "protocol": preflight.CONTROL_EQUIVALENCE_PROTOCOL,
+        "status": "passed",
+        "lines": {
+            "ppo-1": {"semantic_sha256": "1" * 64},
+            "ppo-2": {"semantic_sha256": "2" * 64},
+        },
+    }
+    frozen = {
+        "models": {
+            "bc": {"dir": "/fake/bc", "sha256": "b" * 64},
+            "bc_plus": {"dir": "/fake/bc-plus", "sha256": "p" * 64},
+        },
+        "guardrail": {"triggered": False, "status": "not_triggered"},
+    }
+    resolved_models = {
+        line: {
+            "dir": f"/fake/{line}/model",
+            "sha256": f"{index:x}" * 64,
+            "policy_version": line,
+        }
+        for index, line in enumerate(ev.FINAL2_LINE_ARMS, start=1)
+    }
+    bindings = ev._final2_retry_bindings(
+        line_run_dirs=line_run_dirs,
+        control_preflight_run_dirs=preflight_dirs,
+        preflight_evidence=evidence,
+        frozen=frozen,
+        resolved_models=resolved_models,
+    )
+    budget = ev._final2_retry_budget(
+        ledger_root=ledger_root,
+        training_code_commit=training_commit,
+        evaluation_code_commit=eval_commit,
+    )
+    record = {
+        "kind": ev.FINAL2_TECHNICAL_RETRY_EXCEPTION_KIND,
+        "schema_version": 1,
+        "protocol": ev.FINAL2_TECHNICAL_RETRY_PROTOCOL,
+        "attempt": ev.FINAL2_TECHNICAL_RETRY_ATTEMPT,
+        "batch_name": "neural-final-2",
+        "batch_seeds_sha256": batch_sha,
+        "training_code_commit": training_commit,
+        "evaluation_code_commit": eval_commit,
+        "original_failure": {
+            "run_name": ev.FINAL2_TECHNICAL_RETRY_ORIGINAL_RUN_NAME,
+            "run_registry_path": str(failed_registry_path),
+            "run_registry_sha256": storage.sha256_file(failed_registry_path),
+            "marker_name": ev.FINAL2_TECHNICAL_RETRY_ORIGINAL_MARKER_NAME,
+            "marker_path": str(marker_path),
+            "marker_sha256": storage.sha256_file(marker_path),
+            "ledger_attempt_path": str(failed_attempt_path),
+            "ledger_attempt_sha256": storage.sha256_file(failed_attempt_path),
+            "games_completed": 682,
+            "report_exists": False,
+            "games_exists": False,
+            "ledger_has_outcome_fields": False,
+        },
+        "retry": {
+            "run_name": ev.FINAL2_TECHNICAL_RETRY_RUN_NAME,
+            "marker_name": ev.FINAL2_TECHNICAL_RETRY_MARKER_NAME,
+        },
+        "no_outcome_read": True,
+        "planned_seconds": ev.TICKET08_FINAL_PLANNED_SECONDS,
+        "cap_seconds": ev.TICKET08_FINAL_CAP_SECONDS,
+        "planned_remaining_seconds": ev.FINAL2_TECHNICAL_RETRY_PLANNED_REMAINING_SECONDS,
+        "bindings": bindings,
+        "budget": budget,
+    }
+    exception_path = tmp_path / "final2-technical-retry-1.json"
+    exception_path.write_text(storage.canonical_json(record) + "\n", encoding="utf-8")
+    return {
+        "record": record,
+        "exception_path": exception_path,
+        "line_run_dirs": line_run_dirs,
+        "preflight_dirs": preflight_dirs,
+        "evidence": evidence,
+        "frozen": frozen,
+        "resolved_models": resolved_models,
+        "runs": runs,
+        "ledger_root": ledger_root,
+        "training_commit": training_commit,
+        "eval_commit": eval_commit,
+        "batch_sha": batch_sha,
+        "marker_path": marker_path,
+        "failed_registry_path": failed_registry_path,
+        "failed_attempt_path": failed_attempt_path,
+    }
+
+
+def test_final2_retry_budget_counts_both_commits(tmp_path: Path) -> None:
+    fixture = _write_final2_retry_fixture(tmp_path)
+    budget = fixture["record"]["budget"]
+    assert budget["training_code_commit_committed_seconds"] == pytest.approx(
+        10_800.25 + 58.29
+    )
+    assert budget["evaluation_code_commit_committed_seconds"] == pytest.approx(4.0)
+    assert budget["ticket08_committed_seconds"] == pytest.approx(
+        10_800.25 + 58.29 + 4.0
+    )
+    assert budget["ticket08_projected_seconds"] == pytest.approx(
+        10_800.25 + 58.29 + 4.0 + ev.TICKET08_FINAL_PLANNED_SECONDS
+        + ev.FINAL2_TECHNICAL_RETRY_PLANNED_REMAINING_SECONDS
+    )
+
+
+def test_final2_technical_retry_uses_training_commit_and_new_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = _write_final2_retry_fixture(tmp_path)
+    monkeypatch.setattr(
+        storage, "git_state", lambda *a, **k: {"commit": fixture["eval_commit"], "dirty": False}
+    )
+    monkeypatch.setattr(
+        ev, "_seed_batch", lambda name: NS(seeds=(1,), sha256=fixture["batch_sha"])
+    )
+    monkeypatch.setattr(ev.ppo, "load_ticket03_models", lambda *a, **k: fixture["frozen"])
+    monkeypatch.setattr(ev, "_verify_ticket08_control_best", lambda dirs: None)
+    scope_calls: list[dict] = []
+
+    def fake_scope(**kwargs):
+        scope_calls.append(kwargs)
+        return set(ev.FINAL2_TECHNICAL_RETRY_ALLOWED_PATHS)
+
+    monkeypatch.setattr(ev, "_final2_retry_verify_commit_scope", fake_scope)
+    monkeypatch.setattr(
+        ev.ppo, "training_environment_summary", lambda line: {"mode": "preflight-env"}
+    )
+    resolve_calls: list[dict] = []
+
+    def fake_resolve(**kwargs):
+        resolve_calls.append(kwargs)
+        return fixture["resolved_models"]
+
+    monkeypatch.setattr(ev, "_resolve_formal_ppo_models", fake_resolve)
+    gate_calls: list[dict] = []
+
+    def fake_gate(**kwargs):
+        gate_calls.append(kwargs)
+        return fixture["evidence"]
+
+    monkeypatch.setattr(ev.preflight, "validate_control_preflight", fake_gate)
+    captured: dict = {}
+
+    def fake_execute(**kwargs):
+        captured.update(kwargs)
+        return {"ok": True}
+
+    monkeypatch.setattr(ev, "_execute_final2_stage", fake_execute)
+    result = ev.run_final_evaluation_v2_technical_retry(
+        bc_run_dir=tmp_path / "bc",
+        line_run_dirs=fixture["line_run_dirs"],
+        control_preflight_run_dirs=fixture["preflight_dirs"],
+        exception_path=fixture["exception_path"],
+        run_root=fixture["runs"],
+        ledger_root=fixture["ledger_root"],
+    )
+    assert result == {"ok": True}
+    assert scope_calls == [
+        {
+            "training_code_commit": fixture["training_commit"],
+            "evaluation_code_commit": fixture["eval_commit"],
+        }
+    ]
+    assert resolve_calls[0]["expected_code_commit"] == fixture["training_commit"]
+    assert gate_calls[0]["expected_code_commit"] == fixture["training_commit"]
+    assert captured["run_name"] == ev.FINAL2_TECHNICAL_RETRY_RUN_NAME
+    assert captured["batch_consumption_marker_name"] == (
+        ev.FINAL2_TECHNICAL_RETRY_MARKER_NAME
+    )
+    assert captured["planned_seconds"] == ev.TICKET08_FINAL_PLANNED_SECONDS
+    assert captured["cap_seconds"] == ev.TICKET08_FINAL_CAP_SECONDS
+    assert captured["planned_remaining_seconds"] == (
+        ev.FINAL2_TECHNICAL_RETRY_PLANNED_REMAINING_SECONDS
+    )
+    assert captured["batch_consumption_marker_models"]["training_code_commit"] == (
+        fixture["training_commit"]
+    )
+    assert captured["batch_consumption_marker_models"]["evaluation_code_commit"] == (
+        fixture["eval_commit"]
+    )
+    assert captured["batch_consumption_marker_models"]["retry_protocol"] == (
+        ev.FINAL2_TECHNICAL_RETRY_PROTOCOL
+    )
+    assert captured["batch_consumption_marker_metadata"]["no_outcome_read"] is True
+    assert captured["report_extra"]["training_code_commit"] == fixture["training_commit"]
+    assert captured["report_extra"]["evaluation_code_commit"] == fixture["eval_commit"]
+    assert captured["report_extra"]["technical_retry"]["original_failure"] == (
+        fixture["record"]["original_failure"]
+    )
+    assert captured["registry_metadata_extra"]["training_code_commit"] == (
+        fixture["training_commit"]
+    )
+    assert captured["registry_metadata_extra"]["evaluation_code_commit"] == (
+        fixture["eval_commit"]
+    )
+    assert captured["registry_metadata_extra"]["technical_retry"]["bindings"] == (
+        fixture["record"]["bindings"]
+    )
+    assert captured["summary_extra"]["training_code_commit"] == fixture["training_commit"]
+    assert captured["summary_extra"]["evaluation_code_commit"] == fixture["eval_commit"]
+    assert fixture["marker_path"].is_file()
+    assert fixture["failed_registry_path"].is_file()
+
+
+def test_final2_retry_exception_fails_closed_on_second_marker_or_outcome_evidence(
+    tmp_path: Path,
+) -> None:
+    fixture = _write_final2_retry_fixture(tmp_path)
+    record, path, _sha, _budget = ev._final2_retry_load_exception(
+        exception_path=fixture["exception_path"],
+        run_root=fixture["runs"],
+        ledger_root=fixture["ledger_root"],
+        batch_name="neural-final-2",
+        batch_seeds_sha256=fixture["batch_sha"],
+        current_code_commit=fixture["eval_commit"],
+    )
+    assert record["no_outcome_read"] is True
+    new_marker = fixture["runs"] / ev.FINAL2_TECHNICAL_RETRY_MARKER_NAME
+    new_marker.mkdir()
+    with pytest.raises(ev.EvaluationError, match="marker 已存在"):
+        ev._final2_retry_load_exception(
+            exception_path=fixture["exception_path"],
+            run_root=fixture["runs"],
+            ledger_root=fixture["ledger_root"],
+            batch_name="neural-final-2",
+            batch_seeds_sha256=fixture["batch_sha"],
+            current_code_commit=fixture["eval_commit"],
+        )
+    new_marker.rmdir()
+    failed_dir = fixture["runs"] / ev.FINAL2_TECHNICAL_RETRY_ORIGINAL_RUN_NAME
+    report_path = failed_dir / "report.json"
+    report_path.write_text("{}", encoding="utf-8")
+    with pytest.raises(ev.EvaluationError, match="失败 run 除"):
+        ev._final2_retry_load_exception(
+            exception_path=fixture["exception_path"],
+            run_root=fixture["runs"],
+            ledger_root=fixture["ledger_root"],
+            batch_name="neural-final-2",
+            batch_seeds_sha256=fixture["batch_sha"],
+            current_code_commit=fixture["eval_commit"],
+        )
+    report_path.unlink()
+    games_path = failed_dir / "games.jsonl"
+    games_path.write_text("", encoding="utf-8")
+    with pytest.raises(ev.EvaluationError, match="失败 run 除"):
+        ev._final2_retry_load_exception(
+            exception_path=fixture["exception_path"],
+            run_root=fixture["runs"],
+            ledger_root=fixture["ledger_root"],
+            batch_name="neural-final-2",
+            batch_seeds_sha256=fixture["batch_sha"],
+            current_code_commit=fixture["eval_commit"],
+        )
+    games_path.unlink()
+    attempt = json.loads(
+        fixture["failed_attempt_path"].read_text(encoding="utf-8")
+    )
+    attempt["metadata"] = {"nested": {"outcomes": []}}
+    fixture["failed_attempt_path"].write_text(
+        storage.canonical_json(attempt), encoding="utf-8"
+    )
+    record = json.loads(fixture["exception_path"].read_text(encoding="utf-8"))
+    record["original_failure"]["ledger_attempt_sha256"] = storage.sha256_file(
+        fixture["failed_attempt_path"]
+    )
+    fixture["exception_path"].write_text(
+        storage.canonical_json(record), encoding="utf-8"
+    )
+    with pytest.raises(ev.EvaluationError, match="含结果字段"):
+        ev._final2_retry_load_exception(
+            exception_path=fixture["exception_path"],
+            run_root=fixture["runs"],
+            ledger_root=fixture["ledger_root"],
+            batch_name="neural-final-2",
+            batch_seeds_sha256=fixture["batch_sha"],
+            current_code_commit=fixture["eval_commit"],
+        )
+
+
+def test_final2_retry_exception_rejects_bad_attempt_and_over_cap_budget(
+    tmp_path: Path,
+) -> None:
+    fixture = _write_final2_retry_fixture(tmp_path)
+    record = json.loads(fixture["exception_path"].read_text(encoding="utf-8"))
+    record["attempt"] = 2
+    fixture["exception_path"].write_text(
+        storage.canonical_json(record), encoding="utf-8"
+    )
+    with pytest.raises(ev.EvaluationError, match="attempt=1"):
+        ev._final2_retry_load_exception(
+            exception_path=fixture["exception_path"],
+            run_root=fixture["runs"],
+            ledger_root=fixture["ledger_root"],
+            batch_name="neural-final-2",
+            batch_seeds_sha256=fixture["batch_sha"],
+            current_code_commit=fixture["eval_commit"],
+        )
+    record["attempt"] = 1
+    record["no_outcome_read"] = False
+    fixture["exception_path"].write_text(
+        storage.canonical_json(record), encoding="utf-8"
+    )
+    with pytest.raises(ev.EvaluationError, match="no_outcome_read"):
+        ev._final2_retry_load_exception(
+            exception_path=fixture["exception_path"],
+            run_root=fixture["runs"],
+            ledger_root=fixture["ledger_root"],
+            batch_name="neural-final-2",
+            batch_seeds_sha256=fixture["batch_sha"],
+            current_code_commit=fixture["eval_commit"],
+        )
+    record["no_outcome_read"] = True
+    extra_attempt_path = (
+        fixture["ledger_root"] / storage.TICKET03_PROTOCOL / "over-cap" / "attempt-0001.json"
+    )
+    extra_attempt_path.parent.mkdir()
+    extra_attempt_path.write_text(
+        storage.canonical_json(
+            {
+                "kind": "execution_attempt",
+                "protocol": storage.TICKET03_PROTOCOL,
+                "run_name": "over-cap-attempt",
+                "status": "completed",
+                "wall_seconds": 60_000.0,
+                "code": {"commit": fixture["training_commit"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    record["budget"] = ev._final2_retry_budget(
+        ledger_root=fixture["ledger_root"],
+        training_code_commit=fixture["training_commit"],
+        evaluation_code_commit=fixture["eval_commit"],
+    )
+    fixture["exception_path"].write_text(
+        storage.canonical_json(record), encoding="utf-8"
+    )
+    with pytest.raises(ev.EvaluationError, match="50,000s cap"):
+        ev._final2_retry_load_exception(
+            exception_path=fixture["exception_path"],
+            run_root=fixture["runs"],
+            ledger_root=fixture["ledger_root"],
+            batch_name="neural-final-2",
+            batch_seeds_sha256=fixture["batch_sha"],
+            current_code_commit=fixture["eval_commit"],
+        )
+
+
+def test_final2_retry_stage_uses_full_24k_batch_and_new_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = _write_final2_retry_fixture(tmp_path)
+    captured: dict = {}
+
+    def fake_execute(**kwargs):
+        captured.update(kwargs)
+        return {"ok": True}
+
+    monkeypatch.setattr(ev, "_execute_evaluation_stage", fake_execute)
+    result = ev._execute_final2_stage(
+        bc_run_dir=tmp_path / "bc",
+        frozen=fixture["frozen"],
+        resolved_models=fixture["resolved_models"],
+        preflight_evidence=fixture["evidence"],
+        run_root=fixture["runs"],
+        run_name=ev.FINAL2_TECHNICAL_RETRY_RUN_NAME,
+        workers=8,
+        shard_deals=25,
+        ledger_root=fixture["ledger_root"],
+        planned_seconds=ev.TICKET08_FINAL_PLANNED_SECONDS,
+        cap_seconds=ev.TICKET08_FINAL_CAP_SECONDS,
+        planned_remaining_seconds=ev.FINAL2_TECHNICAL_RETRY_PLANNED_REMAINING_SECONDS,
+        resamples=100,
+        seed=7,
+        batch_consumption_marker_name=ev.FINAL2_TECHNICAL_RETRY_MARKER_NAME,
+    )
+    assert result == {"ok": True}
+    assert captured["batch_name"] == "neural-final-2"
+    assert captured["stage"] == "final"
+    assert captured["run_name"] == ev.FINAL2_TECHNICAL_RETRY_RUN_NAME
+    assert len(captured["seeds"]) == 4_096
+    assert captured["expected_games"] == 24_576
+    assert captured["consume_batch_once"] is True
+    assert captured["batch_consumption_marker_name"] == (
+        ev.FINAL2_TECHNICAL_RETRY_MARKER_NAME
+    )
+    assert captured["planned_seconds"] == ev.TICKET08_FINAL_PLANNED_SECONDS
+    assert captured["cap_seconds"] == ev.TICKET08_FINAL_CAP_SECONDS
+    assert captured["planned_remaining_seconds"] == (
+        ev.FINAL2_TECHNICAL_RETRY_PLANNED_REMAINING_SECONDS
+    )
+
+def test_final2_retry_marker_is_an_additional_one_shot_marker(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    handle = registry.RunRegistry(
+        [runs],
+        index_root=tmp_path / "registry",
+        protocol=registry.TICKET08_PROTOCOL,
+    )
+    kwargs = {
+        "resolved_root": runs,
+        "batch_name": "neural-final-2",
+        "batch_seeds_sha256": "s" * 64,
+        "protocol": ev.FINAL2_PROTOCOL,
+        "marker_name": ev.FINAL2_TECHNICAL_RETRY_MARKER_NAME,
+        "marker_models": {
+            "protocol": ev.FINAL2_PROTOCOL,
+            "one_shot": True,
+            "retry_protocol": ev.FINAL2_TECHNICAL_RETRY_PROTOCOL,
+            "attempt": 1,
+            "training_code_commit": ev.FINAL2_TECHNICAL_RETRY_TRAINING_COMMIT,
+            "evaluation_code_commit": "f" * 40,
+            "exception_sha256": "e" * 64,
+        },
+        "marker_metadata": {"no_outcome_read": True},
+    }
+    ev._consume_evaluation_batch_once(handle, **kwargs)
+    marker = json.loads(
+        (
+            runs / ev.FINAL2_TECHNICAL_RETRY_MARKER_NAME / "run-registry.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert marker["status"] == "completed"
+    assert marker["identity"]["models"]["retry_protocol"] == (
+        ev.FINAL2_TECHNICAL_RETRY_PROTOCOL
+    )
+    assert marker["metadata"]["no_outcome_read"] is True
+    with pytest.raises(ev.EvaluationError, match="只读一次"):
+        ev._consume_evaluation_batch_once(handle, **kwargs)
+    assert not (runs / ev.FINAL2_TECHNICAL_RETRY_ORIGINAL_MARKER_NAME).exists()
+
+
+@pytest.mark.parametrize(
+    ("fixture_key", "expected_message"),
+    [
+        ("marker_path", "marker sha"),
+        ("failed_registry_path", "registry sha"),
+        ("failed_attempt_path", "ledger attempt sha"),
+    ],
+)
+def test_final2_retry_exception_rejects_tampered_known_failure_evidence(
+    tmp_path: Path, fixture_key: str, expected_message: str
+) -> None:
+    fixture = _write_final2_retry_fixture(tmp_path)
+    path: Path = fixture[fixture_key]
+    path.write_text(path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    with pytest.raises(ev.EvaluationError, match=expected_message):
+        ev._final2_retry_load_exception(
+            exception_path=fixture["exception_path"],
+            run_root=fixture["runs"],
+            ledger_root=fixture["ledger_root"],
+            batch_name="neural-final-2",
+            batch_seeds_sha256=fixture["batch_sha"],
+            current_code_commit=fixture["eval_commit"],
+        )
+
+
+
+def test_final2_retry_commit_scope_allows_only_eval_and_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_run(arguments, **kwargs):
+        if arguments[1] == "merge-base":
+            return NS(returncode=0, stdout="", stderr="")
+        return NS(
+            returncode=0,
+            stdout="tools/sgs_neural/eval.py\ntests/test_sgs_neural_ticket08.py\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(ev.subprocess, "run", fake_run)
+    changed = ev._final2_retry_verify_commit_scope(
+        training_code_commit="a" * 40, evaluation_code_commit="b" * 40
+    )
+    assert changed == {
+        "tools/sgs_neural/eval.py",
+        "tests/test_sgs_neural_ticket08.py",
+    }
+
+    def outside(arguments, **kwargs):
+        if arguments[1] == "merge-base":
+            return NS(returncode=0, stdout="", stderr="")
+        return NS(returncode=0, stdout="tools/sgs_neural/ppo.py\n", stderr="")
+
+    monkeypatch.setattr(ev.subprocess, "run", outside)
+    with pytest.raises(ev.EvaluationError, match="允许范围外的文件"):
+        ev._final2_retry_verify_commit_scope(
+            training_code_commit="a" * 40, evaluation_code_commit="b" * 40
+        )

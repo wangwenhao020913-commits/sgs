@@ -13,6 +13,7 @@ import json
 import math
 import multiprocessing
 import os
+import subprocess
 import time
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
@@ -33,6 +34,23 @@ FINAL2_ARMS = FINAL2_LINE_ARMS + ("bc", "bc_plus")
 FINAL2_PROTOCOL = "ticket08-six-arm-final-v1"
 TICKET08_FINAL_PLANNED_SECONDS = 12_292.0
 TICKET08_FINAL_CAP_SECONDS = 13_521.2
+FINAL2_TECHNICAL_RETRY_PROTOCOL = "ticket08-final2-technical-retry-v1"
+FINAL2_TECHNICAL_RETRY_EXCEPTION_KIND = "ticket08_final2_technical_retry_exception"
+FINAL2_TECHNICAL_RETRY_TRAINING_COMMIT = (
+    "e68de6c74d7204bddedf46d266bef07a9f992a23"
+)
+FINAL2_TECHNICAL_RETRY_ORIGINAL_RUN_NAME = "neural-final-2-eval"
+FINAL2_TECHNICAL_RETRY_ORIGINAL_MARKER_NAME = "consumed-neural-final-2"
+FINAL2_TECHNICAL_RETRY_RUN_NAME = "neural-final-2-eval-retry-1"
+FINAL2_TECHNICAL_RETRY_MARKER_NAME = "consumed-neural-final-2-retry-1"
+FINAL2_TECHNICAL_RETRY_ATTEMPT = 1
+FINAL2_TECHNICAL_RETRY_PLANNED_REMAINING_SECONDS = registry.TICKET08_RESERVE_SECONDS
+FINAL2_TECHNICAL_RETRY_ALLOWED_PATHS = frozenset(
+    {
+        "tools/sgs_neural/eval.py",
+        "tests/test_sgs_neural_ticket08.py",
+    }
+)
 TICKET08_CONTROL_BEST: dict[str, dict[str, Any]] = {
     "ppo-1": {
         "completed_blocks": 4,
@@ -1314,7 +1332,7 @@ def evaluate_arms(
             "environment": dict(environment or {}),
             "same_face_policy": same_face_policy,
             "stop_file": str(stop_path),
-            "work_units": len(chunk),
+            "work_units": len(chunk) * len(arms),
         }
         for index, chunk in enumerate(chunks)
     ]
@@ -1383,7 +1401,7 @@ def evaluate_direct(
             "environment": dict(environment or {}),
             "same_face_policy": same_face_policy,
             "stop_file": str(stop_path),
-            "work_units": len(chunk),
+            "work_units": len(chunk) * len(lines) * 2,
         }
         for index, chunk in enumerate(chunks)
     ]
@@ -1985,16 +2003,25 @@ def _consume_evaluation_batch_once(
     batch_name: str,
     batch_seeds_sha256: str,
     protocol: str,
+    marker_name: str | None = None,
+    marker_models: Mapping[str, Any] | None = None,
+    marker_metadata: Mapping[str, Any] | None = None,
 ) -> None:
     """最终确认集只读一次：不随 code / environment 更换身份，消费标记本身组成主键。"""
-    marker_name = f"consumed-{batch_name}"
+    marker_name = marker_name or f"consumed-{batch_name}"
     marker_dir = storage.run_directory(resolved_root, marker_name)
     marker_dir.mkdir(parents=True, exist_ok=True)
+    marker_metadata = {
+        "protocol": protocol,
+        "batch": batch_name,
+        "one_shot": True,
+        **dict(marker_metadata or {}),
+    }
     identity = registry.build_run_identity(
         batch_name=batch_name,
         batch_seeds_sha256=batch_seeds_sha256,
         stage="final-batch-consumption",
-        models={"protocol": protocol, "one_shot": True},
+        models=dict(marker_models or {"protocol": protocol, "one_shot": True}),
         code_commit="consumed-once",
         environment_sha256="consumed-once",
     )
@@ -2003,11 +2030,7 @@ def _consume_evaluation_batch_once(
             run_id=marker_name,
             run_dir=marker_dir,
             identity=identity,
-            metadata={
-                "protocol": protocol,
-                "batch": batch_name,
-                "one_shot": True,
-            },
+            metadata=dict(marker_metadata),
         )
     except registry.DuplicateRunError as error:
         raise EvaluationError(
@@ -2017,7 +2040,7 @@ def _consume_evaluation_batch_once(
         marker_name,
         status="completed",
         key=record["run_key"],
-        metadata={"protocol": protocol, "one_shot": True},
+        metadata=dict(marker_metadata),
     )
 
 
@@ -2048,6 +2071,9 @@ def _execute_evaluation_stage(
     protocol: str = "ticket04-evaluation-v1",
     registry_protocol: str | None = None,
     consume_batch_once: bool = False,
+    batch_consumption_marker_name: str | None = None,
+    batch_consumption_marker_models: Mapping[str, Any] | None = None,
+    batch_consumption_marker_metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not isinstance(stage, str) or not stage:
         raise EvaluationError("stage 必须是非空字符串")
@@ -2062,6 +2088,8 @@ def _execute_evaluation_stage(
     )
     if batch_name == "neural-final-2" and not consume_batch_once:
         raise EvaluationError("neural-final-2 必须开启 consume_batch_once")
+    if batch_consumption_marker_name is not None and not consume_batch_once:
+        raise EvaluationError("消费 marker 覆盖必须同时开启 consume_batch_once")
     if not isinstance(run_name, str) or not run_name:
         raise EvaluationError("run_name 必须是非空字符串")
     batch = _seed_batch(batch_name)
@@ -2082,6 +2110,14 @@ def _execute_evaluation_stage(
         raise EvaluationError(
             f"expected_games={expected_games} != 按批计算 {expected}"
         )
+    if isinstance(shard_deals, bool) or not isinstance(shard_deals, int) or shard_deals < 1:
+        raise EvaluationError(f"shard_deals 必须是正整数：{shard_deals!r}")
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise EvaluationError(f"workers 必须是正整数：{workers!r}")
+    if workers > storage.MAX_WORKERS:
+        raise EvaluationError(f"workers={workers} 超过上限 {storage.MAX_WORKERS}")
+    task_count = max(1, math.ceil(len(seed_tuple) / shard_deals))
+    warmup_task_limit = min(workers, task_count)
     bc.configure_single_thread()
     resolved_root = storage.require_run_root(storage.resolve_run_root(run_root))
     run_dir = storage.run_directory(resolved_root, run_name)
@@ -2186,6 +2222,9 @@ def _execute_evaluation_stage(
                 batch_name=batch_name,
                 batch_seeds_sha256=batch.sha256,
                 protocol=protocol,
+                marker_name=batch_consumption_marker_name,
+                marker_models=batch_consumption_marker_models,
+                marker_metadata=batch_consumption_marker_metadata,
             )
 
         def on_result(result: Mapping[str, Any]) -> None:
@@ -2207,6 +2246,7 @@ def _execute_evaluation_stage(
                 label=f"task {result.get('task_id', '?')}",
                 counts=dict(progress),
                 in_flight_units=float(in_flight_state["units_in_flight"]),
+                warmup=int(in_flight_state["tasks_completed"]) < warmup_task_limit,
             )
 
         def poll() -> None:
@@ -2216,6 +2256,7 @@ def _execute_evaluation_stage(
                 label="poll",
                 counts=dict(progress),
                 in_flight_units=float(in_flight_state["units_in_flight"]),
+                warmup=int(in_flight_state["tasks_completed"]) < warmup_task_limit,
             )
 
         if arms is not None:
@@ -2817,6 +2858,7 @@ def _resolve_formal_ppo_models(
     ppo_models: Mapping[str, Mapping[str, Any]] | None,
     expected_lines: tuple[str, ...] = ("ppo-1", "ppo-2"),
     current_code_lines: Sequence[str] | None = None,
+    expected_code_commit: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """正式最终 / 直接交锋：只从已完成 line manifest 取开发最佳并核对冻结代码 / 环境。
 
@@ -2844,14 +2886,17 @@ def _resolve_formal_ppo_models(
     if not isinstance(code, Mapping) or code.get("dirty"):
         raise EvaluationError("正式评测拒绝 dirty worktree；必须先提交并保持工作树清洁")
     current_commit = code.get("commit")
+    required_training_commit = (
+        current_commit if expected_code_commit is None else expected_code_commit
+    )
     resolved: dict[str, dict[str, Any]] = {}
     for line in expected_lines:
         info = ppo.best_checkpoint_model_from_line(line_run_dirs[line], line)
         if line in require_current:
-            if info.get("code_commit") != current_commit:
+            if info.get("code_commit") != required_training_commit:
                 raise EvaluationError(
-                    f"{line} 的训练代码 commit {info.get('code_commit')!r} 与当前 "
-                    f"{current_commit!r} 不一致"
+                    f"{line} 的训练代码 commit {info.get('code_commit')!r} 与预期 "
+                    f"{required_training_commit!r} 不一致"
                 )
             current_environment = ppo.training_environment_summary(line)
             current_environment_sha = storage.sha256_text(
@@ -2993,6 +3038,113 @@ def _verify_ticket08_control_best(
             raise EvaluationError(f"旧 control {line} 最佳权重不是冻结值")
 
 
+def _execute_final2_stage(
+    *,
+    bc_run_dir: str | os.PathLike[str],
+    frozen: Mapping[str, Any],
+    resolved_models: Mapping[str, Mapping[str, Any]],
+    preflight_evidence: Mapping[str, Any],
+    run_root: str | os.PathLike[str] | None,
+    run_name: str,
+    workers: int,
+    shard_deals: int,
+    ledger_root: str | os.PathLike[str] | None,
+    planned_seconds: float,
+    cap_seconds: float,
+    planned_remaining_seconds: float | None,
+    resamples: int,
+    seed: int,
+    batch_consumption_marker_name: str | None = None,
+    batch_consumption_marker_models: Mapping[str, Any] | None = None,
+    batch_consumption_marker_metadata: Mapping[str, Any] | None = None,
+    report_extra: Mapping[str, Any] | None = None,
+    registry_metadata_extra: Mapping[str, Any] | None = None,
+    ledger_metadata_extra: Mapping[str, Any] | None = None,
+    summary_extra: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """六臂 final-2 的共享执行尾段；默认入口与一次性技术重试共用。"""
+    batch = _seed_batch("neural-final-2")
+    arms = {
+        line: dict(resolved_models[line]) for line in FINAL2_LINE_ARMS
+    }
+    arms["bc"] = {
+        **frozen["models"]["bc"],
+        "policy_version": "bc",
+    }
+    arms["bc_plus"] = {
+        **frozen["models"]["bc_plus"],
+        "policy_version": "bc_plus",
+    }
+    models = {arm: spec["sha256"] for arm, spec in arms.items()}
+
+    def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        summary = summarize_final_v2(
+            rows,
+            guardrail_status=frozen["guardrail"],
+            resamples=resamples,
+            seed=seed,
+        )
+        summary["sensitivity_ticket03"] = _ticket03_sensitivity_reference(bc_run_dir)
+        summary["control_best"] = {
+            line: dict(expected)
+            for line, expected in TICKET08_CONTROL_BEST.items()
+        }
+        summary["control_preflight"] = preflight_evidence
+        if summary_extra:
+            overlap = set(summary_extra) & set(summary)
+            if overlap:
+                raise EvaluationError(f"summary_extra 覆盖保留字段：{sorted(overlap)}")
+            summary.update(dict(summary_extra))
+        return summary
+
+    registry_extra: dict[str, Any] = {
+        "protocol_detail": FINAL2_PROTOCOL,
+        "final_arms": list(FINAL2_ARMS),
+        "control_preflight": {
+            "protocol": preflight_evidence["protocol"],
+            "status": preflight_evidence["status"],
+            "semantic_sha256": {
+                line: preflight_evidence["lines"][line]["semantic_sha256"]
+                for line in FINAL2_CONTROL_ARMS
+            },
+        },
+    }
+    if registry_metadata_extra:
+        overlap = set(registry_extra) & set(registry_metadata_extra)
+        if overlap:
+            raise EvaluationError(
+                f"registry_metadata_extra 覆盖保留字段：{sorted(overlap)}"
+            )
+        registry_extra.update(dict(registry_metadata_extra))
+
+    return _execute_evaluation_stage(
+        stage="final",
+        run_name=run_name,
+        batch_name="neural-final-2",
+        seeds=batch.seeds,
+        arms=arms,
+        run_root=run_root,
+        ledger_root=ledger_root,
+        workers=workers,
+        shard_deals=shard_deals,
+        planned_seconds=planned_seconds,
+        cap_seconds=cap_seconds,
+        planned_remaining_seconds=planned_remaining_seconds,
+        registry_models=models,
+        expected_games=len(batch.seeds) * len(FINAL2_ARMS),
+        summary_builder=summarize,
+        protocol=FINAL2_PROTOCOL,
+        registry_protocol=registry.TICKET08_PROTOCOL,
+        consume_batch_once=True,
+        batch_consumption_marker_name=batch_consumption_marker_name,
+        batch_consumption_marker_models=batch_consumption_marker_models,
+        batch_consumption_marker_metadata=batch_consumption_marker_metadata,
+        report_extra=report_extra,
+        registry_metadata_extra=registry_extra,
+        ledger_metadata_extra=ledger_metadata_extra,
+    )
+
+
 def run_final_evaluation_v2(
     *,
     bc_run_dir: str | os.PathLike[str],
@@ -3053,66 +3205,472 @@ def run_final_evaluation_v2(
         expected_code_commit=current_commit,
         expected_environment_sha256=expected_preflight_env,
     )
-    batch = _seed_batch("neural-final-2")
-    arms = {
-        line: dict(resolved_models[line]) for line in FINAL2_LINE_ARMS
-    }
-    arms["bc"] = {
-        **frozen["models"]["bc"],
-        "policy_version": "bc",
-    }
-    arms["bc_plus"] = {
-        **frozen["models"]["bc_plus"],
-        "policy_version": "bc_plus",
-    }
-    models = {arm: spec["sha256"] for arm, spec in arms.items()}
-
-    def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
-        summary = summarize_final_v2(
-            rows,
-            guardrail_status=frozen["guardrail"],
-            resamples=resamples,
-            seed=seed,
-        )
-        summary["sensitivity_ticket03"] = _ticket03_sensitivity_reference(bc_run_dir)
-        summary["control_best"] = {
-            line: dict(expected)
-            for line, expected in TICKET08_CONTROL_BEST.items()
-        }
-        summary["control_preflight"] = preflight_evidence
-        return summary
-
-    return _execute_evaluation_stage(
-        stage="final",
-        run_name=run_name,
-        batch_name="neural-final-2",
-        seeds=batch.seeds,
-        arms=arms,
+    return _execute_final2_stage(
+        bc_run_dir=bc_run_dir,
+        frozen=frozen,
+        resolved_models=resolved_models,
+        preflight_evidence=preflight_evidence,
         run_root=run_root,
-        ledger_root=ledger_root,
+        run_name=run_name,
         workers=workers,
         shard_deals=shard_deals,
+        ledger_root=ledger_root,
         planned_seconds=planned_seconds,
         cap_seconds=cap_seconds,
         planned_remaining_seconds=planned_remaining_seconds,
-        registry_models=models,
-        expected_games=len(batch.seeds) * len(FINAL2_ARMS),
-        summary_builder=summarize,
-        protocol=FINAL2_PROTOCOL,
-        registry_protocol=registry.TICKET08_PROTOCOL,
-        consume_batch_once=True,
-        registry_metadata_extra={
-            "protocol_detail": FINAL2_PROTOCOL,
-            "final_arms": list(FINAL2_ARMS),
-            "control_preflight": {
-                "protocol": preflight_evidence["protocol"],
-                "status": preflight_evidence["status"],
-                "semantic_sha256": {
-                    line: preflight_evidence["lines"][line]["semantic_sha256"]
-                    for line in FINAL2_CONTROL_ARMS
-                },
-            },
-        },
+        resamples=resamples,
+        seed=seed,
+    )
+
+
+def _final2_retry_required_mapping(value: Any, *, label: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise EvaluationError(f"{label} 必须是对象")
+    return value
+
+
+def _final2_retry_budget(
+    *,
+    ledger_root: str | os.PathLike[str],
+    training_code_commit: str,
+    evaluation_code_commit: str,
+) -> dict[str, float]:
+    """票 08 技术重试预算：必须合并 training + evaluation 两个 commit 的已用时间。"""
+    ledger = storage.ExecutionLedger(ledger_root)
+    by_commit = {training_code_commit: 0.0, evaluation_code_commit: 0.0}
+    for _path, record in ledger.attempt_records():
+        commit = (record.get("code") or {}).get("commit")
+        if commit in by_commit:
+            by_commit[commit] += float(record.get("wall_seconds") or 0.0)
+    training_used = by_commit[training_code_commit]
+    evaluation_used = by_commit[evaluation_code_commit]
+    ticket08_committed = training_used + evaluation_used
+    planned = float(TICKET08_FINAL_PLANNED_SECONDS)
+    reserve = float(FINAL2_TECHNICAL_RETRY_PLANNED_REMAINING_SECONDS)
+    global_committed = float(ledger.committed_seconds())
+    return {
+        "training_code_commit_committed_seconds": training_used,
+        "evaluation_code_commit_committed_seconds": evaluation_used,
+        "ticket08_committed_seconds": ticket08_committed,
+        "final2_planned_seconds": planned,
+        "reserve_seconds": reserve,
+        "ticket08_projected_seconds": ticket08_committed + planned + reserve,
+        "ticket08_cap_seconds": float(registry.TICKET08_CAP_SECONDS),
+        "global_committed_seconds": global_committed,
+        "global_projected_seconds": global_committed + planned + reserve,
+    }
+
+
+def _final2_retry_bindings(
+    *,
+    line_run_dirs: Mapping[str, str | os.PathLike[str]],
+    control_preflight_run_dirs: Mapping[str, str | os.PathLike[str]],
+    preflight_evidence: Mapping[str, Any],
+    frozen: Mapping[str, Any],
+    resolved_models: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    models = {line: str(resolved_models[line]["sha256"]) for line in FINAL2_LINE_ARMS}
+    models["bc"] = str(frozen["models"]["bc"]["sha256"])
+    models["bc_plus"] = str(frozen["models"]["bc_plus"]["sha256"])
+    line_manifests: dict[str, Any] = {}
+    for line in FINAL2_LINE_ARMS:
+        run_dir = Path(str(line_run_dirs[line])).resolve()
+        manifest_path = run_dir / "line-manifest.json"
+        if not manifest_path.is_file():
+            raise EvaluationError(f"{line} 缺 line manifest：{manifest_path}")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        line_manifests[line] = {
+            "path": str(manifest_path),
+            "sha256": storage.sha256_file(manifest_path),
+            "code_commit": manifest.get("code_commit"),
+            "environment_sha256": manifest.get("environment_sha256"),
+        }
+    preflight_bindings: dict[str, Any] = {}
+    for source_line in FINAL2_CONTROL_ARMS:
+        run_dir = Path(str(control_preflight_run_dirs[source_line])).resolve()
+        manifest_path = run_dir / "line-manifest.json"
+        if not manifest_path.is_file():
+            raise EvaluationError(f"preflight {source_line} 缺 line manifest：{manifest_path}")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        evidence = preflight_evidence["lines"][source_line]
+        preflight_bindings[source_line] = {
+            "run_dir": str(run_dir),
+            "manifest_path": str(manifest_path),
+            "manifest_sha256": storage.sha256_file(manifest_path),
+            "code_commit": manifest.get("code_commit"),
+            "environment_sha256": manifest.get("environment_sha256"),
+            "semantic_sha256": evidence["semantic_sha256"],
+        }
+    return {
+        "models": models,
+        "line_manifests": line_manifests,
+        "preflight": preflight_bindings,
+    }
+
+
+def _final2_retry_has_result_key(value: Any) -> bool:
+    if isinstance(value, Mapping):
+        for key, nested in value.items():
+            lowered = str(key).lower()
+            if "outcome" in lowered or "rows" in lowered:
+                return True
+            if _final2_retry_has_result_key(nested):
+                return True
+        return False
+    if isinstance(value, (list, tuple)):
+        return any(_final2_retry_has_result_key(item) for item in value)
+    return False
+
+
+def _final2_retry_verify_commit_scope(
+    *, training_code_commit: str, evaluation_code_commit: str
+) -> set[str]:
+    """重构重试硬约束：evaluation-only commit 只能改 eval + ticket08 测试。"""
+    if training_code_commit == evaluation_code_commit:
+        raise EvaluationError("final2 技术重试必须是不同于 training commit 的新 commit")
+
+    def run_git(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+        try:
+            return subprocess.run(
+                ["git", *arguments],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError as error:
+            raise EvaluationError(f"无法运行 git 校验 evaluation-only commit：{error}") from error
+
+    ancestor = run_git(
+        ["merge-base", "--is-ancestor", training_code_commit, evaluation_code_commit]
+    )
+    if ancestor.returncode != 0:
+        raise EvaluationError(
+            "final2 技术重试的 evaluation commit 不是 training commit 的后代"
+        )
+    diff = run_git(
+        ["diff", "--name-only", training_code_commit, evaluation_code_commit]
+    )
+    if diff.returncode != 0:
+        raise EvaluationError(
+            "无法读取 training→evaluation commit diff："
+            f"{diff.stderr.strip() or diff.returncode}"
+        )
+    changed = {line.strip() for line in diff.stdout.splitlines() if line.strip()}
+    if not changed:
+        raise EvaluationError("evaluation-only commit 没有任何变更")
+    outside = sorted(changed - set(FINAL2_TECHNICAL_RETRY_ALLOWED_PATHS))
+    if outside:
+        raise EvaluationError(
+            f"evaluation-only commit 改了允许范围外的文件：{outside}"
+        )
+    return changed
+
+
+def _final2_retry_load_exception(
+    *,
+    exception_path: str | os.PathLike[str],
+    run_root: str | os.PathLike[str],
+    ledger_root: str | os.PathLike[str],
+    batch_name: str,
+    batch_seeds_sha256: str,
+    current_code_commit: str,
+) -> tuple[dict[str, Any], Path, str, dict[str, float]]:
+    path = Path(exception_path).expanduser().resolve()
+    if not path.is_file():
+        raise EvaluationError(f"final2 技术重试例外记录不存在：{path}")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record = dict(_final2_retry_required_mapping(record, label="final2 retry exception"))
+    exception_sha = storage.sha256_file(path)
+    if record.get("kind") != FINAL2_TECHNICAL_RETRY_EXCEPTION_KIND:
+        raise EvaluationError("final2 技术重试例外 kind 不符")
+    if record.get("schema_version") != 1:
+        raise EvaluationError("final2 技术重试例外 schema_version 不是 1")
+    if record.get("protocol") != FINAL2_TECHNICAL_RETRY_PROTOCOL:
+        raise EvaluationError("final2 技术重试例外 protocol 不符")
+    if record.get("attempt") != FINAL2_TECHNICAL_RETRY_ATTEMPT:
+        raise EvaluationError("final2 技术重试只允许 attempt=1")
+    if record.get("batch_name") != batch_name:
+        raise EvaluationError("final2 技术重试批次不符")
+    if record.get("batch_seeds_sha256") != batch_seeds_sha256:
+        raise EvaluationError("final2 技术重试种子批 sha 不符")
+    training_commit = str(record.get("training_code_commit"))
+    evaluation_commit = str(record.get("evaluation_code_commit"))
+    if training_commit != FINAL2_TECHNICAL_RETRY_TRAINING_COMMIT:
+        raise EvaluationError(
+            "final2 技术重试 training commit 不是冻结的 "
+            f"{FINAL2_TECHNICAL_RETRY_TRAINING_COMMIT[:8]}"
+        )
+    if evaluation_commit != current_code_commit:
+        raise EvaluationError("final2 技术重试 evaluation commit 与当前代码不符")
+    if evaluation_commit == training_commit:
+        raise EvaluationError(
+            "final2 技术重试 evaluation commit 必须不同于冻结 training commit"
+        )
+    if record.get("planned_seconds") != TICKET08_FINAL_PLANNED_SECONDS:
+        raise EvaluationError("final2 技术重试 planned_seconds 不得改变")
+    if record.get("cap_seconds") != TICKET08_FINAL_CAP_SECONDS:
+        raise EvaluationError("final2 技术重试 cap_seconds 不得改变")
+    if record.get("planned_remaining_seconds") != FINAL2_TECHNICAL_RETRY_PLANNED_REMAINING_SECONDS:
+        raise EvaluationError("final2 技术重试 planned_remaining_seconds 不得改变")
+    if record.get("no_outcome_read") is not True:
+        raise EvaluationError("final2 技术重试必须声明 no_outcome_read=true")
+    retry = _final2_retry_required_mapping(record.get("retry"), label="final2 retry.retry")
+    if retry.get("run_name") != FINAL2_TECHNICAL_RETRY_RUN_NAME:
+        raise EvaluationError("final2 技术重试 run 名不符")
+    if retry.get("marker_name") != FINAL2_TECHNICAL_RETRY_MARKER_NAME:
+        raise EvaluationError("final2 技术重试 marker 名不符")
+    original = _final2_retry_required_mapping(
+        record.get("original_failure"), label="final2 retry.original_failure"
+    )
+    if original.get("run_name") != FINAL2_TECHNICAL_RETRY_ORIGINAL_RUN_NAME:
+        raise EvaluationError("final2 技术重试原始失败 run 名不符")
+    if original.get("marker_name") != FINAL2_TECHNICAL_RETRY_ORIGINAL_MARKER_NAME:
+        raise EvaluationError("final2 技术重试原始失败 marker 名不符")
+    if original.get("games_completed") != 682:
+        raise EvaluationError("final2 技术重试原始失败局数不符")
+    for field in ("report_exists", "games_exists", "ledger_has_outcome_fields"):
+        if original.get(field) is not False:
+            raise EvaluationError(f"final2 技术重试原始失败 {field} 必须为 false")
+    root = Path(run_root).expanduser().resolve()
+    expected_failed_dir = root / FINAL2_TECHNICAL_RETRY_ORIGINAL_RUN_NAME
+    expected_failed_registry = expected_failed_dir / "run-registry.json"
+    expected_original_marker = (
+        root / FINAL2_TECHNICAL_RETRY_ORIGINAL_MARKER_NAME / "run-registry.json"
+    )
+    if Path(str(original.get("run_registry_path"))).expanduser().resolve() != expected_failed_registry:
+        raise EvaluationError("final2 技术重试原始失败 registry 路径不符")
+    if Path(str(original.get("marker_path"))).expanduser().resolve() != expected_original_marker:
+        raise EvaluationError("final2 技术重试原始 marker 路径不符")
+    if storage.sha256_file(expected_failed_registry) != original.get("run_registry_sha256"):
+        raise EvaluationError("final2 技术重试原始失败 registry sha 不符")
+    if storage.sha256_file(expected_original_marker) != original.get("marker_sha256"):
+        raise EvaluationError("final2 技术重试原始 marker sha 不符")
+    marker = json.loads(expected_original_marker.read_text(encoding="utf-8"))
+    if (
+        marker.get("protocol") != registry.TICKET08_PROTOCOL
+        or marker.get("status") != "completed"
+        or marker.get("run_id") != FINAL2_TECHNICAL_RETRY_ORIGINAL_MARKER_NAME
+        or (marker.get("identity") or {}).get("batch_name") != batch_name
+        or (marker.get("metadata") or {}).get("one_shot") is not True
+    ):
+        raise EvaluationError("final2 技术重试旧 marker 不是已知的一次性消费记录")
+    failed = json.loads(expected_failed_registry.read_text(encoding="utf-8"))
+    if (
+        failed.get("protocol") != registry.TICKET08_PROTOCOL
+        or failed.get("status") != "failed"
+        or failed.get("run_id") != FINAL2_TECHNICAL_RETRY_ORIGINAL_RUN_NAME
+        or (failed.get("identity") or {}).get("batch_name") != batch_name
+    ):
+        raise EvaluationError("final2 技术重试旧失败 run 不是已知 failed 记录")
+    try:
+        failed_entries = {path.name for path in expected_failed_dir.iterdir()}
+    except OSError as error:
+        raise EvaluationError(f"无法列出失败 run 目录：{expected_failed_dir}") from error
+    if failed_entries != {"run-registry.json"}:
+        raise EvaluationError(
+            "final2 技术重试前提不成立：失败 run 除 run-registry.json 外还有文件 "
+            f"{sorted(failed_entries - {'run-registry.json'})}"
+        )
+    ledger = storage.ExecutionLedger(ledger_root)
+    ledger_root_path = Path(ledger.root).resolve()
+    ledger_attempt_path = Path(str(original.get("ledger_attempt_path"))).expanduser().resolve()
+    try:
+        ledger_attempt_path.relative_to(ledger_root_path)
+    except ValueError as error:
+        raise EvaluationError("final2 技术重试原始失败 ledger attempt 不在账本根") from error
+    if storage.sha256_file(ledger_attempt_path) != original.get("ledger_attempt_sha256"):
+        raise EvaluationError("final2 技术重试原始失败 ledger attempt sha 不符")
+    attempt = json.loads(ledger_attempt_path.read_text(encoding="utf-8"))
+    if (
+        attempt.get("run_name") != FINAL2_TECHNICAL_RETRY_ORIGINAL_RUN_NAME
+        or attempt.get("status") != "failed"
+        or attempt.get("kind") != "execution_attempt"
+    ):
+        raise EvaluationError("final2 技术重试旧 ledger attempt 不是已知 failed 记录")
+    if attempt.get("games_completed") != original.get("games_completed"):
+        raise EvaluationError("final2 技术重试旧 ledger 完成局数不符")
+    if (attempt.get("code") or {}).get("commit") != training_commit:
+        raise EvaluationError("final2 技术重试旧 ledger code commit 不符")
+    if _final2_retry_has_result_key(attempt):
+        raise EvaluationError("final2 技术重试前提不成立：失败 ledger 含结果字段")
+    budget = _final2_retry_budget(
+        ledger_root=ledger_root,
+        training_code_commit=training_commit,
+        evaluation_code_commit=evaluation_commit,
+    )
+    recorded_budget = _final2_retry_required_mapping(
+        record.get("budget"), label="final2 retry.budget"
+    )
+    if dict(recorded_budget) != budget:
+        raise EvaluationError("final2 技术重试预算记录与现场重算不符")
+    if budget["ticket08_projected_seconds"] > budget["ticket08_cap_seconds"]:
+        raise EvaluationError(
+            "final2 技术重试 ticket08 预算超过 "
+            f"{registry.TICKET08_CAP_SECONDS:,.0f}s cap"
+        )
+    if budget["global_projected_seconds"] > storage.TOTAL_BUDGET_SECONDS:
+        raise EvaluationError("final2 技术重试 24h 预算超限")
+    new_marker_dir = root / FINAL2_TECHNICAL_RETRY_MARKER_NAME
+    if new_marker_dir.exists():
+        raise EvaluationError("final2 技术重试 marker 已存在，拒绝第二次读取")
+    if (root / FINAL2_TECHNICAL_RETRY_RUN_NAME).exists():
+        raise EvaluationError("final2 技术重试 run 目录已存在，拒绝覆盖")
+    return record, path, exception_sha, budget
+
+
+def run_final_evaluation_v2_technical_retry(
+    *,
+    bc_run_dir: str | os.PathLike[str],
+    line_run_dirs: Mapping[str, str | os.PathLike[str]],
+    control_preflight_run_dirs: Mapping[str, str | os.PathLike[str]],
+    exception_path: str | os.PathLike[str],
+    ppo_models: Mapping[str, Mapping[str, Any]] | None = None,
+    run_root: str | os.PathLike[str] | None = None,
+    workers: int = 8,
+    shard_deals: int = 25,
+    ledger_root: str | os.PathLike[str] | None = None,
+    resamples: int = stats.PAIRED_BOOTSTRAP_RESAMPLES,
+    seed: int = stats.PAIRED_BOOTSTRAP_SEED,
+) -> dict[str, Any]:
+    """final-2 一次性技术重试：仅允许锁定 failure 的 evaluation-only 新 commit。"""
+    if not isinstance(line_run_dirs, Mapping):
+        raise EvaluationError("六臂最终确认必须提供四条线的 line-run 目录")
+    if set(line_run_dirs) != set(FINAL2_LINE_ARMS):
+        raise EvaluationError(
+            f"六臂最终确认 line_run_dirs 必须恰好是 {list(FINAL2_LINE_ARMS)}"
+        )
+    resolved_root = storage.require_run_root(storage.resolve_run_root(run_root))
+    code = storage.git_state()
+    if not isinstance(code, Mapping) or code.get("dirty"):
+        raise EvaluationError("正式评测拒绝 dirty worktree；必须先提交并保持工作树清洁")
+    current_commit = code.get("commit")
+    if not isinstance(current_commit, str) or not current_commit:
+        raise EvaluationError("无法确定当前代码 commit，不能校验预检时效")
+    batch = _seed_batch("neural-final-2")
+    record, exception_file, exception_sha, _budget = _final2_retry_load_exception(
+        exception_path=exception_path,
+        run_root=resolved_root,
+        ledger_root=ledger_root,
+        batch_name="neural-final-2",
+        batch_seeds_sha256=batch.sha256,
+        current_code_commit=current_commit,
+    )
+    training_commit = str(record["training_code_commit"])
+    _final2_retry_verify_commit_scope(
+        training_code_commit=training_commit,
+        evaluation_code_commit=current_commit,
+    )
+    frozen = ppo.load_ticket03_models(bc_run_dir)
+    _verify_ticket08_control_best(line_run_dirs)
+    resolved_models = _resolve_formal_ppo_models(
+        line_run_dirs=line_run_dirs,
+        ppo_models=ppo_models,
+        expected_lines=FINAL2_LINE_ARMS,
+        current_code_lines=FINAL2_TREATMENT_ARMS,
+        expected_code_commit=training_commit,
+    )
+    bindings = _final2_retry_required_mapping(
+        record.get("bindings"), label="final2 retry.bindings"
+    )
+    preflight_bindings = _final2_retry_required_mapping(
+        bindings.get("preflight"), label="final2 retry.bindings.preflight"
+    )
+    expected_preflight_env: dict[str, str] = {}
+    for source_line in FINAL2_CONTROL_ARMS:
+        item = _final2_retry_required_mapping(
+            preflight_bindings.get(source_line),
+            label=f"final2 retry.bindings.preflight.{source_line}",
+        )
+        env_sha = str(item.get("environment_sha256"))
+        expected_preflight_env[source_line] = env_sha
+        current_env = storage.sha256_text(
+            storage.canonical_json(
+                ppo.training_environment_summary(
+                    ppo.PPO_PREFLIGHT_LINES[source_line]
+                )
+            )
+        )
+        if current_env != env_sha:
+            raise EvaluationError(
+                f"{source_line} preflight 环境摘要与例外记录不符"
+            )
+    preflight_evidence = preflight.validate_control_preflight(
+        control_run_dirs={line: line_run_dirs[line] for line in FINAL2_CONTROL_ARMS},
+        preflight_run_dirs=control_preflight_run_dirs,
+        expected_code_commit=training_commit,
+        expected_environment_sha256=expected_preflight_env,
+    )
+    actual_bindings = _final2_retry_bindings(
+        line_run_dirs=line_run_dirs,
+        control_preflight_run_dirs=control_preflight_run_dirs,
+        preflight_evidence=preflight_evidence,
+        frozen=frozen,
+        resolved_models=resolved_models,
+    )
+    if actual_bindings != dict(bindings):
+        raise EvaluationError("final2 技术重试 bindings 与例外记录不符")
+    retry_info = {
+        "protocol": FINAL2_TECHNICAL_RETRY_PROTOCOL,
+        "attempt": FINAL2_TECHNICAL_RETRY_ATTEMPT,
+        "training_code_commit": training_commit,
+        "evaluation_code_commit": current_commit,
+        "exception_path": str(exception_file),
+        "exception_sha256": exception_sha,
+        "original_failure": dict(record["original_failure"]),
+        "retry_run_name": FINAL2_TECHNICAL_RETRY_RUN_NAME,
+        "retry_marker_name": FINAL2_TECHNICAL_RETRY_MARKER_NAME,
+        "no_outcome_read": True,
+        "bindings": dict(bindings),
+        "budget": dict(record["budget"]),
+    }
+    retry_extra = {
+        "training_code_commit": training_commit,
+        "evaluation_code_commit": current_commit,
+        "technical_retry": retry_info,
+    }
+    marker_models = {
+        "protocol": FINAL2_PROTOCOL,
+        "one_shot": True,
+        "retry_protocol": FINAL2_TECHNICAL_RETRY_PROTOCOL,
+        "attempt": FINAL2_TECHNICAL_RETRY_ATTEMPT,
+        "training_code_commit": training_commit,
+        "evaluation_code_commit": current_commit,
+        "exception_sha256": exception_sha,
+    }
+    marker_metadata = {
+        "retry_protocol": FINAL2_TECHNICAL_RETRY_PROTOCOL,
+        "attempt": FINAL2_TECHNICAL_RETRY_ATTEMPT,
+        "training_code_commit": training_commit,
+        "evaluation_code_commit": current_commit,
+        "original_run_name": FINAL2_TECHNICAL_RETRY_ORIGINAL_RUN_NAME,
+        "original_marker_name": FINAL2_TECHNICAL_RETRY_ORIGINAL_MARKER_NAME,
+        "exception_path": str(exception_file),
+        "exception_sha256": exception_sha,
+        "no_outcome_read": True,
+    }
+    return _execute_final2_stage(
+        bc_run_dir=bc_run_dir,
+        frozen=frozen,
+        resolved_models=resolved_models,
+        preflight_evidence=preflight_evidence,
+        run_root=run_root,
+        run_name=FINAL2_TECHNICAL_RETRY_RUN_NAME,
+        workers=workers,
+        shard_deals=shard_deals,
+        ledger_root=ledger_root,
+        planned_seconds=TICKET08_FINAL_PLANNED_SECONDS,
+        cap_seconds=TICKET08_FINAL_CAP_SECONDS,
+        planned_remaining_seconds=FINAL2_TECHNICAL_RETRY_PLANNED_REMAINING_SECONDS,
+        resamples=resamples,
+        seed=seed,
+        batch_consumption_marker_name=FINAL2_TECHNICAL_RETRY_MARKER_NAME,
+        batch_consumption_marker_models=marker_models,
+        batch_consumption_marker_metadata=marker_metadata,
+        report_extra=retry_extra,
+        registry_metadata_extra=retry_extra,
+        ledger_metadata_extra={"technical_retry": retry_info},
+        summary_extra=retry_extra,
     )
 
 
@@ -3561,6 +4119,10 @@ __all__ = [
     "FINAL2_ARMS",
     "FINAL2_LINE_ARMS",
     "FINAL2_PROTOCOL",
+    "FINAL2_TECHNICAL_RETRY_MARKER_NAME",
+    "FINAL2_TECHNICAL_RETRY_PROTOCOL",
+    "FINAL2_TECHNICAL_RETRY_RUN_NAME",
+    "FINAL2_TECHNICAL_RETRY_TRAINING_COMMIT",
     "FOCUS_SEAT",
     "TICKET08_CONTROL_BEST",
     "checkpoint_arm_name",
@@ -3580,6 +4142,7 @@ __all__ = [
     "run_eval_game",
     "run_final_evaluation",
     "run_final_evaluation_v2",
+    "run_final_evaluation_v2_technical_retry",
     "summarize_development",
     "summarize_direct",
     "summarize_final",
