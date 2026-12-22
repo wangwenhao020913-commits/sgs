@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from sgs.data import CardTagType, RuleConfig, hero_skill_id, load_content_pack
+from sgs.data import CardTagType, RuleConfig, SkillType, hero_skill_id, load_content_pack
 from sgs.effects import (
     CandidateScope,
     ModifierContext,
@@ -33,7 +33,15 @@ from sgs.skills.active import (
     _wuyi_range_exempt,
     _wuyi_unlimited_basics,
 )
-from sgs.skills.hero_bingshi import _cuifeng_condition, _cuifeng_damage_bonus
+from sgs.skills.hero_bingshi import (
+    GONGMO,
+    SHI_HUANJIE,
+    ZHENGSHUO,
+    _cuifeng_condition,
+    _cuifeng_damage_bonus,
+    _gongmo_condition,
+)
+from sgs.skills.qice import SHI_HUANJIE_QICE, XUNYOU_QICE
 from sgs.skills.virtual import pure_virtual_card
 from sgs.state import (
     ActivateSkill,
@@ -48,8 +56,10 @@ from sgs.state import (
     Phase,
     PlayCard,
     DiscardCards,
+    QueryKind,
     Reforge,
     SelectCards,
+    SelectOption,
     UseCard,
     Zone,
     ZoneRef,
@@ -1184,3 +1194,355 @@ def test_using_equipment_cards_through_the_engine_does_not_count_as_losing() -> 
     use(slash)
     assert lost() == 2, "使用【杀】算失去"
     assert _runwei_flags(state, 0) & _RUNWEI_EXTRA, "失去 X = 2 张 ⇒ 第二次发动解锁"
+
+
+# ---------------------------------------------------------------------------
+# 兵势篇-节包·势桓阶（2026-12-23）：【共谋】/【正朔】/ ☆【奇策】
+# ---------------------------------------------------------------------------
+
+KANPO_WOLONG = hero_skill_id("wolong_zhugeliang", "kanpo")
+"""标·卧龙诸葛【看破】的全限定技能 id（【共谋】授予目标的那一份）。"""
+
+
+def _huanjie_prepare(
+    *,
+    hand0=(),
+    hand1=(),
+    hero1: str | None = None,
+    equip1=(),
+    judge1=(),
+    discard=(),
+):
+    """两人局：座位 0 = 势桓阶、座位 1 = 目标；停在准备阶段。"""
+    used = (*hand0, *hand1, *equip1, *judge1, *discard)
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=SHI_HUANJIE, hand=tuple(hand0)),
+            SeatSpec(
+                hero=hero1,
+                hand=tuple(hand1),
+                equip=tuple(equip1),
+                judge=tuple(judge1),
+            ),
+        ],
+        deck=deck_excluding(PACK, *used),
+        discard=tuple(discard),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+        rule_config=RuleConfig(player_count=2),
+    )
+    return state, Engine.from_state(state, seed=7)
+
+
+class _GongmouScript:
+    """脚本：准备阶段接受【共谋】，并在目标步点座位 ``target``；其余走最小应答。"""
+
+    def __init__(self, *, target: int = 1) -> None:
+        self.target = target
+        self.queries: list[Any] = []
+
+    def respond(self, query):
+        self.queries.append(query)
+        if (
+            query.kind == QueryKind.SKILL_ACTIVATION
+            and getattr(query, "skill_id", None) == GONGMO
+        ):
+            for action in query.legal_actions:
+                if isinstance(action, ActivateSkill) and action.skill_id == GONGMO:
+                    return action
+        if (
+            query.kind == QueryKind.SELECT_OPTION
+            and getattr(query, "skill_id", None) == f"{GONGMO}:seat"
+        ):
+            wanted = f"seat:{self.target}"
+            for action in query.legal_actions:
+                if isinstance(action, SelectOption) and str(action.choice) == wanted:
+                    return action
+        return PassPlayer().respond(query)
+
+
+def _advance_to_play(engine, players, *, after: int = -1):
+    """推进到一条序号晚于 ``after`` 的 PLAY_PHASE 询问（真询问链，不直接调 effect）。"""
+    run_queries(
+        engine,
+        players,
+        lambda e: e.pending is not None
+        and e.pending.kind == QueryKind.PLAY_PHASE
+        and e.pending.seq > after,
+    )
+    assert engine.pending is not None
+    return engine.pending
+
+
+def _finish_the_turn(engine, players) -> None:
+    run_queries(
+        engine,
+        players,
+        lambda e: any(
+            record.kind == "timing" and record.timing is Timing.TURN_AFTER_END
+            for record in e.records
+        ),
+    )
+
+
+def test_the_pack_ships_shi_huanjie_and_his_star_qice_entry() -> None:
+    """数据 / 声明：4 体力魏男、真名桓阶；【共谋】【正朔】在武将牌上，☆【奇策】只经获得。"""
+    from sgs.data import hero_by_id, hero_card_skill_ids, hero_skill_ids
+
+    hero = hero_by_id(SHI_HUANJIE)
+    assert hero is not None
+    assert (hero.name, hero.true_name, hero.version) == (
+        "势桓阶",
+        "桓阶",
+        "bingshi-jie",
+    )
+    assert (hero.kingdom.value, hero.gender.value, hero.hp_max) == ("wei", "male", 4)
+    assert [skill.id for skill in hero.skills] == ["gongmou", "zhengshuo", "qice"]
+    assert [skill.skill_type for skill in hero.skills] == [
+        SkillType.NORMAL,
+        SkillType.LIMITED,
+        SkillType.NORMAL,
+    ]
+    assert hero.skills[2].granted_by == "gongmou"
+    assert hero_card_skill_ids(SHI_HUANJIE) == (GONGMO, ZHENGSHUO)
+    assert hero_skill_ids(SHI_HUANJIE) == (
+        GONGMO,
+        ZHENGSHUO,
+        SHI_HUANJIE_QICE,
+    )
+    assert GONGMO in CATALOG and ZHENGSHUO in CATALOG and SHI_HUANJIE_QICE in CATALOG
+    assert CATALOG[GONGMO].hooks and CATALOG[GONGMO].hooks[0].timing is Timing.PHASE_PREPARE
+    assert CATALOG[ZHENGSHUO].skill_type is SkillType.LIMITED
+    assert CATALOG[SHI_HUANJIE_QICE].flow is CATALOG[XUNYOU_QICE].flow, (
+        "势桓阶与荀攸的两条奇策共用同一条流水线"
+    )
+    assert CATALOG[SHI_HUANJIE_QICE].skill_id != XUNYOU_QICE
+
+
+def test_gongmou_only_asks_in_my_own_prepare_phase_and_with_another_alive_seat():
+    """时机 / 池的边界：别人的准备阶段不问；没有其他存活角色也不问。"""
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero=SHI_HUANJIE), SeatSpec()],
+        deck=deck_excluding(PACK),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+        rule_config=RuleConfig(player_count=2),
+    )
+    host = _Host(state)
+    own = _Frame(**{MATCH_OWNER_KEY: 0, "source": 0})
+    other = _Frame(**{MATCH_OWNER_KEY: 0, "source": 1})
+    assert _gongmo_condition(host, own) is True
+    assert _gongmo_condition(host, other) is False, "不是自己的准备阶段"
+    state.player(1).alive = False
+    assert _gongmo_condition(host, own) is False, "没有其他存活角色"
+
+
+def test_gongmou_exchanges_hands_grants_both_skills_and_expires_them_at_turn_end():
+    """真询问链：准备阶段点发动 → 点目标 → 交换 → 自己得奇策 / 目标得看破 → 回合末收回。
+
+    目标**没有手牌**也合法（用户 2026-12-23 裁定）。
+    """
+    source_card = cards_of_type(PACK, "peach")[0]
+    state, engine = _huanjie_prepare(hand0=(source_card,), hand1=())
+    players = [_GongmouScript(), PassPlayer()]
+
+    play = _advance_to_play(engine, players)
+
+    assert play.actor == 0
+    assert state.player(1).hand == [source_card], "空手目标照样被选中并完成交换"
+    assert state.player(1).granted_skills == [KANPO_WOLONG]
+    assert state.player(0).granted_skills == [SHI_HUANJIE_QICE]
+    assert state.player(0).turn_granted_skills == [SHI_HUANJIE_QICE]
+    assert state.player(1).turn_granted_skills == [KANPO_WOLONG]
+    assert SHI_HUANJIE_QICE in (play.preactivations or {}), "获得后出牌阶段出现 ☆奇策"
+    gains = [
+        (record.seat, record.skill_id)
+        for record in engine.records
+        if getattr(record, "delta_type", None) == "skill_gain"
+    ]
+    assert gains == [(0, SHI_HUANJIE_QICE), (1, KANPO_WOLONG)]
+
+    _finish_the_turn(engine, players)
+
+    assert state.player(0).granted_skills == []
+    assert state.player(1).granted_skills == [], "看破也随本回合结束收回"
+    assert state.player(0).turn_granted_skills == []
+    assert state.player(1).turn_granted_skills == []
+
+
+def test_gongmou_grants_the_separate_qice_id_and_it_runs_the_shared_flow():
+    """☆【奇策】用**势桓阶自己的 id** 进入预发动清单，并在同一回合里实际发动一次。"""
+    peaches = cards_of_type(PACK, "peach")
+    state, engine = _huanjie_prepare(hand0=(peaches[0],), hand1=(peaches[1],))
+    players = [_GongmouScript(), PassPlayer()]
+
+    play = _advance_to_play(engine, players)
+    assert state.player(1).hand == [peaches[0]], "双向交换：目标拿到发起者的原手牌"
+    assert len(state.player(0).hand) == 3, "发起者拿到目标的原手牌 + 摸牌阶段的 2 张"
+    assert SHI_HUANJIE_QICE in (play.preactivations or {})
+
+    engine.submit(
+        ActivateSkill(
+            skill_id=SHI_HUANJIE_QICE,
+            picks=(),
+            choices=("无中生有",),
+            answers_seq=play.seq,
+        )
+    )
+    after = _advance_to_play(engine, players, after=play.seq)
+
+    assert len(state.player(0).hand) == 2, "奇策耗掉全部 3 张手牌，【无中生有】再摸 2 张"
+    assert SHI_HUANJIE_QICE not in (after.preactivations or {}), "本阶段已用过"
+    assert SHI_HUANJIE_QICE in state.player(0).granted_skills, "仍是同一回合的临时获得"
+
+    _finish_the_turn(engine, players)
+    assert state.player(0).granted_skills == []
+
+
+def test_gongmou_does_not_remove_a_targets_own_kanpo_when_the_grant_expires():
+    """目标本来就有武将牌上的【看破】：到期只收回**本次获得的那一份**，本体技能还在。"""
+    from sgs.skills import resolve_instances
+
+    card = cards_of_type(PACK, "slash")[0]
+    state, engine = _huanjie_prepare(
+        hand0=(card,),
+        hand1=(),
+        hero1="wolong_zhugeliang",
+        discard=(cards_of_type(PACK, "dodge")[0],),
+    )
+    players = [_GongmouScript(), PassPlayer()]
+    _advance_to_play(engine, players)
+    assert KANPO_WOLONG in state.player(1).granted_skills
+
+    _finish_the_turn(engine, players)
+
+    held = {
+        instance.skill_id
+        for instance in resolve_instances(state)
+        if instance.owner == 1
+    }
+    assert KANPO_WOLONG in held, "目标武将牌自带的【看破】不因临时授予到期而消失"
+    assert KANPO_WOLONG not in state.player(1).granted_skills
+
+
+def _huanjie_play(*, hand0=(), hand1=(), equip0=(), equip1=(), judge1=(), discard=()):
+    """两人局：座位 0 的势桓阶在出牌阶段；座位 1 可带装备 / 判定区。"""
+    used = (*hand0, *hand1, *equip0, *equip1, *judge1, *discard)
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=SHI_HUANJIE, hand=tuple(hand0), equip=tuple(equip0)),
+            SeatSpec(hand=tuple(hand1), equip=tuple(equip1), judge=tuple(judge1)),
+        ],
+        deck=deck_excluding(PACK, *used),
+        discard=tuple(discard),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2),
+    )
+    return state, Engine.from_state(state, seed=7)
+
+
+def test_zhengshuo_discards_all_hands_shuffles_the_whole_deck_and_draws_four():
+    """真询问链：限定技 → 全员弃光手牌 → 系统洗牌 → 全员各摸四张；装备 / 判定不动。"""
+    slashes = cards_of_type(PACK, "slash")[:2]
+    armor = cards_of_type(PACK, "eight_diagrams")[0]
+    judge = cards_of_type(PACK, "indulgence")[0]
+    old_discard = tuple(cards_of_type(PACK, "dodge")[:2])
+    state, engine = _huanjie_play(
+        hand0=tuple(slashes),
+        hand1=(),
+        equip0=(armor,),
+        judge1=(judge,),
+        discard=old_discard,
+    )
+    players = [PassPlayer(), PassPlayer()]
+    play = _advance_to_play(engine, players)
+
+    hands_before = tuple(tuple(player.hand) for player in state.players)
+    deck_before = tuple(state.deck)
+    discard_before = tuple(state.discard)
+    equip_before = (tuple(state.player(0).equip), tuple(state.player(1).equip))
+    judge_before = (tuple(state.player(0).judge), tuple(state.player(1).judge))
+    assert hands_before[1] == (), "座位 1 此刻没有手牌：照样要摸四张"
+
+    action = next(
+        candidate
+        for candidate in play.legal_actions
+        if isinstance(candidate, ActivateSkill) and candidate.skill_id == ZHENGSHUO
+    )
+    before = len(engine.records)
+    engine.submit(action)
+    after = _advance_to_play(engine, players, after=play.seq)
+
+    assert [len(player.hand) for player in state.players] == [4, 4], "所有角色各摸四张"
+    assert (tuple(state.player(0).equip), tuple(state.player(1).equip)) == equip_before
+    assert (tuple(state.player(0).judge), tuple(state.player(1).judge)) == judge_before
+
+    new_records = engine.records[before:]
+    shuffles = [
+        record
+        for record in new_records
+        if getattr(record, "delta_type", None) == "deck_shuffle"
+    ]
+    assert len(shuffles) == 1, "一次正朔只洗一次牌"
+    shuffle = shuffles[0]
+    assert shuffle.from_zone is None, "系统洗牌记录整副牌堆（不是只记录并入段）"
+    expected_cards = set(deck_before) | set(discard_before) | {
+        card_id for hand in hands_before for card_id in hand
+    }
+    assert {card.card_id for card in shuffle.cards} == expected_cards
+    assert len(shuffle.cards) == len(expected_cards), "洗的是整副牌堆"
+    assert armor not in expected_cards and judge not in expected_cards
+    assert len(state.deck) == len(expected_cards) - 8, "八张摸牌来自洗后的牌堆"
+
+    shuffle_index = new_records.index(shuffle)
+    before_shuffle = [
+        record
+        for record in new_records[:shuffle_index]
+        if getattr(record, "delta_type", None) == "card_move"
+    ]
+    after_shuffle = [
+        record
+        for record in new_records[shuffle_index + 1 :]
+        if getattr(record, "delta_type", None) == "card_move"
+    ]
+    discarded_ids = {
+        card.card_id for record in before_shuffle for card in record.cards
+    }
+    assert discarded_ids == {card_id for hand in hands_before for card_id in hand}
+    assert all(record.to_zone.zone is Zone.DISCARD for record in before_shuffle)
+    assert after_shuffle and all(record.to_zone.zone is Zone.HAND for record in after_shuffle)
+
+    assert not any(
+        isinstance(candidate, ActivateSkill) and candidate.skill_id == ZHENGSHUO
+        for candidate in after.legal_actions
+    ), "限定技整局一次，发动后不再出现"
+
+
+def test_shi_huanjie_descriptions_portrait_and_voices_are_present() -> None:
+    """文案 / 立绘 / 语音都已落仓（语音取自用户指定的皮肤语音目录）。"""
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    descriptions = json.loads(
+        (root / "tools" / "sgs_web" / "descriptions.json").read_text(encoding="utf-8")
+    )["skills"]
+    for skill_id in (GONGMO, ZHENGSHUO, SHI_HUANJIE_QICE):
+        assert skill_id in descriptions, f"descriptions.json 缺 {skill_id}"
+
+    portrait_dir = root / "pic" / "portraits" / "桓阶" / "势桓阶"
+    assert (portrait_dir / "势桓阶.jpg").is_file(), "立绘：形象.jpg → 桓阶/势桓阶/"
+    expected = {
+        "共谋": ("势桓阶_共谋_1.mp3", "势桓阶_共谋_2.mp3"),
+        "正朔": ("势桓阶_正朔_1.mp3", "势桓阶_正朔_2.mp3"),
+        "奇策": ("势桓阶_奇策_1.mp3", "势桓阶_奇策_2.mp3"),
+        "阵亡": ("势桓阶_阵亡_1.mp3", "势桓阶_阵亡_2.mp3"),
+        "胜利": ("势桓阶_胜利_1.mp3", "势桓阶_胜利_2.mp3"),
+    }
+    for category, names in expected.items():
+        files = sorted(path.name for path in (portrait_dir / "voice" / category).glob("*.mp3"))
+        assert files == sorted(names), f"{category} 语音实得 {files}"

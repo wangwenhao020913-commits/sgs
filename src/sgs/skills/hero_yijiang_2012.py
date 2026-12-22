@@ -39,9 +39,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from sgs.data import SkillType, hero_skill_id
+from sgs.data import SkillType, color_of_suit, hero_skill_id
 from sgs.effects import CarrierKind, Modifier, ModifierContext, ModifierPoint
-from sgs.state import FrameKind, GameState, SelectionSpec, Zone
+from sgs.state import FrameKind, GameState, MoveReason, SelectionSpec, Zone, ZoneRef
 from sgs.timing import Timing
 
 from .awakening import awakening_skill_verdict
@@ -67,9 +67,13 @@ __all__ = [
     "ZHONGHUI_ZILI",
     "ZILI_DRAW",
     "ZILI_RECOVER",
+    "XUNYOU",
+    "ZHIYU",
+    "ZHIYU_FLOW",
     "jie_zhonghui_skill_definitions",
     "quanji_count",
     "quanji_zone_key",
+    "xunyou_skill_definitions",
     "zhonghui_skill_definitions",
 ]
 
@@ -86,6 +90,21 @@ JIE_ZHONGHUI_QUANJI = hero_skill_id(JIE_ZHONG_HUI, "quanji")
 JIE_ZHONGHUI_ZILI = hero_skill_id(JIE_ZHONG_HUI, "zili")
 JIE_ZHONGHUI_PAIYI = hero_skill_id(JIE_ZHONG_HUI, "paiyi")
 """六个全限定技能 id（☆【排异】的声明住 ``active.py``：A 族声明只能住那一处）。"""
+
+XUNYOU = "xunyou"
+"""荀攸（一将成名-2012）的武将 id。"""
+
+ZHIYU = hero_skill_id(XUNYOU, "zhiyu")
+"""荀攸【智愚】的全限定技能 id。"""
+
+_ASK_ZHIYU_DISCARD = "hero.xunyou.zhiyu.discard"
+"""手写询问位置：【智愚】让伤害来源从自己的手牌里弃一张的选牌步。"""
+
+_ZHIYU_DRAWN = "zhiyu_drawn"
+_ZHIYU_REVEALED = "zhiyu_revealed"
+_ZHIYU_UNIFORM = "zhiyu_uniform"
+_ZHIYU_DISCARD_DONE = "zhiyu_discard_done"
+"""帧私有游标：已摸 / 已展示 / 同色判据 / 来源已弃（每段可挂起，重入不重做）。"""
 
 _QUANJI_DRAWN_KEY = "quanji_drawn"
 """帧私有槽名前缀：本次触发的"摸一张"已经做过（槽名再带伤害点号）。"""
@@ -448,8 +467,154 @@ def _zili_definition(zili_id: str, quanji_id: str, flow: SkillFlow) -> SkillDef:
 
 
 # ---------------------------------------------------------------------------
+# 荀攸【智愚】
+#
+#     智愚　当你受到伤害后，你可以摸一张牌，并展示所有手牌。若你的手牌颜色均相同，
+#           伤害来源弃置一张手牌。
+#
+# 形状 = `DAMAGE_AFTER_TAKE` 钩子（每次伤害事件一次、非锁定）+ 零步流水线 + 手写主体：
+# 发动后再摸一张并展示全部手牌（展示在摸牌之后；一次一批）；颜色判据在**展示那一刻**
+# 定格；同色时让伤害来源从自己的手牌里选一张弃置（`reveal_hand=True`，自己的牌直选）。
+# ---------------------------------------------------------------------------
+
+
+def _zhiyu_condition(host: Any, frame: Any) -> bool:
+    """触发条件：受伤者就是持有者（与【权计】`_quanji_hurt_owner` 同一判据）。"""
+    del host
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    target = frame.data.get("target")
+    return (
+        owner is not None
+        and target is not None
+        and int(owner) == int(target)
+    )
+
+
+def _zhiyu_uniform_color(state: GameState, card_ids: tuple[int, ...]) -> bool:
+    """展示的手牌颜色是否**全部相同**；空手牌 / 任一张无颜色 ⇒ 不成立（fail-closed）。
+
+    1 张 = 平凡成立；颜色优先读 ``CardRef.color``，缺省回落到花色派生（与【秉壹】、
+    `virtual._common_color` 同一读法）。
+    """
+    if not card_ids:
+        return False
+    colors: list[Any] = []
+    for card_id in card_ids:
+        card = state.card(card_id)
+        color = card.color if card.color is not None else color_of_suit(card.suit)
+        if color is None:
+            return False
+        colors.append(color)
+    return len(set(colors)) <= 1
+
+
+def _zhiyu_effect(host: Any, frame: Any, answers: Any) -> Any:
+    """提交点：摸一张 → 展示全部手牌 → 同色则伤害来源自选弃一张。
+
+    三个可能挂起的段各一枚帧私有游标：摸牌（会内联派发「获得牌后」）、展示（一次一批）、
+    来源弃牌（会内联派发「失去牌后」）。重入不重摸、不重展示、不重问。
+    """
+    del answers
+    state = host.state
+    owner = int(frame.data["skill_owner"])
+    if not frame.data.get(_ZHIYU_DRAWN):
+        # 先落位、再摸牌：``draw_for_hand`` 的 ``"stay"`` 表示"牌已搬完，只是钩子挂起"。
+        frame.data[_ZHIYU_DRAWN] = True
+        drawn = host.draw_for_hand(frame, owner, 1)
+        if drawn == "stay":
+            return "stay"
+        if drawn is False:
+            return None
+    if not frame.data.get(_ZHIYU_REVEALED):
+        hand = tuple(state.player(owner).hand)
+        if hand:
+            host.reveal_cards(frame, owner, state.refs(hand))
+        frame.data[_ZHIYU_REVEALED] = True
+        frame.data[_ZHIYU_UNIFORM] = _zhiyu_uniform_color(state, hand)
+    if not frame.data.get(_ZHIYU_UNIFORM):
+        return None
+    if frame.data.get(_ZHIYU_DISCARD_DONE):
+        return None
+    source = frame.data.get("source")
+    if source is None:
+        frame.data[_ZHIYU_DISCARD_DONE] = True
+        return None
+    source = int(source)
+    if not state.player(source).alive or not state.player(source).hand:
+        frame.data[_ZHIYU_DISCARD_DONE] = True
+        return None
+    picked = host.ask_selection(
+        frame,
+        owner=_ASK_ZHIYU_DISCARD,
+        key="zhiyu:discard",
+        actor=source,
+        timing=Timing.DAMAGE_AFTER_TAKE,
+        spec=SelectionSpec(zones=(Zone.HAND,), total=(1, 1), optional=False),
+        # 应答者是手牌持有者本人 ⇒ 可见槽（与【刚烈】/【贯石斧】同一口径）。
+        build_face=lambda: host.selection_face(
+            source, (Zone.HAND,), reveal_hand=True
+        ),
+        skill_id=ZHIYU,
+    )
+    if host.suspended(picked):
+        return "stay"
+    if not picked:
+        frame.data[_ZHIYU_DISCARD_DONE] = True
+        return None
+    card_id = int(tuple(picked)[0])
+    # 进度先落、再搬牌：搬牌挂起后的重入不得再弃一张。
+    frame.data[_ZHIYU_DISCARD_DONE] = True
+    control = host.move_in_frame(
+        frame,
+        state.refs((card_id,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=source,
+        actor=source,
+    )
+    if control == "stay":
+        return "stay"
+    return None
+
+
+ZHIYU_FLOW = SkillFlow(name="zhiyu", steps=(), effect=_zhiyu_effect)
+"""【智愚】的零步流水线：发动 → 摸一张 → 展示 →（同色时）伤害来源弃一张。"""
+
+_ZHIYU_DEF = SkillDef(
+    skill_id=ZHIYU,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(
+        Hook(
+            Timing.DAMAGE_AFTER_TAKE,
+            flow=ZHIYU_FLOW,
+            condition=_zhiyu_condition,
+        ),
+    ),
+    requirement=(
+        "当你受到伤害后，你可以摸一张牌，并展示所有手牌。"
+        "若你的手牌颜色均相同，伤害来源弃置一张手牌"
+    ),
+    step_requirements={"card": "伤害来源弃置一张手牌"},
+)
+
+
+# ---------------------------------------------------------------------------
 # 逐武将落位
 # ---------------------------------------------------------------------------
+
+
+def xunyou_skill_definitions() -> tuple[SkillDef, ...]:
+    """荀攸（一将成名-2012）的【奇策】【智愚】两条声明。
+
+    【奇策】的声明与流水线住 ``qice.py``（与势桓阶的同文对共用）；这里只并同一条定义。
+    **局部 import**：本模块在 ``active.py`` 的导入链里被加载，而 ``qice`` 又依赖
+    ``active`` 的私有回调；模块级导入会成环（`active → hero_yijiang_2012 → qice → active`）。
+    """
+    from .qice import XUNYOU_QICE_DEF
+
+    return (XUNYOU_QICE_DEF, _ZHIYU_DEF)
 
 
 def zhonghui_skill_definitions() -> tuple[SkillDef, ...]:

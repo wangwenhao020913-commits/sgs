@@ -12173,6 +12173,7 @@ def _ask_multi_target_seats(
     lo: int,
     hi: int,
     timing: Timing = Timing.PHASE_PLAY_IDLE,
+    ordered: bool = False,
 ) -> Any:
     """「一次选多名角色」在 skills 侧的**唯一调用点**（`Engine.ask_seats` 只在这里被调）。
 
@@ -12185,7 +12186,14 @@ def _ask_multi_target_seats(
     既有调用点的行为逐字节不变。
     """
     answer = host.ask_seats(
-        frame, actor, timing, skill_id=skill_id, pool=pool, lo=lo, hi=hi
+        frame,
+        actor,
+        timing,
+        skill_id=skill_id,
+        pool=pool,
+        lo=lo,
+        hi=hi,
+        ordered=ordered,
     )
     if host.suspended(answer):
         return _ASKING

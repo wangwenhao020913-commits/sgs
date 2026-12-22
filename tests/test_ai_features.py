@@ -165,7 +165,16 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # `604824d2…` 到 `3f9137e4…`（1811 询问 / 3629 候选 / 9 类 / 35 个 B 族键）。
 # **特征提取一行未改**（`src/sgs/agents/features.py` 零 diff、`weights.py` 零 diff）；
 # `violations` / `linear_breaks` / `position_instability` 全零；逐项 breakdown 仍对得上。
-FRAME_DIGEST = "3f9137e4c006efe1ec188a622697c3fff09e3559037bd16c3ea164723bc1f305"
+# 一将成名-2012·荀攸（2026-12-23，同名录改动）：启用池加荀攸两条、AI 语义表加
+# `hero.xunyou.qice` / `hero.xunyou.zhiyu` 两个常量锚 ⇒ 四个固定种子的配将 / 决策轨迹变；
+# 特征提取一行未改（`features.py` / `weights.py` 零 diff），`violations` / `linear_breaks` /
+# `position_instability` 全零。摘要 ``3f9137e4…`` → ``29718c7b…``。
+# 兵势篇-节包·势桓阶（2026-12-23，同名录改动）：启用池加势桓阶三条（共谋 / 正朔 / ☆奇策），
+# AI 语义表加三条常量锚、`_HOSTILE_SEAT_STEPS` 加三个座位步前缀、`_COVERAGE_CASES` 加两条
+# 场景 ⇒ 四个固定种子的配将 / 决策轨迹变；特征提取层仍一行未改（`features.py` /
+# `weights.py` 零 diff），`violations` / `linear_breaks` / `position_instability` 全零。
+# 摘要 ``29718c7b…`` → ``57c31011…``。
+FRAME_DIGEST = "57c31011ad166894a50b8a64b5df45a867f21e02549eb6050440615b0d015616"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 **sp8-luzhi 票 01 的重录**（名录改动 + 两条 `SKILL_VALUES`）：SP武将组8·鲁芝进启用池
@@ -909,11 +918,14 @@ def test_every_hook_timing_yields_an_a_key():
     from sgs.engine import Engine
     from sgs.skills.catalog import resolve_instances
 
+    # 固定五将（**不用**随机将池）：本测试只核 `cause_for_hook` 的实例派生，不需要随机配将；
+    # 池子加入新武将后 7011 的随机抽取会换人（势桓阶票加入后只剩 3 条钩子，撞 `>=4` 的
+    # 健全性下限）。固定五将里含势桓阶【共谋】，既稳定又覆盖新钩子。
     engine = Engine.new_game(
         seed=7011,
         rule_config=RuleConfig(player_count=5),
         pack=_load(deck_profile="standard_108"),
-        hero_pool=(),
+        heroes=("shi_huanjie", "zhong_hui", "feng_yujin", "lingcao", "zhugeke_mobile"),
     )
     checked = 0
     for instance in resolve_instances(engine.state):

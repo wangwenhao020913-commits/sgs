@@ -1431,7 +1431,7 @@ check("⓪1 点将列表拉到了启用并集（标准 + 界版 + 风包 + 风�
   // 票 03：界姜维（真名「姜维」已在池）⇒ 111 个真名 / 178 个版本；
   // 票 04：界左慈（真名「左慈」已在池）⇒ 111 个真名 / 179 个版本；
   // mo-guanyu 票 01：魔·关羽（真名「关羽」已在池）⇒ 111 个真名 / 180 个版本。
-  ui.state.heroCatalog.length === 112 && catalogVersions.length === 182,
+  ui.state.heroCatalog.length === 114 && catalogVersions.length === 184,
   `${ui.state.heroCatalog.length} 个真名 / ${catalogVersions.length} 个版本`);
 check("⓪2 列表铺进了「我的武将」下拉",
   $("in-my-hero").children.length === catalogVersions.length,
@@ -37165,13 +37165,14 @@ const edRawHeroInputs = walkTree($("script-editor-form")).filter(
  * 2026-12-07 closeout 对齐当时真值 143（势钟会 +1 + 早期合并漏同步），星甘宁 +1 ⇒ **144**。
  *
  * **别与下面那几个数混为一谈**（两套口径）：
- *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ **181**（mo-guanyu 票 01 加魔·关羽后对齐真值；
- *     历史读数：基线 3867112 实测 155，神赵云进池 156——中间几批加将没同步这一格）；
- *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 180
+ *   - 本行 = `/api/hero-catalog`（全量、含未启用）⇒ **185**（2026-12-23 补跟：势邓艾 + 荀攸 +
+ *     势桓阶三将；mo-guanyu 票 01 时对齐过 181；历史读数：基线 3867112 实测 155，神赵云进池
+ *     156——中间几批加将没同步这一格）；
+ *   - 上面的 `⓪1`（`catalogVersions.length`）= `/api/heroes` 的**启用并集** ⇒ 184
  *     （`pool_census` 的「启用版本」与 `tests/test_web.py` 的启用池断言都是这一个数）。 */
-check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（182 名）+ 三槽已选行；没有手打武将 id 的输入框",
-  // 2026-12-18 全量门禁对齐当时真值：yijiang-2015 曹叡 ⇒ 181 → **182**。
-  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 182
+check("RSP-01 剧本「初始角色」= 一条 GET /api/hero-catalog（185 名）+ 三槽已选行；没有手打武将 id 的输入框",
+  // 2026-12-23 补跟：势邓艾 + 荀攸 + 势桓阶三将进池（此前 182 已落后；全量数据表 185）。
+  edHeroGets.length === 1 && !!edHeroCatalog && Object.keys(edHeroCatalog).length === 185
   && edHeroRows().length === 3 && edRawHeroInputs.length === 0
   && JSON.stringify(edRosterIds()) === JSON.stringify(["nengren", "jie_liubei", "jie_guanyu"])
   && String(edHeroRows()[0].textContent).includes("能人志士")

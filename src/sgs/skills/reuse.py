@@ -329,6 +329,10 @@ REUSE: dict[str, Reuse] = {
     # 【新生】C 档同文对：与标版逐字同文、同一零步流水线；只有「若你有技能“化身”」
     # 的条件闭包按本版 化身 id 现建（`_xinsheng_condition_for`）。
     "hero.jie_zuoci.xinsheng": Reuse("hero.zuoci.xinsheng", SAME_TEXT_TIER),
+    # ---- 兵势篇-节包·势桓阶 ☆【奇策】（xunyou-shi-huanjie 票；用户 2026-12-23 签）----
+    # 与荀攸【奇策】逐字同文、共用同一个 `QICE_FLOW` / 回调，差异只有全限定 id 与数据归属
+    # （势桓阶那份由普通技【共谋】授予，故数据带 `granted_by = "gongmou"`）⇒ C 档同文对。
+    "hero.shi_huanjie.qice": Reuse("hero.xunyou.qice", SAME_TEXT_TIER),
 }
 """新技能 id → 源技能 id / 档位 / （B 档必填的）差异。"""
 

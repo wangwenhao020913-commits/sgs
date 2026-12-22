@@ -34,6 +34,28 @@
           "granted_by": "zili"
         }
       ]
+    },
+    {
+      "id": "xunyou",
+      "name": "荀攸",
+      "true_name": "荀攸",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 3,
+      "version": "yijiang-2012",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "qice",
+          "name": "奇策",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "zhiyu",
+          "name": "智愚",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }

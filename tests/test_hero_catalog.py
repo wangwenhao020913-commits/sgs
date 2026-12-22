@@ -558,9 +558,11 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # doudizhu 票 07：地主专属的两条模式规则技能（飞扬 / 跋扈，`carrier = MODE`，不在武将
     # 那半）⇒ 421 → 423；装备 22 / 武将技 377 都不变。
     # bingshi-qi-dengai 票 01：势邓艾三条 ⇒ 423 → 426；武将那半 377 → 380。
-    assert len(CATALOG) == 426
+    # 一将成名-2012·荀攸两条（奇策 / 智愚）⇒ 426 → 428；武将那半 380 → 382。
+    # 兵势篇-节包·势桓阶三条（共谋 / 正朔 / ☆奇策）⇒ 428 → 431；武将那半 382 → 385。
+    assert len(CATALOG) == 431
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 380
+    assert len(heroes) == 385
     assert len([d for d in CATALOG.values() if d.carrier.value == "MODE"]) == 2
 
 
@@ -680,7 +682,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # jie-shan-batch 票 01：界蔡文姬两条 ⇒ 360 → 362；票 02：界邓艾三条 ⇒ 362 → 365；
     # 票 03：界姜维三条 ⇒ 365 → 368；票 04：界左慈两条 ⇒ 368 → 370。
     # mo-guanyu 票 01 / 03：魔·关羽四条 ⇒ 370 → 374。
-    assert len(expected) == 380
+    # 兵势篇-节包·势桓阶三条（共谋 / 正朔 / ☆奇策）⇒ 382 → 385。
+    assert len(expected) == 385
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1530,6 +1533,9 @@ SKILL_FILES: dict[str, str] = {
     "hero.zhong_hui.quanji": "test_hero_yijiang_2012.py",
     "hero.zhong_hui.zili": "test_hero_yijiang_2012.py",
     "hero.zhong_hui.paiyi": "test_hero_yijiang_2012.py",
+    # 一将成名-2012·荀攸两条（奇策 / 智愚）。
+    "hero.xunyou.qice": "test_hero_yijiang_2012.py",
+    "hero.xunyou.zhiyu": "test_hero_yijiang_2012.py",
     # 同票 02：界钟会三条（界包的独立单测文件）。
     "hero.jie_zhong_hui.quanji": "test_hero_jie_yijiang_2012.py",
     "hero.jie_zhong_hui.zili": "test_hero_jie_yijiang_2012.py",
@@ -1792,6 +1798,15 @@ SKILL_FILES: dict[str, str] = {
     # bingshi-shi-lusu 票 03：势鲁肃【好施】/【缔盟】。
     "hero.shi_lusu.haoshi": "test_hero_bingshi_lusu.py",
     "hero.shi_lusu.dimeng": "test_hero_bingshi_lusu.py",
+    # bingshi-jie：势赵云 / 势陆郁生（势桓阶 2026-12-23 进包时一并补齐本包在 SKILL_FILES
+    # 的登记缺口；此前本包不在下方 `skills` 表集里，三条武将该测试没有覆盖到）。
+    "hero.shi_zhaoyun.wuyi": "test_hero_bingshi_jie.py",
+    "hero.shi_zhaoyun.cuifeng": "test_hero_bingshi_jie.py",
+    "hero.shi_lu_yusheng.runwei": "test_hero_bingshi_jie.py",
+    "hero.shi_lu_yusheng.shuanghuai": "test_hero_bingshi_jie.py",
+    "hero.shi_huanjie.gongmou": "test_hero_bingshi_jie.py",
+    "hero.shi_huanjie.zhengshuo": "test_hero_bingshi_jie.py",
+    "hero.shi_huanjie.qice": "test_hero_bingshi_jie.py",
     # bingshi-qi-dengai 票 01：兵势篇-奇包·势邓艾三条（同一份族级单测文件）。
     "hero.shi_dengai.tuntian": "test_hero_bingshi_qi.py",
     "hero.shi_dengai.zaoxian": "test_hero_bingshi_qi.py",
@@ -1857,6 +1872,9 @@ def test_every_enabled_hero_skill_is_named_by_a_family_test_file():
             BINGSHI_SHI_HEROES,
             # bingshi-qi-dengai 票 01：兵势篇-奇包·势邓艾（屯田 / 凿险 / 急袭）。
             BINGSHI_QI_HEROES,
+            # bingshi-jie：势赵云 / 势陆郁生 / 势桓阶（本包此前漏在这张覆盖表之外，
+            # 2026-12-23 与 SKILL_FILES 一起补齐）。
+            BINGSHI_JIE_HEROES,
             # xing-ganning 票 03：将星独具武将组2·星甘宁（两条技能）。
             JIANGXING_HEROES,
             # mo-caozhi 票 01：魔势力·魔曹植（维清 / 式微 / 黍离）。
@@ -3849,6 +3867,8 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         # :func:`_probe_state_for`）。
         "hero.zhong_hui.quanji": (_HookFrame(target=ME),),
         "hero.zhong_hui.zili": (_HookFrame(source=ME),),
+        # 一将成名-2012·荀攸【智愚】= 这次伤害打在我身上（target = 我）。
+        "hero.xunyou.zhiyu": (_HookFrame(target=ME),),
         # shanbao-jiangwei 票 01：姜维【志继】= 我的准备阶段（阶段体帧的 source = 我）+ 手牌
         # 为空（基准局面 ME 的手牌刻意是空的 ⇒ 正面帧直接成立）。
         "hero.jiangwei.zhiji": (_HookFrame(source=ME),),
@@ -4886,6 +4906,10 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
             _HookFrame(source=ME, targets=(0,)),
             _HookFrame(source=ME),
         ),
+        # 兵势篇-节包·势桓阶【共谋】：条件 = 帧的 source（= 当前回合角色）是持有者 ∧
+        # 场上有其他存活角色（"自己的准备阶段，你可以与一名其他角色…"）。正面局面由
+        # `_probe_state()` 的 4 座给出；持有者换成 OTHER 后 source 对不上 ⇒ 假。
+        "hero.shi_huanjie.gongmou": (_HookFrame(source=ME),),
     }
 
 
@@ -5273,6 +5297,10 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.jie_zhong_hui.quanji": "零步技能",
     "hero.jie_zhong_hui.zili": "觉醒技",
     "hero.jie_zhong_hui.paiyi": "零步技能",
+    # 一将成名-2012·荀攸：奇策 = A 族主动技 + 一步牌名流水线；智愚 = DAMAGE_AFTER_TAKE
+    # 钩子 + **零步**流水线（摸牌 → 展示 → 弃牌全在 effect 里手写）⇒ 零步技能格。
+    "hero.xunyou.qice": "主动技能",
+    "hero.xunyou.zhiyu": "零步技能",
     # huangfusong 票 01：皇甫嵩【讨乱】= 一条 ``Hook(JUDGE_CARD_EFFECT)`` + 一步选项流水线
     # ⇒ 「触发技能」；【势击】= 一条 ``Hook(DAMAGE_DEAL)`` + **零步**流水线 ⇒ 「零步技能」。
     "hero.huangfusong.taoluan": "触发技能",
@@ -6091,6 +6119,13 @@ SKILL_SHAPE: dict[str, str] = {
     # 【跋扈】= 锁定技 + 准备阶段强制钩子 + 静态 `COUNT_LIMIT` 修饰器（无流水线）⇒「锁定技」。
     "mode.doudizhu.feiyang": "触发技能",
     "mode.doudizhu.bahu": "锁定技",
+    # 兵势篇-节包·势桓阶（xunyou-shi-huanjie 票，2026-12-23）：
+    # 【共谋】= 准备阶段钩子 + 一步座位流水线 ⇒「触发技能」；
+    # 【正朔】= A 族限定技 + 零步流水线（点按钮即提交）⇒「零步技能」；
+    # ☆【奇策】= A 族 + 一步牌名流水线、预发动 ⇒「主动技能」。
+    "hero.shi_huanjie.gongmou": "触发技能",
+    "hero.shi_huanjie.zhengshuo": "零步技能",
+    "hero.shi_huanjie.qice": "主动技能",
 }
 """173 条技能 → 形态（W6-04，spec §4.4）：**读法**，不是代码字段。
 
@@ -6137,7 +6172,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # jie-huo-dianwei 票 02：界典韦移动版【强袭】（与标版同一段机）⇒ 主动技能 50 → 51。
     # jie-shan-batch 票 03：界姜维【挑衅】（A 族 + 一步座位流水线）⇒ 53 → 54。
     # yijiang-2015-caorui 票 01：曹叡【明鉴】（A 族 + 一步座位流水线、无钩子）⇒ 54 → 55。
-    "主动技能": 55,
+    # 兵势篇-节包·势桓阶 ☆【奇策】（A 族 + 一步牌名流水线、预发动）⇒ 56 → 57。
+    "主动技能": 57,
     # yijiang-2014-round2 票 20：标准 / 界【激将】从「候选提供者」移进「触发技能」
     # （声明级 `flow`：出牌阶段主动使用【杀】的入口）⇒ 27 → 29；候选提供者 5 → 3。
     # sp5-mayunlu-panjun 票 01 / 02：凤魄 / 观微（钩子 + 非空流水线）⇒ 29 → 31。
@@ -6175,7 +6211,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # ⇒ 71 → 72。
     # doudizhu 票 07：地主【飞扬】（非锁定 + `PHASE_JUDGE` 钩子 + 两步流水线）⇒ 触发技能
     # 72 → 73（两条模式规则技能的另一条【跋扈】落「锁定技」格）。
-    "触发技能": 73,
+    # 兵势篇-节包·势桓阶【共谋】（准备阶段钩子 + 一步座位流水线）⇒ 73 → 74。
+    "触发技能": 74,
     # lin-batch2 票 02：董卓移动版【暴虐】（`DAMAGE_AFTER_DEAL` 零步流水线）⇒ 32 → 33。
     # lin-batch2 票 03：贾诩移动版【乱武】（A 族限定技 + 零步流水线，与【业炎】同格）
     # ⇒ 33 → 34。
@@ -6221,7 +6258,9 @@ SHAPE_COUNTS: dict[str, int] = {
     # yijiang-2015-caorui 票 01：曹叡【兴衰】（`NEAR_DEATH_ENTER` 钩子 + 零步流水线 +
     # 逐座询问住 effect）⇒ 88 → 89。
     # bingshi-qi-dengai 票 01：势邓艾【屯田】/【急袭】（零步流水线 + 钩子）⇒ 89 → 91。
-    "零步技能": 91,
+    # 兵势篇-节包·势桓阶【正朔】（A 族限定技 + 零步流水线）⇒ 92 → 93；同门的【共谋】/
+    # ☆【奇策】另有非空步骤，分别落「触发技能」/「主动技能」。
+    "零步技能": 93,
     # jie-shan-batch 票 03：界姜维 ☆【观星】（单步 Arrange 流水线）⇒ 7 → 8。
     "排列技能": 8,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
@@ -6574,7 +6613,8 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 票 04：界左慈两条 ⇒ 408 → 410；mo-guanyu 票 01 / 03：魔·关羽四条 + 鸷烈境标记效果
     # 定义 ⇒ 410 → 415；mo-realm 票 02：魔曹植「幽思境」的魔境效果定义（REALM）⇒ 415 → 416。
     # doudizhu 票 07：地主两条模式规则技能（飞扬 / 跋扈）⇒ 421 → 423。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 426
+    # 兵势篇-节包·势桓阶三条（共谋 / 正朔 / ☆奇策）⇒ 428 → 431。
+    assert len(SKILL_SHAPE) == len(CATALOG) == 431
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6930,7 +6970,9 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 内 243 → 244。
     # bingshi-qi-dengai 票 01：势邓艾【屯田】/【急袭】（零步流水线）⇒ 内 244 → 246；
     # 【凿险】（锁定、无流水线）⇒ 外 179 → 180。
-    assert len(inside) == 246
+    # 兵势篇-节包·势桓阶【共谋】/【正朔】/ ☆【奇策】三条都带流水线 ⇒ 内 248 → 251；
+    # 外 180 不变。
+    assert len(inside) == 251
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。

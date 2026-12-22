@@ -887,7 +887,7 @@ def test_the_hero_catalog_lists_exactly_the_enabled_pool() -> None:
     # 票 04：界左慈（真名「左慈」已在池）⇒ 178 → 179 / 111 不变。
     # bingshi-qi-dengai 票 01：兵势篇-奇包·势邓艾（真名「邓艾」已在池：与标准 / 界邓艾
     # 同真名，一局只出一个）⇒ 版本 181 → 182、真名分组 112 **不变**。
-    assert len(flat) == 182 and len(catalog) == 112, (
+    assert len(flat) == 184 and len(catalog) == 114, (
         "M6 票 18 后 54 个版本 / 29 个真名；移动版界曹仁 ⇒ 55 / 30；票 03 加风包黄忠 ⇒ 56 / 31；"
         "票 08 加神关羽移动版 ⇒ 57 / 32；票 01 加神吕蒙移动版 ⇒ 58 / 33；票 01（自制包）"
         "加韬·刘备自制版 ⇒ 59 / 33（真名刘备已在池里 ⇒ 真名数不变）；"
@@ -2684,9 +2684,13 @@ def test_the_respond_query_carries_no_second_target_stage() -> None:
     从每局几十条掉到个位数——空手座位不再被问（本票的报障就是这个）。取样因此改从
     **记录流**读：每个座位的 RESPOND 询问都在里面（同一份 `RespondQuery` 模型，形状与下发
     面一致），三颗种子合计 89 次（≈ 1.8× 阈值）；阈值一个字不降。
+
+    **样本量（势桓阶进池，2026-12-23）**：启用池 183 → 184 个版本后，31 / 37 / 43 三颗
+    的 RESPOND 合计落到 49（低于 50）。按同一条 `CODING_STANDARDS.md` §5 加样本、不降
+    阈值、不动旧种子：补 seed 15（单种 80 次），四颗合计 129 次。
     """
     checked = 0
-    for seed in (31, 37, 43):
+    for seed in (31, 37, 43, 15):
         session = Session(seed=seed, ai="random", timeout_seconds=None, player_count=8)
         guard = 0
         while not session.finished and guard < 400:
@@ -15012,7 +15016,7 @@ def test_every_card_name_and_skill_id_has_a_description() -> None:
     # mo-realm 票 02：魔曹植「幽思境」的魔境效果定义（`carrier=REALM`）补进 `skills`
     # 描述（票 01 留下的那条等式）⇒ 415 → 416。
     # doudizhu 票 07：地主两条模式规则技能（飞扬 / 跋扈）⇒ 421 → 423。
-    assert len(expected_skills) == 426, f"CATALOG 技能数变了：{len(expected_skills)}"
+    assert len(expected_skills) == 431, f"CATALOG 技能数变了：{len(expected_skills)}"
     missing_skills = sorted(expected_skills - set(SKILL_DESCRIPTIONS))
     assert not missing_skills, f"descriptions.json 缺技能条目：{missing_skills}"
     stale_skills = sorted(set(SKILL_DESCRIPTIONS) - expected_skills)

@@ -45,6 +45,34 @@
           "skill_type": "NORMAL"
         }
       ]
+    },
+    {
+      "id": "shi_huanjie",
+      "name": "势桓阶",
+      "true_name": "桓阶",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "bingshi-jie",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "gongmou",
+          "name": "共谋",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "zhengshuo",
+          "name": "正朔",
+          "skill_type": "LIMITED"
+        },
+        {
+          "id": "qice",
+          "name": "奇策",
+          "skill_type": "NORMAL",
+          "granted_by": "gongmou"
+        }
+      ]
     }
   ]
 }

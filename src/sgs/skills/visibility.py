@@ -432,6 +432,14 @@ STEP_VISIBILITY: StepVisibilityTable = {
     # （逐座询问住 effect、手写段机不在本表），故它不出现。
     "hero.caorui.huituo": {"seat": StepVisibility.PUBLIC},
     "hero.caorui.mingjian": {"seat": StepVisibility.PUBLIC},
+    # 一将成名-2012·荀攸【奇策】（2026-12-23）：唯一流水线叶子步骤是「声明牌名」——
+    # 使用了哪张普通锦囊是公开事实；目标 / 借刀指定是 effect 里的手写询问，不在本表。
+    "hero.xunyou.qice": {"name": StepVisibility.PUBLIC},
+    # 兵势篇-节包·势桓阶（2026-12-23）：【共谋】的目标座位是牌桌上的公开选择；
+    # ☆【奇策】与荀攸同一条流水线，唯一的叶子步骤同为「声明牌名」（公开）。
+    # 【正朔】是零步流水线（逐座弃牌 / 洗牌 / 摸牌全住 effect），故不出现。
+    "hero.shi_huanjie.gongmou": {"seat": StepVisibility.PUBLIC},
+    "hero.shi_huanjie.qice": {"name": StepVisibility.PUBLIC},
 }
 """``skill_id -> 步骤名 -> 值``（票 05 的**技能侧**表；只收 ``SkillFlow`` 的叶子步骤）。
 

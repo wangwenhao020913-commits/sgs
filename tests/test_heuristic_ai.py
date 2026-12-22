@@ -4699,6 +4699,53 @@ def _coverage_guohuo():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_qice():
+    """荀攸【奇策】（2026-12-23）：手里一张【闪】+ 一名对手。
+
+    出牌阶段用不出【闪】，故 AI 的正分动作只剩【奇策】那条复合动作（清单 = 牌名步）。
+    牌名闭集列全、此刻用不了的置灰；AI 填表时按同一份口径收窄。
+    """
+    dodge = _ids("dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="xunyou", hand=(dodge,)), SeatSpec()],
+        deck=_deck_excluding(dodge),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
+def _coverage_shi_huanjie_qice():
+    """势桓阶 ☆【奇策】（2026-12-23）：【共谋】授予后的预发动，同样填牌名步。
+
+    用"无武将 + 手工获得"的构造钉 id 本身（不与【正朔】A 族骨架争同一张面）：手里一张
+    【闪】用不出，预发动清单只剩 ☆【奇策】。AI 应填出牌名（【无中生有】）并过同一个校验器。
+    """
+    dodge = _ids("dodge")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hand=(dodge,)), SeatSpec()],
+        deck=_deck_excluding(dodge),
+        turn_seat=0,
+    )
+    state.player(0).granted_skills.append("hero.shi_huanjie.qice")
+    return state, _play_phase_with_preactivations(state), None
+
+
+def _coverage_shi_huanjie_zhengshuo():
+    """势桓阶【正朔】：A 族零步限定技，交互面 = 脚手架候选（点技能按钮即提交）。
+
+    空手牌也能发动（洗牌后各摸四张）；AI 在"点技能"与"结束阶段"之间应选点技能。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="shi_huanjie"), SeatSpec()],
+        deck=_deck_excluding(),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
 def _coverage_jie_jianying():
     """界沮授移动版【渐营】②（yijiang-2014-round2 票 01 / W3 起翻预发动）：一张手牌 + 一名对手。
 
@@ -5895,6 +5942,11 @@ _COVERAGE_CASES = {
     "hero.shi_lusu.dimeng": _coverage_shi_lusu_dimeng,
     # 风包·移动版于吉【蛊惑】（票 04 §3：出牌阶段入口改预发动，清单 = 选牌 → 声明牌名）。
     "hero.yuji_mobile.guohuo": _coverage_guohuo,
+    # 一将成名-2012·荀攸【奇策】（2026-12-23）：预发动（牌名步）。
+    "hero.xunyou.qice": _coverage_qice,
+    # 兵势篇-节包·势桓阶（2026-12-23）：☆【奇策】为预发动（牌名步）；【正朔】为零步限定技。
+    "hero.shi_huanjie.qice": _coverage_shi_huanjie_qice,
+    "hero.shi_huanjie.zhengshuo": _coverage_shi_huanjie_zhengshuo,
     # M6 票 23 报障：界夏侯惇【清俭】补翻预发动（首步选**自己**的手牌 / 装备 ⇒ 清单恒渲得出）。
     "hero.jie_xiahoudun.qingjian": _coverage_jie_qingjian,
     # sp1-fuwan-dingfeng 票 02：丁奉【短兵】（指定目标时的单步座位清单）/【奋迅】（A 族两步清单）。
@@ -6009,6 +6061,9 @@ _MANUAL_ASK_SKELETON_SKILLS: frozenset[str] = frozenset(
         # bingshi-qi-dengai 票 01：势邓艾【屯田】——A 族蓄力技、零步流水线 + 手写 X / 座位；
         # 骨架候选（点技能按钮）之后才有 X 与选座两问。
         "hero.shi_dengai.tuntian",
+        # 兵势篇-节包·势桓阶【正朔】（2026-12-23）：A 族零步限定技，点技能按钮即提交，
+        # 逐座弃牌 / 系统洗牌 / 逐座摸四张全住 effect（没有可填的清单）。
+        "hero.shi_huanjie.zhengshuo",
     }
 )
 """**骨架候选 + 手写询问**那一档的显式清单（bingshi-shi-zhonghui 票 09 起）。

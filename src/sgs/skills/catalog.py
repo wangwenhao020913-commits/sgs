@@ -7134,7 +7134,14 @@ from .hero_zone import (  # noqa: E402  （末尾 import 是刻意的）
 )
 from .hero_yijiang_2012 import (  # noqa: E402  （末尾 import 是刻意的）
     jie_zhonghui_skill_definitions,
+    xunyou_skill_definitions,
     zhonghui_skill_definitions,
+)
+from .qice import (  # noqa: E402  （末尾 import 是刻意的）
+    SHI_HUANJIE_QICE,
+    SHI_HUANJIE_QICE_ACTIVATION,
+    XUNYOU_QICE,
+    XUNYOU_QICE_ACTIVATION,
 )
 from .hero_shan import (  # noqa: E402  （末尾 import 是刻意的）
     shan_skill_definitions,
@@ -7214,6 +7221,8 @@ from .hero_yijiang_2011 import (  # noqa: E402  （末尾 import 是刻意的）
     yijiang_2011_skill_definitions,
 )
 from .hero_bingshi import (  # noqa: E402  （末尾 import 是刻意的）
+    ZHENGSHUO,
+    ZHENGSHUO_ACTIVATION,
     bingshi_jie_skill_definitions,
 )
 from .sidi import (  # noqa: E402  （末尾 import 是刻意的）
@@ -7345,6 +7354,12 @@ register_activation(JIE_JIJIANG, jijiang_use_activate)
 # 兵势篇-节包·势鲁肃【缔盟】（bingshi-shi-lusu 票 03）：A 族两步座位的声明住
 # `hero_bingshi_lusu`，发动回调在**这里**登记（与【激将】同一条加载期纪律）。
 register_activation(DIMENG, DIMENG_ACTIVATION)
+# 一将成名-2012·荀攸【奇策】/ 兵势篇-节包·势桓阶 ☆【奇策】（同文对，共用 QICE_FLOW 与
+# 回调）：A 族声明住 `qice.py`，发动回调在这里登记。
+register_activation(XUNYOU_QICE, XUNYOU_QICE_ACTIVATION)
+register_activation(SHI_HUANJIE_QICE, SHI_HUANJIE_QICE_ACTIVATION)
+# 兵势篇-节包·势桓阶【正朔】（A 族限定技，声明住 `hero_bingshi`）：同样在末尾登记。
+register_activation(ZHENGSHUO, ZHENGSHUO_ACTIVATION)
 # SP武将组2·移动版·诸葛恪移动版【傲才】（sp2-zhugeke 票 01）：九扇"要基本牌"窗口的
 # 提供者（产物 = **牌堆顶那张实体牌**，不是虚拟牌）；候选侧由声明上的
 # `ProviderWindows.offers` 追加，这里只登记受理（与【蛊惑】同一姿态）。
@@ -7452,6 +7467,8 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             *hero_zone_skill_definitions(),
             *zhonghui_skill_definitions(),
             *jie_zhonghui_skill_definitions(),
+            # 一将成名-2012·荀攸（QICE 与势桓阶共用一份流水线 / 回调）。
+            *xunyou_skill_definitions(),
             # 神话再临-山包·姜维（shanbao-jiangwei 票 01）：【志继】住本族模块；
             # 【挑衅】在 A 族（`ACTIVE_SKILLS`）、☆【观星】在 G 族（`arrange.py`）。
             *shan_skill_definitions(),

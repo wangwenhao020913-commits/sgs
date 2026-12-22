@@ -47,9 +47,24 @@ from sgs.effects import (
     is_slash,
 )
 from sgs.resolution import Control, Frame, Tag, add_tag
-from sgs.state import FrameKind, GameState, NamedCardRequest, Zone, ZoneRef
+from sgs.state import (
+    ActivateSkill,
+    FrameKind,
+    GameState,
+    MoveReason,
+    NamedCardRequest,
+    Zone,
+    ZoneRef,
+)
 from sgs.timing import Timing
 
+from .active import (
+    ActiveSkill,
+    _activation_handler,
+    _can_offer,
+    _limited_offers,
+    _other_alive_seats,
+)
 from .catalog import (
     MATCH_OWNER_KEY,
     Hook,
@@ -61,13 +76,19 @@ from .catalog import (
     round_skill_uses,
     skill_used_this_turn,
 )
-from .flow import PickOption, SkillFlow
+from .flow import PickOption, PickSeats, SkillFlow
 from .virtual import pure_virtual_card
 
 __all__ = [
     "CUIFENG",
     "CUIFENG_FLOW",
     "CUIFENG_ROUND_LIMIT",
+    "GONGMO",
+    "GONGMO_FLOW",
+    "SHI_HUANJIE",
+    "ZHENGSHUO",
+    "ZHENGSHUO_ACTIVATION",
+    "ZHENGSHUO_FLOW",
     "bingshi_jie_skill_definitions",
 ]
 
@@ -490,6 +511,253 @@ _SHUANGHUAI_DEF = SkillDef(
 """【霜怀】：`DAMAGE_TAKE` 钩子 + 一步选项 + 手写收尾（各摸一张 / 失 1 点体力）。"""
 
 
+SHI_HUANJIE = "shi_huanjie"
+"""势桓阶（兵势篇-节包）的武将 id。"""
+
+GONGMO = hero_skill_id(SHI_HUANJIE, "gongmou")
+"""势桓阶【共谋】的全限定技能 id。"""
+
+ZHENGSHUO = hero_skill_id(SHI_HUANJIE, "zhengshuo")
+"""势桓阶【正朔】的全限定技能 id。"""
+
+_WOLONG_KANPO = hero_skill_id("wolong_zhugeliang", "kanpo")
+"""【共谋】授予目标的【看破】：复用标·卧龙诸葛的现成「使用」版（用户 2026-12-23 裁定）。"""
+
+_GONGMO_REQUIREMENT = (
+    "准备阶段，你可以与一名其他角色交换手牌，然后你获得技能“奇策”且其获得技能“看破”"
+    "直至本回合结束"
+)
+"""【共谋】的牌面（逐字；行末句号不进 requirement）。"""
+
+_GONGMO_SWAPPED_KEY = "gongmo_swapped"
+"""帧私有：交换已经走完（交换的扣置 / 获得段可能挂起，重入不重复交换）。"""
+
+
+def _gongmo_condition(host: Any, frame: Any) -> bool:
+    """只有自己的准备阶段、且场上有其他存活角色时才问「是否发动」。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None or frame.data.get("source") != owner:
+        return False
+    return bool(_other_alive_seats(host.state, int(owner)))
+
+
+def _gongmo_targets(
+    state: GameState, frame: Any, owner: int, chosen: tuple[int, ...]
+) -> tuple[int, ...]:
+    """目标池 = 任意其他存活角色（含空手牌；用户 2026-12-23 裁定）。"""
+    del frame, chosen
+    return _other_alive_seats(state, owner)
+
+
+def _gongmo_effect(host: Any, frame: Any, answers: Any) -> Any:
+    """提交点：交换整副手牌 → 自己获得☆奇策、目标获得【看破】直至本回合结束。"""
+    owner = int(frame.data.get("skill_owner", frame.data["source"]))
+    seats = answers.get("seat") or ()
+    if not seats:
+        return None
+    target = int(tuple(seats)[0])
+    if not frame.data.get(_GONGMO_SWAPPED_KEY):
+        control = host.exchange_hands(frame, owner, target, actor=owner)
+        if control == "stay":
+            return "stay"
+        frame.data[_GONGMO_SWAPPED_KEY] = True
+    # 局部 import：本模块先于 qice 被 catalog 的末尾 import 拉起，模块级导入 qice 会绕回
+    # 半初始化的导入链（与 `xunyou_skill_definitions` 同一条止损）。
+    from .qice import SHI_HUANJIE_QICE
+
+    # 两条都走「获得」来源并登记本回合末到期；双死 / 已死由 grant_skill 自己挡下。
+    host.grant_skill(owner, SHI_HUANJIE_QICE, frame=frame, until_turn_end=True)
+    host.grant_skill(target, _WOLONG_KANPO, frame=frame, until_turn_end=True)
+    return None
+
+
+GONGMO_FLOW = SkillFlow(
+    name="gongmou",
+    steps=(
+        PickSeats(
+            lo=1,
+            hi=1,
+            pool=_gongmo_targets,
+            optional=False,
+            key="seat",
+        ),
+    ),
+    effect=_gongmo_effect,
+)
+"""【共谋】的一步流水线：从准备阶段的「是否发动」进入 → 选一名其他存活角色。"""
+
+_GONGMO_DEF = SkillDef(
+    skill_id=GONGMO,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.NORMAL,
+    hooks=(
+        Hook(
+            Timing.PHASE_PREPARE,
+            flow=GONGMO_FLOW,
+            condition=_gongmo_condition,
+        ),
+    ),
+    requirement=_GONGMO_REQUIREMENT,
+    step_requirements={"seat": "选择一名其他角色交换手牌"},
+)
+"""【共谋】：准备阶段钩子 + 一步座位 + 手写交换与回合末到期授予。"""
+
+
+_ZHENGSHUO_REQUIREMENT = (
+    "限定技，出牌阶段，你可以令所有角色弃置所有手牌并洗牌，然后所有角色各摸四张牌"
+)
+"""【正朔】的牌面（逐字；行末句号不进 requirement）。"""
+
+_ZHENGSHUO_ORDER_KEY = "zhengshuo_order"
+"""帧私有：从当前回合角色起的座位序（结算内定格，重入不重排）。"""
+
+_ZHENGSHUO_DISCARDED_KEY = "zhengshuo_discarded"
+"""帧私有：已经处理过「弃置所有手牌」的座位（搬牌挂起后按这个集合续跑）。"""
+
+_ZHENGSHUO_SHUFFLED_KEY = "zhengshuo_shuffled"
+"""帧私有：系统洗牌已经落过（只洗一次）。"""
+
+_ZHENGSHUO_DRAWN_KEY = "zhengshuo_drawn"
+"""帧私有：已经摸过四张的座位（`draw_for_hand` 挂起后不重摸）。"""
+
+
+def _zhengshuo_offers(state: GameState, ctx: Any, current: Any) -> Any:
+    """出牌阶段候选：一条骨架（整局已用由 A 族的 `_limited_offers` 在外面挡）。"""
+    if not _can_offer(state, ctx, once_per_phase=False):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _zhengshuo_order(state: GameState, owner: int) -> tuple[int, ...]:
+    """从当前回合角色起的座位序（座位环；没有当前回合时退回技能持有者）。"""
+    seats = [player.seat for player in state.players]
+    if not seats:
+        return ()
+    start = state.turn_seat if state.turn_seat is not None else owner
+    if start not in seats:
+        start = owner
+    if start not in seats:
+        return tuple(seats)
+    index = seats.index(start)
+    return tuple(seats[index:] + seats[:index])
+
+
+def _zhengshuo_effect(host: Any, frame: Any, answers: Any) -> Any:
+    """提交点：逐座弃光手牌 → 系统洗牌（弃牌堆并入 + 整副洗混）→ 逐座摸四张。"""
+    del answers
+    state = host.state
+    owner = int(frame.data["source"])
+    order = frame.data.get(_ZHENGSHUO_ORDER_KEY)
+    if order is None:
+        order = _zhengshuo_order(state, owner)
+        frame.data[_ZHENGSHUO_ORDER_KEY] = order
+
+    # ---- 段 1：所有角色弃置所有手牌（装备区 / 判定区不动） -----------------------
+    discarded = tuple(frame.data.get(_ZHENGSHUO_DISCARDED_KEY, ()))
+    for seat in order:
+        if seat in discarded:
+            continue
+        if not state.player(seat).alive:
+            discarded = (*discarded, seat)
+            frame.data[_ZHENGSHUO_DISCARDED_KEY] = discarded
+            continue
+        cards = tuple(state.player(seat).hand)
+        if not cards:
+            discarded = (*discarded, seat)
+            frame.data[_ZHENGSHUO_DISCARDED_KEY] = discarded
+            continue
+        # 游标先落：搬牌已搬完、只是 MOVE_AFTER 钩子挂起时，重入不重复弃。
+        discarded = (*discarded, seat)
+        frame.data[_ZHENGSHUO_DISCARDED_KEY] = discarded
+        control = host.move_in_frame(
+            frame,
+            state.refs(cards),
+            to_zone=ZoneRef(Zone.DISCARD),
+            reason=MoveReason.DISCARD,
+            owner=seat,
+            actor=owner,
+        )
+        if control == "stay":
+            return "stay"
+        if host.finished:
+            return None
+
+    # ---- 段 2：系统洗牌（一次整副牌堆置换；弃牌堆全部并入） ---------------------
+    if not frame.data.get(_ZHENGSHUO_SHUFFLED_KEY):
+        host.system_shuffle(frame)
+        frame.data[_ZHENGSHUO_SHUFFLED_KEY] = True
+
+    # ---- 段 3：所有存活角色各摸四张 ---------------------------------------------
+    drawn = tuple(frame.data.get(_ZHENGSHUO_DRAWN_KEY, ()))
+    for seat in order:
+        if seat in drawn:
+            continue
+        drawn = (*drawn, seat)
+        frame.data[_ZHENGSHUO_DRAWN_KEY] = drawn
+        if not state.player(seat).alive:
+            continue
+        control = host.draw_for_hand(frame, seat, 4)
+        if control == "stay":
+            return "stay"
+        if control is False:
+            return None  # 两堆皆空：既有「短摸即平局」口径
+        if host.finished:
+            return None
+    return None
+
+
+ZHENGSHUO_FLOW = SkillFlow(
+    name="zhengshuo",
+    steps=(),
+    effect=_zhengshuo_effect,
+)
+"""【正朔】的零步流水线：点技能按钮即提交，逐座弃牌 / 系统洗牌 / 逐座摸牌全住 effect。"""
+
+_ZHENGSHUO_DECL = ActiveSkill(
+    SHI_HUANJIE,
+    "zhengshuo",
+    _zhengshuo_offers,
+    flow=ZHENGSHUO_FLOW,
+    skill_type=SkillType.LIMITED,
+    requirement=_ZHENGSHUO_REQUIREMENT,
+)
+"""【正朔】的 A 族声明（限定技；零步流水线 + 手写段机）。"""
+
+_ZHENGSHUO_DEF = SkillDef(
+    skill_id=ZHENGSHUO,
+    locked=False,
+    carrier=CarrierKind.HERO,
+    skill_type=SkillType.LIMITED,
+    modifiers=(
+        Modifier(
+            ModifierPoint.CANDIDATES,
+            _limited_offers(_ZHENGSHUO_DECL, _zhengshuo_offers),
+        ),
+    ),
+    requirement=_ZHENGSHUO_REQUIREMENT,
+    flow=ZHENGSHUO_FLOW,
+)
+"""【正朔】的 ``SkillDef``（A 族声明住本模块；整局已用门由 `_limited_offers` 包在外面）。"""
+
+ZHENGSHUO_ACTIVATION = _activation_handler(_ZHENGSHUO_DECL)
+"""【正朔】的发动回调（由 ``catalog.py`` 末尾登记进 ``ACTIVATIONS``）。"""
+
+
 def bingshi_jie_skill_definitions() -> tuple[SkillDef, ...]:
-    """兵势篇-节包的非 A 族技能定义（【摧锋】+【霜怀】）。"""
-    return (_CUIFENG, _SHUANGHUAI_DEF)
+    """兵势篇-节包的技能定义（摧锋 / 霜怀 / 共谋 / 正朔 / ☆奇策）。
+
+    ☆【奇策】的声明与流水线住 :mod:`sgs.skills.qice`（与荀攸同文对）；这里只并同一条
+    定义。**局部 import**：`catalog` 末尾先导入本模块、再导入 `qice`，模块级导入 `qice`
+    会绕回半初始化的声明链。势桓阶的【共谋】只按全限定 id 授予它，故 qice 需在 CATALOG
+    里有一条定义。
+    """
+    from .qice import SHI_HUANJIE_QICE_DEF
+
+    return (
+        _CUIFENG,
+        _SHUANGHUAI_DEF,
+        _GONGMO_DEF,
+        _ZHENGSHUO_DEF,
+        SHI_HUANJIE_QICE_DEF,
+    )

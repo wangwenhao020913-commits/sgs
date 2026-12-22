@@ -24,15 +24,20 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from sgs.data import (
+    Color,
     Gender,
+    Identity,
     Kingdom,
     RuleConfig,
     SkillType,
+    color_of_suit,
     hero_skill_ids,
     load_content_pack,
     load_heroes,
@@ -41,6 +46,8 @@ from sgs.effects import hand_limit
 from sgs.engine import Engine
 from sgs.skills import CATALOG, hero_card_zone_key
 from sgs.skills.hero_yijiang_2012 import (
+    XUNYOU,
+    ZHIYU,
     ZILI_DRAW,
     ZILI_OPTIONS,
     ZILI_RECOVER,
@@ -50,6 +57,7 @@ from sgs.skills.hero_yijiang_2012 import (
     quanji_count,
     quanji_zone_key,
 )
+from sgs.skills.qice import XUNYOU_QICE
 from sgs.state import (
     ActivateSkill,
     EndPhase,
@@ -65,6 +73,10 @@ from sgs.state import (
 from sgs.timing import Timing
 
 from support import PassPlayer, SeatSpec, build_state, cards_of_type, deck_excluding, run_turns, run_until
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DESCRIPTIONS_PATH = REPO_ROOT / "tools" / "sgs_web" / "descriptions.json"
+PORTRAIT_DIR = REPO_ROOT / "pic" / "portraits" / "荀攸" / "荀攸"
 
 PACK = load_content_pack(deck_profile="standard_108")
 """108 档内容包（既有单测的同一份；牌 id 一律按牌名查）。"""
@@ -714,3 +726,289 @@ def test_paiyi_targeting_itself_never_deals_damage():
         record.kind == "timing" and record.timing is Timing.DAMAGE_AFTER_TAKE
         for record in engine.records
     )
+
+
+# ---------------------------------------------------------------------------
+# ⑥ 荀攸：数据面 / 【奇策】 / 【智愚】
+# ---------------------------------------------------------------------------
+
+
+def test_the_xunyou_data_entry_lands_in_the_catalog():
+    """荀攸在 OL 一将成名-2012 表；两个技能都走同一条声明的 id 派生。"""
+    hero = load_heroes("yijiang_2012").by_id(XUNYOU)
+    assert hero is not None
+    assert (hero.name, hero.true_name, hero.version) == ("荀攸", "荀攸", "yijiang-2012")
+    assert (hero.kingdom, hero.gender, hero.hp_max) == (Kingdom.WEI, Gender.MALE, 3)
+    assert [skill.id for skill in hero.skills] == ["qice", "zhiyu"]
+    assert [skill.skill_type for skill in hero.skills] == [
+        SkillType.NORMAL,
+        SkillType.NORMAL,
+    ]
+    assert hero_skill_ids(XUNYOU) == (XUNYOU_QICE, ZHIYU)
+    assert CATALOG[XUNYOU_QICE].preactivated, "奇策已翻预发动（清单 = 牌名步）"
+    assert CATALOG[XUNYOU_QICE].flow is not None
+    assert CATALOG[ZHIYU].hooks and CATALOG[ZHIYU].hooks[0].timing is Timing.DAMAGE_AFTER_TAKE
+
+
+def _xunyou_play_ready(*, hand, other_hands=(), identities=None, player_count=2):
+    """两人 / 多人出牌阶段：座位 0 = 荀攸，到 PLAY_PHASE 询问即停。"""
+    used = tuple(hand) + tuple(cid for group in other_hands for cid in group)
+    seats = [
+        SeatSpec(
+            hero=XUNYOU,
+            hp=3,
+            hp_max=3,
+            hand=tuple(hand),
+            identity=identities[0] if identities else None,
+        )
+    ]
+    for index, cards in enumerate(other_hands, start=1):
+        seats.append(
+            SeatSpec(
+                hand=tuple(cards),
+                identity=identities[index] if identities else None,
+            )
+        )
+    state = build_state(
+        pack=PACK,
+        seats=seats,
+        deck=deck_excluding(PACK, *used),
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=player_count),
+    )
+    engine = Engine.from_state(state, seed=7)
+    players = [Scripted() for _ in seats]
+    _advance(
+        engine,
+        players,
+        lambda e: e.pending is not None and e.pending.kind == QueryKind.PLAY_PHASE,
+    )
+    return engine, players
+
+
+def _qice_act(query, name: str) -> ActivateSkill:
+    return ActivateSkill(
+        skill_id=XUNYOU_QICE,
+        picks=(),
+        choices=(name,),
+        answers_seq=query.seq,
+    )
+
+
+def test_qice_lists_every_normal_trick_and_greys_what_is_unusable():
+    """牌名步 = 本包全部普通锦囊；此刻用不了的（【无懈可击】等）也在、但置灰。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, _ = _xunyou_play_ready(hand=(dodge,))
+    steps = engine.pending.preactivations[XUNYOU_QICE]
+    assert len(steps) == 1
+    step = steps[0]
+    assert step.kind == "option"
+    row = step.pool[0]
+    assert "无懈可击" in row.options, "牌名闭集列全，不删掉此刻不能用的"
+    assert "无懈可击" in row.disabled, "出牌阶段没有合法目标的牌名必须置灰"
+    # 奇策的选项 id 就是牌面中文名；没有另建 OPTION_LABELS。
+    assert "无中生有" in row.options and "无中生有" not in row.disabled
+
+
+def test_qice_uses_all_hand_cards_for_the_chosen_trick_and_is_once_per_phase():
+    """真询问链：牌名步 → 提交 → （无中）空窗 → 使用 → 回到出牌阶段后不再出现。"""
+    dodge = cards_of_type(PACK, "dodge")[0]
+    engine, players = _xunyou_play_ready(hand=(dodge,))
+    play_phase = engine.pending
+    before = tuple(engine.state.player(0).hand)
+    assert before, "构造局面在出牌阶段至少有牌"
+    engine.submit(_qice_act(play_phase, "无中生有"))
+
+    # 无中生有会先开无懈窗口；此时所有手牌已被当作来源压进处理区。
+    _advance(
+        engine,
+        players,
+        lambda e: e.pending is not None and e.pending.kind == QueryKind.RESPOND,
+    )
+    assert not engine.state.player(0).hand, "奇策把**所有**手牌当成了这张锦囊"
+    assert all(card_id in engine.state.processing for card_id in before)
+
+    # 递完无懈窗口后，【无中生有】结算摸两张，再回到同一个出牌阶段。
+    _advance(
+        engine,
+        players,
+        lambda e: e.pending is not None
+        and e.pending.kind == QueryKind.PLAY_PHASE
+        and e.pending.actor == 0
+        and e.pending.seq > play_phase.seq,
+    )
+    assert len(engine.state.player(0).hand) == 2, "无中生有摸了 2 张"
+    assert XUNYOU_QICE not in (engine.pending.preactivations or {}), "出牌阶段限一次"
+
+
+def test_qice_asks_for_a_target_when_more_than_one_is_legal():
+    """单目标奇策：有三名合法目标时由玩家点场上武将（真实 SELECT_OPTION 链）。"""
+    ids = tuple(cards_of_type(PACK, kind)[0] for kind in ("dodge", "slash", "peach", "dismantlement"))
+    engine, players = _xunyou_play_ready(
+        hand=(ids[0],),
+        other_hands=tuple((card_id,) for card_id in ids[1:]),
+        identities=(Identity.LORD, Identity.REBEL, Identity.REBEL, Identity.REBEL),
+        player_count=4,
+    )
+    engine.submit(_qice_act(engine.pending, "过河拆桥"))
+    _advance(
+        engine,
+        players,
+        lambda e: e.pending is not None
+        and e.pending.kind == QueryKind.SELECT_OPTION
+        and getattr(e.pending, "skill_id", None) == f"{XUNYOU_QICE}:target",
+    )
+    query = engine.pending
+    assert tuple(query.options) == ("seat:1", "seat:2", "seat:3")
+    # 点一名合法目标即提交，随后进入这张【过河拆桥】的无懈窗口。
+    engine.submit(SelectOption(choice="seat:1", answers_seq=query.seq))
+    _advance(
+        engine,
+        players,
+        lambda e: e.pending is not None and e.pending.kind == QueryKind.RESPOND,
+    )
+
+
+def _zhiyu_damage_ready(*, hand, source_hand, draw_card):
+    """座位 0 = 荀攸受到座位 1 的 1 点伤害；到【智愚】的「是否发动」询问即停。"""
+    used = tuple(hand) + tuple(source_hand) + (draw_card,)
+    deck = (draw_card,) + tuple(
+        card_id for card_id in deck_excluding(PACK, *used) if card_id != draw_card
+    )
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero=XUNYOU, hp=3, hp_max=3, hand=tuple(hand)),
+            SeatSpec(hand=tuple(source_hand)),
+        ],
+        deck=deck,
+        turn_seat=0,
+        phase=Phase.PLAY,
+        rule_config=RuleConfig(player_count=2),
+    )
+    engine = Engine.from_state(state, seed=7)
+    players = [Scripted(), Scripted()]
+    engine.push_frame(
+        FrameKind.DAMAGE,
+        {
+            "source": 1,
+            "targets": (0,),
+            "card": None,
+            "use_timing": Timing.PHASE_PLAY_IDLE,
+            "target": 0,
+            "channel": None,
+            "nature": "NORMAL",
+            "chain": False,
+            "amount": 1,
+        },
+        timing=Timing.DAMAGE_DEAL,
+    )
+    _advance(
+        engine,
+        players,
+        lambda e: e.pending is not None
+        and e.pending.kind == QueryKind.SKILL_ACTIVATION
+        and e.pending.skill_id == ZHIYU,
+    )
+    return engine, players
+
+
+def test_zhiyu_draws_reveals_and_makes_the_source_discard_when_colors_match():
+    """同色：摸一张 + 一次展示全部手牌（含新摸的那张）→ 伤害来源选一张自己的手牌弃置。"""
+    peaches = cards_of_type(PACK, "peach")
+    hand = tuple(peaches[:2])
+    draw_card = peaches[2]
+    source_card = cards_of_type(PACK, "slash")[0]
+    engine, players = _zhiyu_damage_ready(
+        hand=hand, source_hand=(source_card,), draw_card=draw_card
+    )
+    engine.submit(_bare(engine.pending, ZHIYU))
+    _advance(
+        engine,
+        players,
+        lambda e: e.pending is not None
+        and e.pending.kind == QueryKind.SELECT_CARDS
+        and e.pending.actor == 1,
+    )
+    query = engine.pending
+    assert query.skill_id == ZHIYU
+    assert draw_card in engine.state.player(0).hand
+    assert set(engine.state.player(0).hand) == {*hand, draw_card}
+
+    reveals = [
+        card.card_id
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "show"
+        for card in record.cards
+    ]
+    assert set(reveals) == {*hand, draw_card}, "展示所有手牌是一批、在摸牌之后"
+
+    engine.submit(_pick_card(query, source_card))
+    _advance(
+        engine,
+        players,
+        lambda e: e.pending is not None and e.pending.kind == QueryKind.PLAY_PHASE,
+    )
+    assert not engine.state.player(1).hand, "伤害来源弃掉了那张手牌"
+    assert source_card in engine.state.discard
+
+
+def test_zhiyu_does_not_ask_for_a_discard_when_hand_colors_differ():
+    """颜色不全同：仍展示全部手牌，但不触发来源弃牌。"""
+    all_cards = range(len(PACK.deck.cards))
+    red = next(
+        card_id
+        for card_id in all_cards
+        if color_of_suit(PACK.deck.cards[card_id].suit) is Color.RED
+    )
+    black = next(
+        card_id
+        for card_id in all_cards
+        if color_of_suit(PACK.deck.cards[card_id].suit) is Color.BLACK
+    )
+    draw_card = next(
+        card_id
+        for card_id in all_cards
+        if card_id not in {red, black}
+        and color_of_suit(PACK.deck.cards[card_id].suit) is Color.RED
+    )
+    source_card = next(
+        card_id for card_id in all_cards if card_id not in {red, black, draw_card}
+    )
+    hand = (red, black)
+    engine, players = _zhiyu_damage_ready(
+        hand=hand, source_hand=(source_card,), draw_card=draw_card
+    )
+    engine.submit(_bare(engine.pending, ZHIYU))
+    _advance(
+        engine,
+        players,
+        lambda e: e.pending is not None and e.pending.kind == QueryKind.PLAY_PHASE,
+    )
+    assert {red, black, draw_card} <= set(engine.state.player(0).hand)
+    assert engine.state.player(1).hand == [source_card]
+    assert not any(
+        query.kind == QueryKind.SELECT_CARDS
+        for query in players[1].queries
+    ), "颜色不全同 ⇒ 不向伤害来源要牌"
+    reveals = [
+        card.card_id
+        for record in engine.records
+        if record.kind == "delta" and record.delta_type == "show"
+        for card in record.cards
+    ]
+    assert set(reveals) == {red, black, draw_card}
+
+
+
+def test_xunyou_descriptions_portrait_and_voices_are_present():
+    """文案 / 立绘 / 语音都已落仓；荀攸**没有胜利语音**，阵亡只有一条。"""
+    descriptions = json.loads(DESCRIPTIONS_PATH.read_text(encoding="utf-8"))["skills"]
+    for skill_id in (XUNYOU_QICE, ZHIYU):
+        assert skill_id in descriptions, f"descriptions.json 缺 {skill_id}"
+    assert (PORTRAIT_DIR / "荀攸.jpg").is_file(), "立绘：形象.jpg → 荀攸/荀攸/荀攸.jpg"
+    for skill, count in {"奇策": 2, "智愚": 2, "阵亡": 1}.items():
+        files = sorted((PORTRAIT_DIR / "voice" / skill).glob("*.mp3"))
+        assert len(files) == count, f"{skill} 语音应有 {count} 条，实得 {files}"
+        assert all(path.name.startswith(f"荀攸_{skill}_") for path in files)
