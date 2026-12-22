@@ -95,6 +95,7 @@ from .state import (
     BattleSpec,
     EventSpec,
     Id,
+    MAX_RELICS,
     NodeStatus,
     Pending,
     PendingSpec,
@@ -518,7 +519,8 @@ def compile_battle(
     技能整条不参与编译。
 
     :raises ScriptError: 房间没有 ``battle`` 载荷 / run 已经在某个节点里 / 引用的模板、
-        技能池、全局技能不在快照里 / 模板技能超过每座位上限 / 缩放越过加成上界。
+        技能池、全局技能不在快照里 / 模板技能超过每座位上限 / **按座去重后**技能或遗物
+        仍超过每座上限 / 缩放越过加成上界。
     """
     battle = room.battle
     if battle is None:
@@ -637,8 +639,8 @@ def compile_battle(
         battle=battle, library=library, script=script, run=run
     ):
         # `grant` = **该阵营每个座位各一条**（ADR-035）：追加在该座位已有的技能之后，
-        # 与模板技能 / 兵的技能走同一条 `grants` 通道；预算与去重由 `PveConfig` 的校验矩阵
-        # 复核（"与 grants 同一条校验"，这里不另抄一份上限）。
+        # 与模板技能 / 兵的技能走同一条 `grants` 通道。整座去重（与出战槽 / 模板 / 兵技能
+        # 撞同 id ⇒ 只留先出现的那条）与去重后的上限复核都在 :func:`_grants` 那一处。
         for seat_index in _sides_for(granted.side, identities):
             global_grants[seat_index].append(granted.skill)
 
@@ -671,7 +673,8 @@ def _merge_skill_ids(*groups: Sequence[str]) -> tuple[str, ...]:
     """按次序拼接技能 id、**按 id 去重**（保留首次出现的位置）。
 
     兵座 = 兵自己的技能 + 兵法槽里的技能：两处可能撞同一条（升级给过、玩家又把它放进兵法槽），
-    而 header 拒同座同 id 两次。去重在这里做，比让 ``PveConfig`` 抛裸 ValueError 更接近现场。
+    而 header 拒同座同 id 两次。这里先本位收口（超限时能给出带「兵 / 兵法槽」的专门文案）；
+    跨来源（含全局授予）的整座去重与上限复核在 :func:`_grants` 的同一处。
     """
     merged: list[str] = []
     for group in groups:
@@ -692,24 +695,84 @@ def _grants(
     座位 0（主角）先出战技能、再遗物、最后全局技能；其余座位先模板 / 兵技能、再全局技能
     （它们没有出战槽与遗物）。这只管**显示序与预算取舍**，不影响派发序——派发序按
     ``(载体档, skill_id, owner)`` 解析（``resolve_instances``），与这里的顺序无关。
+
+    **按座去重（票 06b）**：键 = ``(seat, id)``、**跨 kind**（与 ``PveConfig`` 的同座重复
+    判据同键），保留首次出现的位置。票 06a 起背包允许存重复技能，若不去重，header 构造期会
+    抛裸 ``ValidationError``；不同座位的同一 id 仍各保留一份（``PveConfig`` 只拒同座重复）。
+    去重之后逐座复核技能 / 遗物上限（:func:`_check_seat_grant_limits`），超限给可读拒绝。
     """
-    grants: list[SkillGrant] = [
-        SkillGrant(seat=0, kind="skill", id=skill_id) for skill_id in skills[0]
-    ]
-    grants.extend(SkillGrant(seat=0, kind="relic", id=relic) for relic in run.relics)
-    grants.extend(
-        SkillGrant(seat=0, kind="skill", id=skill_id) for skill_id in _tail(global_grants, 0)
-    )
+    grants: list[SkillGrant] = []
+    seen: set[tuple[int, str]] = set()
+
+    def add(seat: int, kind: str, skill_id: str) -> None:
+        key = (seat, skill_id)
+        if key in seen:
+            return
+        seen.add(key)
+        grants.append(SkillGrant(seat=seat, kind=kind, id=skill_id))
+
+    for skill_id in skills[0]:
+        add(0, "skill", skill_id)
+    for relic in run.relics:
+        add(0, "relic", relic)
+    for skill_id in _tail(global_grants, 0):
+        add(0, "skill", skill_id)
     for seat_index in range(1, len(skills)):
-        grants.extend(
-            SkillGrant(seat=seat_index, kind="skill", id=skill_id)
-            for skill_id in skills[seat_index]
-        )
-        grants.extend(
-            SkillGrant(seat=seat_index, kind="skill", id=skill_id)
-            for skill_id in _tail(global_grants, seat_index)
-        )
+        for skill_id in skills[seat_index]:
+            add(seat_index, "skill", skill_id)
+        for skill_id in _tail(global_grants, seat_index):
+            add(seat_index, "skill", skill_id)
+    _check_seat_grant_limits(grants)
     return tuple(grants)
+
+
+def _check_seat_grant_limits(grants: Sequence[SkillGrant]) -> None:
+    """去重之后逐座复核技能 / 遗物上限（票 06b）：超限给带 ``rule_id`` 的可读拒绝。
+
+    判据照 ``PveConfig._grants_fit_the_growth_limits`` 的矩阵（主角技能 4 / 非主角 6；
+    遗物每座 ≤6 且只授主角），但在编译这边**先报**：不让 pydantic 的长文案直接变成
+    HTTP 400。``PveConfig`` 的同座重复拒绝**不撤**——手拼 header 仍由它兜底。
+    """
+    skill_counts: dict[int, int] = {}
+    relic_counts: dict[int, int] = {}
+    for grant in grants:
+        if grant.kind == "relic":
+            if grant.seat != 0:
+                raise ScriptError(
+                    rule_id="script.compile.relic_not_principal",
+                    loc=f"seat={grant.seat}",
+                    reason=(
+                        f"遗物只能授给主角座位（0 号）：grants 里的遗物 {grant.id!r} "
+                        f"落在座位 {grant.seat}"
+                    ),
+                )
+            relic_counts[grant.seat] = relic_counts.get(grant.seat, 0) + 1
+            if relic_counts[grant.seat] > MAX_RELICS:
+                raise ScriptError(
+                    rule_id="script.compile.too_many_relics",
+                    loc=f"seat={grant.seat}",
+                    reason=(
+                        f"座位 {grant.seat} 的遗物授予 {relic_counts[grant.seat]} 件"
+                        f"超过每座遗物栏上限 {MAX_RELICS} 件"
+                    ),
+                )
+            continue
+        skill_counts[grant.seat] = skill_counts.get(grant.seat, 0) + 1
+        limit = (
+            MAX_TEMPLATE_INITIAL_SKILLS
+            if grant.seat == 0
+            else MAX_SKILL_GRANTS_PER_SEAT
+        )
+        if skill_counts[grant.seat] > limit:
+            raise ScriptError(
+                rule_id="script.compile.too_many_skills",
+                loc=f"seat={grant.seat}",
+                reason=(
+                    f"座位 {grant.seat} 的技能授予 {skill_counts[grant.seat]} 条"
+                    f"超过上限 {limit} 条（主角 {MAX_TEMPLATE_INITIAL_SKILLS} / AI 座位 "
+                    f"{MAX_SKILL_GRANTS_PER_SEAT}，去重后计数）：先腾出该座位的技能"
+                ),
+            )
 
 
 def _tail(global_grants: Sequence[Sequence[str]], seat: int) -> Sequence[str]:
