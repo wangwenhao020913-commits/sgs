@@ -5117,6 +5117,30 @@ def test_every_conditional_hook_goes_false_when_the_owner_is_someone_else() -> N
             )
 
 
+def test_the_kuanggu_distance_snapshots_are_forced_bookkeeping_hooks() -> None:
+    """票 15：两版【狂骨】的 ``DAMAGE_TAKE`` 距离快照只是簿记，不算一次发动。
+
+    快照仍要跑（写帧私有距离，供 ``DAMAGE_AFTER_DEAL`` 读），所以必须
+    ``forced=True``（``bookkeeping`` 的形状约束：强制的 handler 段）；真正的回复 / 询问段
+    不标簿记，否则连那一次发动 / 公告都会被吞掉。
+    """
+    for skill_id in ("hero.weiyan.kuanggu", "hero.jie_weiyan_mobile.kuanggu"):
+        hooks = CATALOG[skill_id].hooks
+        snapshots = [hook for hook in hooks if hook.timing is Timing.DAMAGE_TAKE]
+        assert len(snapshots) == 1, f"{skill_id} 应恰有一条 DAMAGE_TAKE 快照钩子"
+        snapshot = snapshots[0]
+        assert snapshot.forced is True, f"{skill_id} 的距离快照不问是否发动"
+        assert snapshot.bookkeeping is True, (
+            f"{skill_id} 的距离快照只写帧私有状态 ⇒ 必须声明 bookkeeping=True"
+            "（不进『先结哪一条』的面，也不写发动事实）"
+        )
+        assert snapshot.condition is not None, f"{skill_id} 的快照仍按『这次伤害由我造成』过滤"
+        deals = [hook for hook in hooks if hook.timing is Timing.DAMAGE_AFTER_DEAL]
+        assert deals and all(hook.bookkeeping is False for hook in deals), (
+            f"{skill_id} 的造伤后段是真效果，不许标成簿记"
+        )
+
+
 # ---------------------------------------------------------------------------
 # W6-01：零步技能登记成**模块级** ``SkillFlow``，且仍走旧候选路径
 # ---------------------------------------------------------------------------

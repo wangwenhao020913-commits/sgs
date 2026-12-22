@@ -862,7 +862,17 @@ def test_jie_kuanggu_asks_the_choice_again_for_the_second_point() -> None:
 
 
 def test_jie_kuanggu_snapshot_hook_never_asks() -> None:
-    """定格距离那条钩子是 ``forced=True``：距离 2 的伤害一条询问都不发。"""
+    """定格距离那条钩子是 ``forced=True`` 的纯簿记段：距离 2 的伤害一条询问都不发。"""
+    from sgs.skills import CATALOG
+
+    snapshot = next(
+        hook
+        for hook in CATALOG[JIE_KUANGGU].hooks
+        if hook.timing is Timing.DAMAGE_TAKE
+    )
+    assert snapshot.forced is True, "快照不问是否发动"
+    assert snapshot.bookkeeping is True, "快照只是帧私有簿记，不是一次【狂骨】发动"
+
     weapon = _cards("axe")[0]
     slash = _cards("slash")[0]
     engine = _kuanggu_engine(
@@ -877,6 +887,21 @@ def test_jie_kuanggu_snapshot_hook_never_asks() -> None:
     assert engine.state.player(2).hp == 3, "伤害照常结算"
     assert _asks(engine, JIE_KUANGGU) == [], "距离 2 ⇒ 条件假、连问都不问"
     assert engine.state.player(0).hp == 3
+    assert [
+        event for event in engine.skill_activations if event.skill_id == JIE_KUANGGU
+    ] == [], "快照不得写一条非墨字的发动记录"
+
+
+def test_jie_kuanggu_snapshot_adds_no_activation_when_the_skill_fires() -> None:
+    """距离 1 造成伤害：快照仍不记发动；真正的那次发动只由可选段产生。"""
+    engine = _kuanggu_engine(
+        card=SLASH, options=("kuanggu_draw",), owner_hp=3, target_hp=4
+    )
+
+    assert len(_asks(engine, JIE_KUANGGU)) == 1, "可选段照常问一次"
+    assert [
+        event for event in engine.skill_activations if event.skill_id == JIE_KUANGGU
+    ] == [], "可选发动走记录流；快照不往发动缓冲补一条"
 
 
 def test_jie_kuanggu_uses_the_distance_before_the_hp_deduction() -> None:

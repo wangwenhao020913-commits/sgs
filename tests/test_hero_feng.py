@@ -3433,6 +3433,9 @@ def test_kuanggu_recovers_one_after_dealing_damage_within_distance():
         for query in _queries(engine, QueryKind.SKILL_ACTIVATION.value)
         if query.skill_id == KUANGGU
     ], "锁定技不问是否发动"
+    assert [event.skill_id for event in engine.skill_activations] == [KUANGGU], (
+        "距离快照不进发动缓冲 ⇒ 一次伤害只记真正回复的那一条"
+    )
 
 
 def test_kuanggu_recovery_goes_through_a_recover_frame():
@@ -3513,6 +3516,10 @@ def test_kuanggu_triggers_once_per_damage_point():
     assert [
         (change.before, change.after) for change in _kuanggu_hp_changes(engine, 0)
     ] == [(2, 3), (3, 4)], "两帧逐点各一次，不是一次回复 2 点"
+    assert [event.skill_id for event in engine.skill_activations] == [
+        KUANGGU,
+        KUANGGU,
+    ], "2 点伤害逐点各一条发动，距离快照不再额外补一条"
 
 
 def test_kuanggu_still_recovers_when_the_lethal_damage_kills_a_character_within_distance():
@@ -3671,6 +3678,9 @@ def test_kuanggu_does_not_recover_when_ice_sword_prevents_the_damage():
     assert state.player(0).hp == 3, "狂骨不回复（造成伤害后不派发）"
     assert _kuanggu_hp_changes(engine, 0) == [], "魏延一条回复体力 delta 都没有"
     assert Timing.RECOVER_VALUE not in _kuanggu_timings(engine), "也不压回复帧"
+    assert [
+        event for event in engine.skill_activations if event.skill_id == KUANGGU
+    ] == [], "伤害被防止 ⇒ 连快照也不算一次【狂骨】发动"
 
 
 # ---------------------------------------------------------------------------
