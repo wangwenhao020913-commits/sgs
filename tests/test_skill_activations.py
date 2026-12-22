@@ -11,12 +11,24 @@
 
 from __future__ import annotations
 
+from sgs.data import load_content_pack
 from sgs.engine.game import Engine, SkillActivation
 from sgs.resolution import Frame
 from sgs.skills import CATALOG
 from sgs.skills.ink_announce import INK_FORCED, forced_ink
+from sgs.state import Phase
 from sgs.state.models import FrameKind
 from sgs.timing import Timing
+
+from support import (
+    PassPlayer,
+    SeatSpec,
+    build_state,
+    cards_of_type,
+    deck_excluding,
+    ran_timing,
+    run_queries,
+)
 
 
 def test_every_ink_forced_id_exists_in_catalog():
@@ -370,3 +382,72 @@ def test_no_awakening_skill_is_silent() -> None:
     assert len(skills) >= 12, f"数据侧只枚举到 {len(skills)} 条觉醒技 ⇒ 枚举本身坏了"
     silent = [f"{skill_id}（{name}）" for skill_id, name in skills if not _speaks(skill_id)]
     assert silent == [], f"这些觉醒技一条事件都不产（亮字名单与 effect 公告都没有）：{silent}"
+
+
+# ---------------------------------------------------------------------------
+# bug-batch-2026q6 票 15：【狂骨】的距离快照不是一次发动
+# ---------------------------------------------------------------------------
+"""标准【狂骨】有两条时机钩子：``DAMAGE_TAKE`` 的距离快照（只写帧私有键）与
+``DAMAGE_AFTER_DEAL`` 的逐点回复。快照漏了 ``bookkeeping=True`` 时，锁定技 + 亮字名单
+会让它和真正的回复各记一条 ``skill_activations`` ⇒ 一次伤害播报两遍。
+
+这里的基线钉**引擎发动缓冲**（表现层唯一入口）的条数：一次 1 点伤害恰好一条、2 点伤害
+逐点各一条；快照不得再补一条。既有行为断言（回复、距离取值时点）仍在
+``test_hero_feng.py`` / ``test_hero_jie_feng.py``。
+"""
+
+_KUANGGU = "hero.weiyan.kuanggu"
+
+
+def _kuanggu_damage_engine(*, two_points: bool = False):
+    """标准魏延对 1 号位造成 1 / 2 点伤害；目标无防御牌，跑到这张牌的使用链结束。"""
+    if two_points:
+        pack = load_content_pack(deck_profile="standard_ex_160")
+        scimitar = cards_of_type(pack, "ancient_scimitar")[0]
+        slash = cards_of_type(pack, "slash")[0]
+        seats = [
+            SeatSpec(hero="weiyan", hp=2, equip=(scimitar,), hand=(slash,)),
+            SeatSpec(hp=4),
+        ]
+        used = (slash, scimitar)
+    else:
+        pack = load_content_pack()
+        slash = cards_of_type(pack, "slash")[0]
+        seats = [SeatSpec(hero="weiyan", hp=3, hand=(slash,)), SeatSpec(hp=4)]
+        used = (slash,)
+    state = build_state(
+        pack=pack,
+        seats=seats,
+        deck=deck_excluding(pack, *used),
+        turn_seat=0,
+        phase=Phase.PLAY,
+    )
+    engine = Engine.from_state(state, seed=17)
+    engine.start_use(state.card(slash), source=0, targets=(1,))
+    run_queries(
+        engine,
+        [PassPlayer(), PassPlayer()],
+        lambda current: not current.stack and ran_timing(current, Timing.DAMAGE_END),
+    )
+    return engine, state
+
+
+def test_kuanggu_one_damage_point_records_exactly_one_activation():
+    """1 点伤害 ⇒ 只有真正回复的那一条发动；距离快照不再多记一条。"""
+    engine, state = _kuanggu_damage_engine()
+
+    assert state.player(0).hp == 4, "前提：狂骨确实回复了 1 点体力"
+    assert [(event.skill_id, bool(event.ink)) for event in engine.skill_activations] == [
+        (_KUANGGU, True)
+    ], f"一次伤害只该有一条【狂骨】发动（墨字）：{engine.skill_activations}"
+
+
+def test_kuanggu_two_damage_points_record_one_activation_per_point():
+    """2 点伤害 ⇒ 逐点各一条，共两条；快照不按点各多出一条。"""
+    engine, state = _kuanggu_damage_engine(two_points=True)
+
+    assert state.player(1).hp == 2, "前提：古锭刀对空手目标造 2 点伤害"
+    assert [(event.skill_id, bool(event.ink)) for event in engine.skill_activations] == [
+        (_KUANGGU, True),
+        (_KUANGGU, True),
+    ], f"两点伤害该各有且仅有一条【狂骨】回复发动：{engine.skill_activations}"

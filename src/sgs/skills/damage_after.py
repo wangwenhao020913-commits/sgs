@@ -1765,8 +1765,17 @@ KUANGGU_DEF = SkillDef(
     carrier=CarrierKind.HERO,
     skill_type=SkillType.NORMAL,
     hooks=(
-        # ① 扣减体力前定格距离（不问、只写帧私有键）。
-        Hook(Timing.DAMAGE_TAKE, handler=_kuanggu_snapshot, condition=_kuanggu_deals),
+        # ① 扣减体力前定格距离（不问、只写帧私有键）⇒ 纯簿记段：照链序静默跑，
+        # 不算一次【狂骨】发动，也不进「先结哪一条」的面。本技能在亮字名单里；
+        # 不标 bookkeeping 时，锁定技的强制段会把这条只写帧私有键的快照也记成一次
+        # 发动，与 ② 的回复各播一次（票 15）。
+        Hook(
+            Timing.DAMAGE_TAKE,
+            handler=_kuanggu_snapshot,
+            condition=_kuanggu_deals,
+            forced=True,
+            bookkeeping=True,
+        ),
         # ② 造成伤害后逐点回复（条件读 ① 的快照）。
         Hook(
             Timing.DAMAGE_AFTER_DEAL,
@@ -2073,12 +2082,14 @@ JIE_KUANGGU_MOBILE_DEF = SkillDef(
     carrier=CarrierKind.HERO,
     skill_type=SkillType.NORMAL,
     hooks=(
-        # ① 扣减体力前定格距离（记账、**不问** ⇒ `forced=True`）。
+        # ① 扣减体力前定格距离（记账、**不问** ⇒ `forced=True`）；纯簿记段 ⇒ `bookkeeping=True`，
+        # 照链序静默跑、不写发动记录、不进「先结哪一条」的面（与标版同姿态，票 15）。
         Hook(
             Timing.DAMAGE_TAKE,
             handler=_jie_kuanggu_mobile_snapshot,
             condition=_kuanggu_deals,
             forced=True,
+            bookkeeping=True,
         ),
         # ② 造成伤害后逐点问「是否发动」→ 发动后逐点问「选择一项」。
         Hook(
