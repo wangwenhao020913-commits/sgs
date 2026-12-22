@@ -3117,6 +3117,13 @@ _OPTION_VALUES: Mapping[str, float] = MappingProxyType(
         "2 点": 2.0,
         "3 点": 3.0,
         "4 点": 2.4,
+        # bingshi-qi-dengai 票 01：势邓艾【屯田】② 的 X 可能超过 4（蓄力点上限会涨）。
+        # 屯田在 `_score_select_option` 有专属分支现算；这里补共享表只为让 >4 的档位有
+        # 登记（【肆恣】/【义从】的上限 4，不读这几档）。
+        "5 点": 4.0,
+        "6 点": 4.2,
+        "7 点": 4.4,
+        "8 点": 4.6,
         # mou-gongsunzan 票 01：谋公孙瓒【义从】① 的两项 / 【趫猛】的两项。
         #
         # 【义从】两项**都是净收益**（距离那半 + X 张可当手牌用的「扈」），差别只在防守 / 进攻
@@ -3771,6 +3778,9 @@ _HOSTILE_SEAT_STEPS = (
     # 界吕布【利驭】的"受伤者指定决斗目标"也用全限定前缀（决定者是受伤者，他自己选）。
     "chuli:",
     "shizhan:",
+    # bingshi-qi-dengai 票 01：势邓艾【急袭】的目标步（本回合成为过你牌目标、且是顺手牵羊
+    # 合法目标的角色）⇒ 选敌人；不登记会落进「帮盟友」。
+    "hero.shi_dengai.jixi:",
     "hero.jie_lvbu.liyu:",
     # sp1-fuwan-dingfeng 票 02：丁奉【短兵】的座位步选的是**额外挨一刀的人** ⇒ 选敌人；
     # 【奋迅】的目标步同理（把距离压到 1 是为了够着他）。
@@ -4111,6 +4121,27 @@ def _mo_guanyu_duqin_option_value(
     return ("毒侵：失 1 体得 1 凶", value)
 
 
+def _shi_dengai_tuntian_point_value(query: Query, choice: str) -> float:
+    """【屯田】② 的 X 档估值（bingshi-qi-dengai 票 01）：每点换一张红桃，3/5/7 过【凿险】门槛。"""
+    try:
+        amount = int(str(choice).removesuffix(" 点"))
+    except ValueError:
+        return 0.0
+    if amount <= 0:
+        return 0.0
+    total = Score()
+    total.add("红桃牌", float(amount))
+    total.add("蓄力点代价", -_SIZI_AI_POINT_COST * float(amount))
+    discard = {card.name for card in query.view.discard}
+    if amount >= 3 and "无中生有" in discard:
+        total.add("凿险奖励", 2.2)
+    if amount >= 5 and "无懈可击" in discard:
+        total.add("凿险奖励", 1.6)
+    if amount >= 7 and "五谷丰登" in discard:
+        total.add("凿险奖励", 1.8)
+    return total.finish()
+
+
 def _score_select_option(query: Query, action: Action) -> float:
     """``SELECT_OPTION``：座位步按敌我估值、其余按特征表贪心；未知选项一律 0。
 
@@ -4138,6 +4169,12 @@ def _score_select_option(query: Query, action: Action) -> float:
     ):
         item_name, item_value = _mo_guanyu_duqin_option_value(query, action.choice)
         return _item_score(item_name, item_value)
+    if str(getattr(query, "skill_id", "") or "").startswith(
+        "hero.shi_dengai.tuntian:amount"
+    ):
+        return _item_score(
+            "屯田：X 点", _shi_dengai_tuntian_point_value(query, action.choice)
+        )
     registered = _OPTION_VALUES.get(action.choice)
     if registered is not None:
         return _item_score("登记过的选项", _option_value(query, action.choice))
@@ -6215,6 +6252,52 @@ def _score_sizi(query: Query, action: Action, view: PlayerView) -> float:
     return total.finish()
 
 
+def _score_shi_dengai_tuntian(query: Query, action: Action, view: PlayerView) -> float:
+    """势邓艾【屯田】（bingshi-qi-dengai 票 01）：**形状档**——只回答"点不点技能按钮"。
+
+    A 族主动（零步流水线）的骨架候选按本值入选；真正的 X 由
+    ``_shi_dengai_tuntian_point_value``（``_score_select_option`` 的专属分支）按
+    ``charge_points`` / 弃牌堆里的三张关键牌现算。这里只要求 `points > 0` 时为正：
+    至少 1 点换 1 张红桃牌（自用 / 给盟友），且 3/5/7 门槛可能触发【凿险】。
+    """
+    assert isinstance(action, ActivateSkill)
+    del query
+    me = next((player for player in view.players if player.seat == view.seat), None)
+    if me is None or not me.alive:
+        return _item_score("读不到自己（保守）", _UNKNOWN_SKILL_VALUE)
+    if int(me.charge_points) <= 0:
+        return _item_score("没有蓄力点（付不起）", _UNKNOWN_SKILL_VALUE)
+    if view.turn_seat is not None and int(view.turn_seat) != int(view.seat):
+        return _item_score("不是自己的出牌阶段", _UNKNOWN_SKILL_VALUE)
+    total = Score()
+    total.add("红桃牌", 1.0)
+    total.add("蓄力点代价", -_SIZI_AI_POINT_COST)
+    return total.finish()
+
+
+def _score_shi_dengai_jixi(query: Query, action: Action, view: PlayerView) -> float:
+    """势邓艾【急袭】（bingshi-qi-dengai 票 01）：**形状档**——按当前回合角色的敌我关系。
+
+    ``TURN_END`` 的非锁定触发只问"是否发动"；目标选择（座位多选）由
+    ``_HOSTILE_SEAT_STEPS`` 的 ``hero.shi_dengai.jixi:`` 前缀按敌人估值。这里估的是
+    "弃当前回合角色一张牌"的代价 / 收益：敌人回合 = 拆敌人一张（正），盟友回合 = 拆盟友
+    一张（负）。不读隐藏手牌（只有张数 / 公开装备）。
+    """
+    assert isinstance(action, ActivateSkill)
+    del query
+    turn = view.turn_seat
+    if turn is None:
+        return _item_score("读不到当前回合（保守）", _UNKNOWN_SKILL_VALUE)
+    turn_seat = int(turn)
+    if not 0 <= turn_seat < len(view.players) or not view.players[turn_seat].alive:
+        return _item_score("当前回合角色不在场（保守）", _UNKNOWN_SKILL_VALUE)
+    enemy, ally = _identity_relation(view, turn_seat)
+    total = Score()
+    total.add("顺手牵羊收益", 2.0)
+    total.add("弃牌代价", -1.0 * (ally - enemy))
+    return total.finish()
+
+
 SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]] = {
     # SP武将组5（sp5-mayunlu-panjun 票 01 / 02）：马术 / 公清是锁定技（没有「是否发动」，
     # 按纪律写 0.0 + 说明）；凤魄 / 观微按收益给正分。
@@ -7983,6 +8066,25 @@ SKILL_VALUES: dict[str, tuple[Callable[[Query, Action, PlayerView], float], str]
         "每个回合末摸两张且本回合用杀者各失 1 点；X 大于体力时再逼无人用杀的一方失 1 点。"
         "读 `charge_points` / `hp` / `hp_max` / `turn_seat`（形状档，不是常量档 ⇒ 键表里读到 "
         "`unregistered_anchor()`）",
+    ),
+    # bingshi-qi-dengai 票 01：势邓艾【屯田】/【凿险】/【急袭】。
+    "hero.shi_dengai.tuntian": (
+        _score_shi_dengai_tuntian,
+        "蓄力技（0/0）：①失去非伤害类牌 +1 点；②出牌阶段消耗任意点，令至多等量名角色各得"
+        "一张红桃；③满则摸 1 且上限 +1。形状档：只读 `charge_points` / `turn_seat`；X 由 "
+        "`_score_select_option` 的屯田专属分支按弃牌堆里的三张关键牌估（形状档 ⇒ "
+        "`unregistered_anchor()`）",
+    ),
+    "hero.shi_dengai.zaoxian": (
+        _constant(0.0),
+        "锁定技：消耗蓄力点时自动触发（无「是否发动」询问）；获得牌的价值烘进屯田的"
+        "「凿险奖励」项（`_score_select_option` 的屯田分支）",
+    ),
+    "hero.shi_dengai.jixi": (
+        _score_shi_dengai_jixi,
+        "TURN_END 触发：弃当前回合角色一张牌 + 选本回合你牌目标中的合法角色，视为使用一张"
+        "多目标无距离【顺手牵羊】。形状档：读 `turn_seat` 与当前回合角色的敌我关系；"
+        "目标步由 `_HOSTILE_SEAT_STEPS` 的 `hero.shi_dengai.jixi:` 估值",
     ),
     # 兵势篇-势包·势钟会【迂难】（bingshi-shi-zhonghui 票 11）：**觉醒技强制发动**、
     # 不出"是否发动"询问 ⇒ 与【自立】/【天翊】同姿态的常量档；条目只满足三向同步

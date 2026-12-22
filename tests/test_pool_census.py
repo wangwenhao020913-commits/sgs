@@ -591,6 +591,8 @@ EXPECTED_PACK_ORDER: tuple[str, ...] = (
     # yijiang-2015-caorui 票 01：一将成名-2015（曹叡【恢拓】【明鉴】【兴衰】）——同样追加在
     # **末位**（既有包的并集位置不变 ⇒ 固定种子配将结果与金录像不动）。
     "yijiang_2015",
+    # bingshi-qi-dengai 票 01：兵势篇-奇包（势邓艾）——同样追加在**末位**。
+    "bingshi_qi",
 )
 """扩展武将包的**装载序快照**（`sgs.data.loader:HERO_SUPPLEMENT_PACK_IDS`，全仓唯一一处）。
 

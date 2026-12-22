@@ -258,6 +258,8 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
     yijiang_2013 = load_heroes("yijiang_2013")
     # bingshi-shi-zhonghui 票 12：兵势篇-势包（势钟会）——08 建包、12 启用。
     bingshi_shi = load_heroes("bingshi_shi")
+    # bingshi-qi-dengai 票 01：兵势篇-奇包（势邓艾）——新包。
+    bingshi_qi = load_heroes("bingshi_qi")
     # xing-ganning 票 03：将星独具武将组2（星甘宁）——新包。
     jiangxing = load_heroes("jiangxing")
     # yijiang-2015-caorui 票 01：一将成名-2015（曹叡）——新包。
@@ -357,6 +359,9 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
             # yijiang-2015-caorui 票 01：一将成名-2015（曹叡）同样追加在**末尾**——新真名
             # 「曹叡」⇒ 启用版本 +1、真名 +1。
             yijiang_2015,
+            # bingshi-qi-dengai 票 01：兵势篇-奇包（势邓艾）同样追加在**末尾**——真名
+            # 「邓艾」已在池 ⇒ 启用版本 +1、真名不变。
+            bingshi_qi,
         )
         for hero in table.heroes
         if hero.enabled
@@ -403,7 +408,7 @@ def test_the_default_enabled_pool_is_the_union_of_standard_and_jie_versions():
     # 票 03：界姜维（真名「姜维」已在池）⇒ 177 → 178；
     # 票 04：界左慈（真名「左慈」已在池）⇒ 178 → 179。
     # yijiang-2015-caorui 票 01：一将成名-2015·曹叡（新真名「曹叡」）⇒ 180 → 181。
-    assert len(expected) == 181
+    assert len(expected) == 182
     assert "jie_caoren_mobile" in expected, "移动版与 OL 系列**版本并存**、同进默认池"
     assert "jie_guanyu" in expected and "guanyu" in expected
     assert "huangzhong" in expected, "风包武将也进默认池（票 03）"
@@ -488,7 +493,7 @@ def test_every_enabled_hero_is_dealable_from_the_default_pool():
     # sp8-luzhi 票 01 加鲁芝 / jie-huo-pangde 票 01 加界庞德移动版 ⇒ 166 → 168。
     # jie-huo-yanliang 票 01 加界颜良文丑移动版（真名「颜良文丑」已在池）⇒ 168 → 169。
     ids = enabled_hero_ids()
-    assert len(ids) == 181
+    assert len(ids) == 182
 
     for hero_id in ids:
         heroes = _heroes_of(

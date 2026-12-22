@@ -7739,3 +7739,45 @@ def test_huituo_ai_accepts_the_damage_after_activation() -> None:
     assert isinstance(action, ActivateSkill) and action.skill_id == HUITUO_SKILL, (
         f"无代价的【恢拓】应当发动；实得 {action!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# bingshi-qi-dengai 票 01：势邓艾【屯田】的"别犯蠢"
+#
+# 3 点蓄力 + 弃牌堆有【无中生有】⇒ 一次花 3 点：3 张红桃 + 过【凿险】3 点门槛拿无中。
+# 花 1/2 点拿不到无中，花 3 点以上没有额外门槛，所以 X 应选「3 点」。
+# ---------------------------------------------------------------------------
+
+
+def test_tuntian_ai_spends_at_least_three_when_the_three_threshold_is_live():
+    """3 点蓄力 + 弃牌堆有【无中生有】⇒ AI 点【屯田】并至少花 3 点（3 或 4 都过门槛）。"""
+    ex_nihilo = cards_of_type(PACK, "ex_nihilo")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="shi_dengai", hp=4, hp_max=4), SeatSpec()],
+        deck=deck_excluding(PACK, ex_nihilo),
+        discard=(ex_nihilo,),
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=11)
+    engine._step()  # GAME_START（0/0 的池在这里播种）
+    state.player(0).charge_points = 3
+    state.player(0).charge_cap_bonus = 3
+    ai = HeuristicPlayer(ai_stream(11, 0))
+
+    def stop(current) -> bool:
+        pending = current.pending
+        return (
+            pending is not None
+            and pending.kind == QueryKind.SELECT_OPTION
+            and getattr(pending, "skill_id", "") == "hero.shi_dengai.tuntian:amount"
+        )
+
+    run_queries(engine, [ai, PassPlayer()], stop)
+    query = engine.pending
+    assert query is not None, "AI 该点开【屯田】并走到 X 那一问"
+    action = ai.respond(query)
+    assert isinstance(action, SelectOption), f"X 那一问该答一个选项，实得 {action!r}"
+    assert int(str(action.choice).removesuffix(" 点")) >= 3, (
+        f"3 点 + 无中门槛 ⇒ 至少花 3 点，实得 {action.choice!r}"
+    )

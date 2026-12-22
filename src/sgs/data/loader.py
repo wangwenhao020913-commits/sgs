@@ -197,6 +197,9 @@ HERO_SUPPLEMENT_PACK_IDS: tuple[str, ...] = (
     # **新包**，同样追加在**末位** ⇒ 既有包的并集位置不变、固定种子配将结果不动
     # （同 sp1 / sp3 / yijiang_2013 的先例）。
     "yijiang_2015",
+    # bingshi-qi-dengai 票 01：兵势篇-奇包的**新包**（势邓艾）。同样追加在**末位** ⇒
+    # 既有包的并集位置不变、固定种子配将结果不动（同 sp1 / bingshi_jie / bingshi_shi 的先例）。
+    "bingshi_qi",
 )
 """与内容包表并行装载的**扩展武将包**（M6 票 04：界标准独立成一份数据）。
 

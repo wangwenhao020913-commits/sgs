@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "pack_id": "bingshi_qi",
+  "heroes": [
+    {
+      "id": "shi_dengai",
+      "name": "势邓艾",
+      "true_name": "邓艾",
+      "kingdom": "wei",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "bingshi-qi",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "tuntian",
+          "name": "屯田",
+          "skill_type": "NORMAL",
+          "charge": {
+            "x": 0,
+            "y": 0,
+            "cost": 1
+          }
+        },
+        {
+          "id": "zaoxian",
+          "name": "凿险",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "jixi",
+          "name": "急袭",
+          "skill_type": "NORMAL"
+        }
+      ]
+    }
+  ]
+}

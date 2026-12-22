@@ -189,6 +189,15 @@ BINGSHI_SHI_ENABLED = tuple(
 )
 """**兵势篇-势包**的启用名册（票 12 启用后 = 势钟会一名）。"""
 
+BINGSHI_QI_HEROES = load_heroes("bingshi_qi")
+"""**兵势篇-奇包**那一份（bingshi-qi-dengai 票 01 起）：独立系列包，版本字段
+``bingshi-qi``、显示名用系列前缀「势邓艾」（真名邓艾，与标准 / 界邓艾版本并存）。"""
+
+BINGSHI_QI_ENABLED = tuple(
+    hero.id for hero in BINGSHI_QI_HEROES.heroes if hero.enabled
+)
+"""**兵势篇-奇包**的启用名册（势邓艾一名）。"""
+
 JIANGXING_HEROES = load_heroes("jiangxing")
 """**将星独具武将组2** 那一份（xing-ganning 票 03 起）：独立系列包，版本字段 ``jiangxing``、
 显示名不带版本后缀（星甘宁，真名甘宁——与标准 / 界甘宁版本并存）。"""
@@ -548,9 +557,10 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # ⇒ 415 → 416；装备 22 / 武将技 374 都不变（鸷烈境同时从 MARKER 改载体为 REALM）。
     # doudizhu 票 07：地主专属的两条模式规则技能（飞扬 / 跋扈，`carrier = MODE`，不在武将
     # 那半）⇒ 421 → 423；装备 22 / 武将技 377 都不变。
-    assert len(CATALOG) == 423
+    # bingshi-qi-dengai 票 01：势邓艾三条 ⇒ 423 → 426；武将那半 377 → 380。
+    assert len(CATALOG) == 426
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 377
+    assert len(heroes) == 380
     assert len([d for d in CATALOG.values() if d.carrier.value == "MODE"]) == 2
 
 
@@ -617,6 +627,8 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
             JIE_YIJIANG_2012_HEROES,
             # bingshi-shi-zhonghui 票 12：势包·势钟会启用后进默认池（四条技能）。
             BINGSHI_SHI_HEROES,
+            # bingshi-qi-dengai 票 01：兵势篇-奇包·势邓艾（屯田 / 凿险 / 急袭）。
+            BINGSHI_QI_HEROES,
             # xing-ganning 票 03：将星独具武将组2·星甘宁（两条技能）。
             JIANGXING_HEROES,
             # mo-caozhi 票 01：魔势力·魔曹植（维清 / 式微 / 黍离）。
@@ -668,7 +680,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # jie-shan-batch 票 01：界蔡文姬两条 ⇒ 360 → 362；票 02：界邓艾三条 ⇒ 362 → 365；
     # 票 03：界姜维三条 ⇒ 365 → 368；票 04：界左慈两条 ⇒ 368 → 370。
     # mo-guanyu 票 01 / 03：魔·关羽四条 ⇒ 370 → 374。
-    assert len(expected) == 377
+    assert len(expected) == 380
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -719,6 +731,8 @@ def test_every_hero_skill_id_is_fully_qualified():
         | set(JIE_YIJIANG_2012_ENABLED)
         # bingshi-shi-zhonghui 票 12：势包·势钟会启用（四条技能的武将 id 必须进这份名册）。
         | set(BINGSHI_SHI_ENABLED)
+        # bingshi-qi-dengai 票 01：兵势篇-奇包·势邓艾。
+        | set(BINGSHI_QI_ENABLED)
         # xing-ganning 票 03：将星独具武将组2·星甘宁。
         | set(JIANGXING_ENABLED)
         # mo-caozhi 票 01：魔势力·魔曹植。
@@ -1778,6 +1792,10 @@ SKILL_FILES: dict[str, str] = {
     # bingshi-shi-lusu 票 03：势鲁肃【好施】/【缔盟】。
     "hero.shi_lusu.haoshi": "test_hero_bingshi_lusu.py",
     "hero.shi_lusu.dimeng": "test_hero_bingshi_lusu.py",
+    # bingshi-qi-dengai 票 01：兵势篇-奇包·势邓艾三条（同一份族级单测文件）。
+    "hero.shi_dengai.tuntian": "test_hero_bingshi_qi.py",
+    "hero.shi_dengai.zaoxian": "test_hero_bingshi_qi.py",
+    "hero.shi_dengai.jixi": "test_hero_bingshi_qi.py",
     # xing-ganning 票 03：将星独具武将组2·星甘宁【锦帆】【射却】（新包 → 新测试文件）。
     "hero.xing_ganning.jinfan": "test_hero_jiangxing.py",
     "hero.xing_ganning.sheque": "test_hero_jiangxing.py",
@@ -1837,6 +1855,8 @@ def test_every_enabled_hero_skill_is_named_by_a_family_test_file():
             JIE_YIJIANG_2012_HEROES,
             # bingshi-shi-zhonghui 票 12：势包·势钟会启用后进默认池（四条技能）。
             BINGSHI_SHI_HEROES,
+            # bingshi-qi-dengai 票 01：兵势篇-奇包·势邓艾（屯田 / 凿险 / 急袭）。
+            BINGSHI_QI_HEROES,
             # xing-ganning 票 03：将星独具武将组2·星甘宁（两条技能）。
             JIANGXING_HEROES,
             # mo-caozhi 票 01：魔势力·魔曹植（维清 / 式微 / 黍离）。
@@ -3283,6 +3303,37 @@ def _probe_state_for(skill_id: str, index: int = 0) -> GameState:
                 count=1,
                 effect=MINGJIAN_MARK_EFFECT,
             ),
+        )
+        return state
+    if skill_id == "hero.shi_dengai.tuntian":
+        # bingshi-qi-dengai 票 01：势邓艾【屯田】③ 的正面对照——ME 持势邓艾、0/0 的池
+        # （points == cap）⇒ 满。MOVE_AFTER 那一支不看局面。
+        return build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(hand=(_PROBE_SOURCE_CARD,)),
+                SeatSpec(hero="shi_dengai", hp=3),
+                SeatSpec(),
+            ],
+            processing=(_PROBE_PROCESSING_SLASH,),
+        )
+    if skill_id == "hero.shi_dengai.jixi":
+        # 急袭 TURN_END 的正面对照：本回合 ME 用牌指定过座位 0；当前回合角色 ME 手里有牌、
+        # 座位 0 也有牌（顺手牵羊的合法目标）。USE_ON_USE 那一支不看局面。
+        from sgs.skills import hero_bingshi_qi as qi
+
+        state = build_state(
+            pack=PACK,
+            seats=[
+                SeatSpec(hand=(_PROBE_SOURCE_CARD,)),
+                SeatSpec(hero="shi_dengai", hand=(_PROBE_DODGE_CARD,)),
+                SeatSpec(),
+            ],
+            turn_seat=ME,
+        )
+        qi._jixi_note_use(
+            _HookHost(state),
+            _HookFrame(skill_owner=ME, targets=(0,)),
         )
         return state
     if skill_id == "mode.doudizhu.feiyang":
@@ -4826,6 +4877,15 @@ def _owner_probes(state: GameState) -> dict[str, _HookFrame]:
         # doudizhu 票 07 评审修复：【跋扈】① 的条件 = 帧的 source（= 当前回合角色）是
         # 持有者（「**你的**准备阶段」）；持有者换成座位 2 后 source 对不上 ⇒ 假。
         "mode.doudizhu.bahu": (_HookFrame(source=ME),),
+        # bingshi-qi-dengai 票 01：势邓艾【屯田】两条条件钩子 / 【急袭】两条条件钩子。
+        "hero.shi_dengai.tuntian": (
+            _HookFrame(**{MOVE_EVENT_KEY: move_shangshi}),
+            _HookFrame(source=ME),
+        ),
+        "hero.shi_dengai.jixi": (
+            _HookFrame(source=ME, targets=(0,)),
+            _HookFrame(source=ME),
+        ),
     }
 
 
@@ -5360,6 +5420,13 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.shi_lu_yusheng.runwei": "触发技能",
     # 【霜怀】= `DAMAGE_TAKE` 钩子 + 一步选项流水线 ⇒ 「触发技能」格。
     "hero.shi_lu_yusheng.shuanghuai": "触发技能",
+    # bingshi-qi-dengai 票 01：兵势篇-奇包·势邓艾三条——
+    # 【屯田】= A 族蓄力技、**零步**流水线 + 两条强制钩子（失去牌 / 回合开始）⇒ 零步格；
+    # 【凿险】= 锁定技 + 消耗蓄力点接缝、没有流水线 ⇒ 锁定技格；
+    # 【急袭】= TURN_END 触发 + **零步**流水线 + USE_ON_USE 簿记钩子 ⇒ 零步格。
+    "hero.shi_dengai.tuntian": "零步技能",
+    "hero.shi_dengai.zaoxian": "锁定技",
+    "hero.shi_dengai.jixi": "零步技能",
     # 零步技能 12（SkillFlow(steps=())；执行路径统一，preactivated 不翻）
     "hero.luxun.lianying": "零步技能",
     "hero.sunshangxiang.xiaoji": "零步技能",
@@ -6153,7 +6220,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # ⇒ 86 → 88。
     # yijiang-2015-caorui 票 01：曹叡【兴衰】（`NEAR_DEATH_ENTER` 钩子 + 零步流水线 +
     # 逐座询问住 effect）⇒ 88 → 89。
-    "零步技能": 89,
+    # bingshi-qi-dengai 票 01：势邓艾【屯田】/【急袭】（零步流水线 + 钩子）⇒ 89 → 91。
+    "零步技能": 91,
     # jie-shan-batch 票 03：界姜维 ☆【观星】（单步 Arrange 流水线）⇒ 7 → 8。
     "排列技能": 8,
     # tao-caocao 票 01：韬·曹操【鸿志】⇒ 锁定技 35 → 36；【倡义】（无流水线的钩子段机）
@@ -6232,7 +6300,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # mo-guanyu 票 01 / 03：毒侵 / 陷围 / 凶变 ⇒ 91 → 94。
     # doudizhu 票 07：地主【跋扈】（锁定技 + 准备阶段强制钩子 + 静态 `COUNT_LIMIT` 修饰器、
     # 无流水线）⇒ 94 → 95。
-    "锁定技": 95,
+    # bingshi-qi-dengai 票 01：势邓艾【凿险】（锁定 + 消耗蓄力点接缝、无流水线）⇒ 95 → 96。
+    "锁定技": 96,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     # shan-shenzhaoyun 票 08a：神赵云【龙魂】（散装转化）⇒ 24 → 25。
@@ -6505,7 +6574,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 票 04：界左慈两条 ⇒ 408 → 410；mo-guanyu 票 01 / 03：魔·关羽四条 + 鸷烈境标记效果
     # 定义 ⇒ 410 → 415；mo-realm 票 02：魔曹植「幽思境」的魔境效果定义（REALM）⇒ 415 → 416。
     # doudizhu 票 07：地主两条模式规则技能（飞扬 / 跋扈）⇒ 421 → 423。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 423
+    assert len(SKILL_SHAPE) == len(CATALOG) == 426
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6859,7 +6928,9 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 票 04：界左慈两条都带零步流水线（化身两条 / 新生一条）⇒ 内 238 → 240。
     # doudizhu 票 07：地主【飞扬】（`PHASE_JUDGE` 钩子 + 两步流水线）在步骤语言内 ⇒
     # 内 243 → 244。
-    assert len(inside) == 244
+    # bingshi-qi-dengai 票 01：势邓艾【屯田】/【急袭】（零步流水线）⇒ 内 244 → 246；
+    # 【凿险】（锁定、无流水线）⇒ 外 179 → 180。
+    assert len(inside) == 246
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。
@@ -6878,7 +6949,7 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # ⇒ 外 170 → 175。mo-realm 票 02：幽思境魔境效果（无流水线）⇒ 外 175 → 176。
     # doudizhu 票 07：地主【跋扈】（锁定技 + 静态 `COUNT_LIMIT` 修饰器、无流水线）⇒
     # 外 178 → 179。
-    assert len(outside) == 179
+    assert len(outside) == 180
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

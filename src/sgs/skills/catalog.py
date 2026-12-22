@@ -7266,6 +7266,9 @@ from .hero_yijiang_2013 import (  # noqa: E402  （末尾 import 是刻意的）
 # 票 11 的【迂难】/【克昌】落进 `hero_bingshi_shi_skill_definitions()`。
 # 位段分配（三票共用）见该模块的 docstring。
 from .hero_bingshi_shi import bingshi_shi_skill_definitions  # noqa: E402
+# 兵势篇-奇包·势邓艾（bingshi-qi-dengai 票 01）：【屯田】是 A 族、定义在
+# `active_skill_definitions()` 里；本模块并【凿险】【急袭】那一张表。
+from .hero_bingshi_qi import bingshi_qi_skill_definitions  # noqa: E402
 # 兵势篇-节包·势鲁肃（bingshi-shi-lusu 票 03）：【好施】（阶段体 + 附随技能 + 强制钩子）/
 # 【缔盟】（A 族两步座位 + 手写主体）。附随技能 definition 也在这张表里——`attach_skill`
 # 按 CATALOG 校验 B 的定义。
@@ -7519,6 +7522,8 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             # bingshi-shi-zhonghui 票 09：兵势篇-势包（势钟会的非 A 族技能；当前为空，
             # 10 落【挟志】、11 落【迂难】/【克昌】；【肆恣】在 A 族那一份里）。
             *bingshi_shi_skill_definitions(),
+            # 兵势篇-奇包·势邓艾（bingshi-qi-dengai 票 01）：凿险 / 急袭（屯田在 A 族那一份）。
+            *bingshi_qi_skill_definitions(),
             # 兵势篇-节包·势鲁肃（bingshi-shi-lusu 票 03）：好施 / 附随好施 / 缔盟。
             *bingshi_lusu_skill_definitions(),
             # xing-ganning 票 03：将星独具武将组2·星甘宁（【锦帆】/【射却】）。

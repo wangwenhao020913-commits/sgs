@@ -4767,6 +4767,24 @@ def _coverage_mou_rende():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_tuntian():
+    """势邓艾【屯田】（bingshi-qi-dengai 票 01）：3 点蓄力（+3 上限）⇒ AI 点技能按钮。
+
+    A 族**零步**流水线（骨架候选直接进出牌阶段候选面，不是预发动清单）+ 发动后手写的 X
+    询问。`_COVERAGE_CASES` 只钉"AI 点得动技能"；X 选到几由
+    `test_tuntian_ai_spends_at_least_three_when_the_three_threshold_is_live` 钉（同一局面，读真询问）。
+    """
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="shi_dengai", hp=4, hp_max=4), SeatSpec()],
+        deck=_deck_excluding(),
+        turn_seat=0,
+    )
+    state.player(0).charge_points = 3
+    state.player(0).charge_cap_bonus = 3
+    return state, _play_phase_with_preactivations(state), None
+
+
 def _coverage_sizi():
     """势钟会【肆恣】（bingshi-shi-zhonghui 票 09）：2 血 + 3 点蓄力 ⇒ 点技能、X 选「3 点」。
 
@@ -5899,6 +5917,8 @@ _COVERAGE_CASES = {
     "hero.lu_zhi.weijing": _coverage_weijing,
     # bingshi-shi-zhonghui 票 09：势钟会【肆恣】（A 族零步 + 发动后手写的 X 询问）。
     _SIZI: _coverage_sizi,
+    # bingshi-qi-dengai 票 01：势邓艾【屯田】（A 族零步 + 发动后手写的 X / 座位）。
+    "hero.shi_dengai.tuntian": _coverage_tuntian,
     # bingshi-jie-lu-yusheng 票 01：势陆郁生【润微】（预发动，一步张数）/【霜怀】（预发动，一步选项）。
     "hero.shi_lu_yusheng.runwei": _coverage_lu_yusheng_runwei,
     "hero.shi_lu_yusheng.shuanghuai": _coverage_lu_yusheng_shuanghuai,
@@ -5986,6 +6006,9 @@ _MANUAL_ASK_SKELETON_SKILLS: frozenset[str] = frozenset(
         # sp2-zhugeke 票 01：诸葛恪移动版【黩武】——骨架候选（点技能按钮）+ 之后手写的
         # 「弃置 X 张牌」一问（X 由目标体力值现算，清单画不出、只能逐步问）。
         "hero.zhugeke_mobile.duwu",
+        # bingshi-qi-dengai 票 01：势邓艾【屯田】——A 族蓄力技、零步流水线 + 手写 X / 座位；
+        # 骨架候选（点技能按钮）之后才有 X 与选座两问。
+        "hero.shi_dengai.tuntian",
     }
 )
 """**骨架候选 + 手写询问**那一档的显式清单（bingshi-shi-zhonghui 票 09 起）。

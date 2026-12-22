@@ -179,6 +179,9 @@ from .phase_body import QINYIN_HAND_DISCARDS_KEY
 # `hero_bingshi_shi`（10 / 11 也在那里加技能），本模块只取那一个常量。单向依赖：
 # `hero_bingshi_shi` 只 import `catalog` 的声明面，不 import 本模块。
 from .hero_bingshi_shi import SHI_ZHONGHUI
+# 兵势篇-奇包·势邓艾（bingshi-qi-dengai 票 01）：【屯田】的 A 族声明住本模块；武将 id /
+# 「伤害类卡牌」判据住 `hero_bingshi_qi`（单向依赖：那边只 import `catalog` 的声明面）。
+from .hero_bingshi_qi import SHI_DENGAI, is_non_damage_card
 
 # 一将成名-2012·钟会 / 界钟会（yijiang-2012-zhonghui 票 01 / 02）：☆【排异】是 A 族声明，
 # 只能住本模块；「权」的 id 与区键由 `hero_yijiang_2012` 一处定义（**单向**依赖：那边不 import
@@ -212,7 +215,9 @@ __all__ = [
     "CANDIDATE_CAP",
     "SHEJIAN",
     "SHI_ZHONGHUI",
+    "SHI_DENGAI",
     "SIZI",
+    "TUNTIAN",
     "sizi_window",
     "shejian_provider",
     "DIMENG",
@@ -15089,6 +15094,268 @@ _SIZI = ActiveSkill(
 
 
 
+# ---------------------------------------------------------------------------
+# 兵势篇-奇包·势邓艾【屯田】（bingshi-qi-dengai 票 01；用户 2026-12-23 签 Q3–Q7 / Q16）
+#
+#   屯田
+#     蓄力技，（0/0）①当你失去一张非伤害类卡牌后，你获得1点蓄力点。
+#     ②出牌阶段限一次，你可以消耗任意点“蓄力”点，令至多等量名角色从牌堆或弃牌堆中各获得
+#     一张红桃牌。
+#     ③一名角色的回合开始时，若你的蓄力点已满，你摸一张牌且你的蓄力点上限+1。
+#
+# - ① = ``MOVE_AFTER`` 强制钩子：按 ``lost_cards`` 逐张判「非伤害类」；伤害类 = 杀族 +
+#   伤害类普通锦囊 + 闪电（``hero_bingshi_qi.is_damage_card``，用户 Q3 签）。每张 +1 点，
+#   受 `gain_charge` 的 `min(points, cap)` 夹取。
+# - ② = A 族主动：零步流水线 + 手写 X（``ask_option``，「1 点」…「当前点数」；X 可超过存活
+#   角色数）→ 立刻 ``spend_charge``（框架票 02：可能压 CHARGE_SPENT 子帧 → 凿险先拿牌）→
+#   选 1..min(X, 存活数) 名角色 → 每名用 ``request_named_cards`` 从牌堆优先、弃牌堆补缺取一张
+#   红桃（不够只发私有提示、不退点）。X 那一问 Pass = 不扣点；A 族发起位在点技能按钮时已落。
+# - ③ = ``TURN_START`` 强制钩子：``pool.points >= pool.cap``（0/0 也算满，用户 Q4 签）→
+#   摸 1 张（先）→ `increase_charge_cap` +1（后，框架票 03）。
+# ---------------------------------------------------------------------------
+
+TUNTIAN = hero_skill_id(SHI_DENGAI, "tuntian")
+"""【屯田】的全限定技能 id。"""
+
+_TUNTIAN_CHARGE = ChargeDecl(x=0, y=0, cost=1)
+"""蓄力技（0/0）：初值 0 / 上限贡献 0；``cost=1`` 只作最小消耗（X 由 ② 手写）。"""
+
+_TUNTIAN_ASK_AMOUNT = f"{TUNTIAN}:amount"
+_TUNTIAN_ASK_SEAT = f"{TUNTIAN}:seat"
+_TUNTIAN_AMOUNT_SUFFIX = " 点"
+_TUNTIAN_AMOUNT_TEXT = "{}" + _TUNTIAN_AMOUNT_SUFFIX
+
+_TUNTIAN_SPENT = "tuntian_spent"
+"""帧私有：X 点已经付过（spend_charge 可能压 CHARGE_SPENT 子帧挂起）。"""
+_TUNTIAN_SEATS = "tuntian_seats"
+"""帧私有：已选角色（重入不重问）。"""
+_TUNTIAN_GIVEN = "tuntian_given"
+"""帧私有：已经发过牌的座位（``request_named_cards`` 不幂等，重入不重取）。"""
+_TUNTIAN_GOT_ANY = "tuntian_got_any"
+"""帧私有：本有一次发牌真的取到了牌（语音只在该发生时念）。"""
+_TUNTIAN_ANNOUNCED = "tuntian_announced"
+"""帧私有：本次效果已经公告过（发言 / 出声一次）。"""
+_TUNTIAN_DRAWN = "tuntian_drawn"
+"""帧私有：③ 的那一张已经摸过（摸牌可能内联挂起）。"""
+
+
+def _tuntian_announce(host: Any, seat: int) -> None:
+    """公告一次**可见效果**（墨字 + 语音）：帧外只增缓冲，不动记录 / 随机数。"""
+    announce = getattr(host, "announce_skill", None)
+    if announce is not None:
+        announce(int(seat), TUNTIAN)
+    return None
+
+
+def _all_card_names(state: GameState) -> tuple[str, ...]:
+    """牌堆检索用的**全部牌名**（「只按花色收窄」的既有写法，同【锦帆】/【黍离】）。"""
+    return tuple(dict.fromkeys(card.name for card in state.cards))
+
+
+def _tuntian_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """A 族候选：出牌阶段限一次 ∧ 付得起 1 点（0 点 / 本阶段已用不给入口）。"""
+    if not _can_offer(state, ctx):
+        return current
+    pool = charge_capability(state, ctx.owner)
+    if pool is None or not pool.can_pay(1):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _tuntian_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """② 的提交点：问 X → 付点（触发凿险子帧）→ 选角色 → 逐名取一张红桃。"""
+    del answers
+    owner = int(frame.data["source"])
+    state = host.state
+
+    choice = frame.data.get("tuntian:choice")
+    if choice is None:
+        pool = host.charge_pool(owner)
+        if pool is None:
+            return None
+        points = min(int(pool.points), int(pool.cap))
+        if points <= 0:
+            return None
+        choices = tuple(_TUNTIAN_AMOUNT_TEXT.format(n) for n in range(1, points + 1))
+        answer = host.ask_option(
+            frame,
+            owner,
+            Timing.PHASE_PLAY_IDLE,
+            skill_id=_TUNTIAN_ASK_AMOUNT,
+            options=choices,
+            optional=True,
+            option_texts={candidate: candidate for candidate in choices},
+        )
+        if host.suspended(answer):
+            return "stay"
+        if host.cancelled(answer):
+            return None
+        if isinstance(answer, Pass):
+            return None
+        choice = str(answer.choice)
+        if choice not in choices:
+            return None
+        frame.data["tuntian:choice"] = choice
+    choice = str(choice)
+    x = int(choice.removesuffix(_TUNTIAN_AMOUNT_SUFFIX))
+
+    if not frame.data.get(_TUNTIAN_SPENT):
+        frame.data[_TUNTIAN_SPENT] = True
+        paid = host.spend_charge(frame, owner, x)
+        if paid == "stay":
+            return "stay"
+        if not paid:
+            return None
+
+    seats = frame.data.get(_TUNTIAN_SEATS)
+    if seats is None:
+        candidates = tuple(player.seat for player in state.players if player.alive)
+        if not candidates:
+            return None
+        hi = min(int(x), len(candidates))
+        if hi < 1:
+            return None
+        answer = host.ask_seats(
+            frame,
+            owner,
+            Timing.PHASE_PLAY_IDLE,
+            skill_id=_TUNTIAN_ASK_SEAT,
+            pool=candidates,
+            lo=1,
+            hi=hi,
+            optional=False,
+        )
+        if host.suspended(answer):
+            return "stay"
+        if host.cancelled(answer):
+            return None
+        seats = tuple(int(seat) for seat in answer)
+        if not seats:
+            return None
+        frame.data[_TUNTIAN_SEATS] = seats
+    seats = tuple(sorted(int(seat) for seat in seats))
+    given: list[int] = frame.data.setdefault(_TUNTIAN_GIVEN, [])
+    for seat in seats:
+        if seat in given:
+            continue
+        given.append(seat)
+        if not state.player(seat).alive:
+            continue
+        taken = host.request_named_cards(
+            frame,
+            NamedCardRequest(
+                names=_all_card_names(state),
+                suits=("heart",),
+                zones=(Zone.DECK, Zone.DISCARD),
+                count=1,
+                to_seat=seat,
+            ),
+        )
+        if taken:
+            frame.data[_TUNTIAN_GOT_ANY] = True
+    if frame.data.get(_TUNTIAN_GOT_ANY) and not frame.data.get(_TUNTIAN_ANNOUNCED):
+        frame.data[_TUNTIAN_ANNOUNCED] = True
+        _tuntian_announce(host, owner)
+    return None
+
+
+def _tuntian_lost_condition(host: Any, frame: Any) -> bool:
+    """① 的出现条件：持有者这一条操作里失去了至少一张**非伤害类**实体牌。"""
+    del host
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    return any(
+        is_non_damage_card(card)
+        for card in lost_cards(move_event(frame), int(owner))
+    )
+
+
+def _tuntian_lost(host: Any, frame: Any) -> None:
+    """①：失去的非伤害类牌逐张 +1 点（受上限夹取）；真的加到才公告。"""
+    owner = int(frame.data["skill_owner"])
+    gained = False
+    for card in lost_cards(move_event(frame), owner):
+        if is_non_damage_card(card) and host.gain_charge(frame, owner, 1):
+            gained = True
+    if gained:
+        _tuntian_announce(host, owner)
+    return None
+
+
+def _tuntian_turn_start_condition(host: Any, frame: Any) -> bool:
+    """③ 的出现条件：每个角色的回合开始 ∧ 持有者存活 ∧ 蓄力点已满（0/0 也算满）。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    owner = int(owner)
+    state = host.state
+    if not state.player(owner).alive:
+        return False
+    pool = charge_capability(state, owner)
+    return pool is not None and int(pool.points) >= int(pool.cap)
+
+
+def _tuntian_turn_start(host: Any, frame: Any) -> Any:
+    """③：满 ⇒ 摸 1 张（先）→ 上限 +1（后）。二者都不问。"""
+    owner = int(frame.data["skill_owner"])
+    state = host.state
+    if not state.player(owner).alive:
+        return None
+    pool = charge_capability(state, owner)
+    if pool is None or int(pool.points) < int(pool.cap):
+        return None
+    if not frame.data.get(_TUNTIAN_DRAWN):
+        frame.data[_TUNTIAN_DRAWN] = True
+        control = host.draw_for_hand(frame, owner, 1)
+        if control == "stay":
+            return "stay"
+        if control is False:
+            return None
+    host.increase_charge_cap(frame, owner, 1)
+    if not frame.data.get(_TUNTIAN_ANNOUNCED):
+        frame.data[_TUNTIAN_ANNOUNCED] = True
+        _tuntian_announce(host, owner)
+    return None
+
+
+TUNTIAN_FLOW = SkillFlow(name="shi_dengai_tuntian", steps=(), effect=_tuntian_effect)
+"""【屯田】② 的零步流水线：[是否发动] → 手写 X / 选座 / 取红桃。"""
+
+_TUNTIAN = ActiveSkill(
+    SHI_DENGAI,
+    "tuntian",
+    _tuntian_offers,
+    flow=TUNTIAN_FLOW,
+    charge=_TUNTIAN_CHARGE,
+    hooks=(
+        # ①：失去非伤害类牌后 → +1（强制；逐张由 handler 循环）。
+        Hook(
+            Timing.MOVE_AFTER,
+            handler=_tuntian_lost,
+            condition=_tuntian_lost_condition,
+            forced=True,
+        ),
+        # ③：每个角色的回合开始，满则摸 1 + 上限 +1（强制）。
+        Hook(
+            Timing.TURN_START,
+            handler=_tuntian_turn_start,
+            condition=_tuntian_turn_start_condition,
+            forced=True,
+        ),
+    ),
+    requirement=(
+        "蓄力技，（0/0）①当你失去一张非伤害类卡牌后，你获得1点蓄力点；"
+        "②出牌阶段限一次，你可以消耗任意点蓄力点，令至多等量名角色从牌堆或弃牌堆中各"
+        "获得一张红桃牌；"
+        "③一名角色的回合开始时，若你的蓄力点已满，你摸一张牌且你的蓄力点上限+1。"
+    ),
+    step_requirements={
+        "amount": "选择消耗的蓄力点数（1~N）",
+        "seat": "选择至多等量名角色（令其各获得一张红桃牌）",
+    },
+)
+"""势邓艾【屯田】：A 族蓄力技（零步流水线 + 两条帧外强制钩子 + 手写 X / 座位）。"""
 
 
 def _weilin_offers(state: Any, ctx: Any, current: Any) -> Any:
@@ -16327,6 +16594,9 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
         },
         preactivated=True,
     ),
+    # 兵势篇-奇包·势邓艾【屯田】（bingshi-qi-dengai 票 01）：蓄力技（0/0），零步流水线 +
+    # 两条帧外强制钩子 + 手写 X / 座位 / 红桃牌；② 的消耗可能压 CHARGE_SPENT 子帧触发【凿险】。
+    _TUNTIAN,
 )
 """A 族技能（票 04 §逐技能落位表 + M6 票 03 的【苦肉】+ M6 票 04 的【义绝】+
 票 06 的两条 ☆ 技能【荐言】/【攻心】+ M6 票 17 的界·吴四条 + M6 票 18 的界华佗【除疠】/
