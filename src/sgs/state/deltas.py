@@ -441,12 +441,19 @@ class DeckShuffleDelta(_FrozenModel):
     """一次洗牌置换；``cards`` 是**洗后**自顶向下的牌堆顺序，不记洗前顺序。
 
     洗牌**无归属**（无角色主体）；区域引用与 ``card_move`` 同形，一并升为区域坐标。
+
+    ``from_zone`` 区分两种洗牌（``cards`` 随之不同）：
+
+    - ``None`` = **整副牌堆**的洗牌（开局初次洗牌，或技能发起的系统洗牌）。``cards`` 是洗后
+      的整副牌堆；系统洗牌另把弃牌堆全部并入，弃牌堆因此清空；
+    - ``discard`` = 摸牌途中牌堆不够时的自动重洗。``cards`` 只是洗后的**新并入段**（原牌堆
+      前缀不动），由 ``draw_from_deck`` 返回。
     """
 
     delta_type: Literal["deck_shuffle"] = "deck_shuffle"
     cards: tuple[CardRef, ...]
     from_zone: ZoneRefField | None
-    """初次洗牌为 ``None``；重洗为 ``{"zone": "discard", "seat": null}``。"""
+    """整副牌堆洗牌为 ``None``；摸牌途中的自动重洗为 ``{"zone": "discard", "seat": null}``。"""
 
     to_zone: ZoneRefField
 

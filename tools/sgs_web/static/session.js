@@ -1121,8 +1121,10 @@ function applyLiveDelta(record, view = state.liveView) {
           snapshot.deck_count = Number(snapshot.deck_count) + liveMoveCount(record);
         }
       } else if (!from.zone && to.zone === "deck") {
-        // **开局洗牌**（`from_zone = null`）：牌堆张数就是这一条给的。开局底稿的
-        // `deck_count` 是 0（发牌前），这里把它写回，后面的发牌 / 摸牌才会往下减。
+        // **整副牌堆洗牌**（`from_zone = null`）：开局初次洗牌，或技能发起的系统洗牌
+        // （先清空弃牌堆、并入牌堆，再把整副牌堆洗混）。牌堆张数由这一条整副洗后牌序给出；
+        // 开局底稿的 `deck_count` 是 0（发牌前），系统洗牌前弃牌堆里的牌也全部并入牌堆。
+        snapshot.discard = [];
         snapshot.deck_count = liveMoveCount(record);
       }
       return view;

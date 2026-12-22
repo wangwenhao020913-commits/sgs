@@ -38,6 +38,7 @@ __all__ = [
     "place_on_deck",
     "substitute_judge_card",
     "swap_judge_card",
+    "system_shuffle",
 ]
 
 
@@ -411,5 +412,34 @@ def _reshuffle_into_deck(state: GameState, rng: Randomness) -> DeckShuffleDelta:
     return DeckShuffleDelta(
         cards=state.refs(shuffled),
         from_zone=ZoneRef(Zone.DISCARD),
+        to_zone=ZoneRef(Zone.DECK),
+    )
+
+
+def system_shuffle(state: GameState, rng: Randomness) -> DeckShuffleDelta | None:
+    """规则书意义的「洗牌」：弃牌堆全部并入牌堆，再把**整副牌堆**洗混。
+
+    与 :func:`draw_from_deck` 的自动重洗（只把弃牌堆洗后**接到牌堆尾**，记的是新并入的
+    那一段）是两件事。这里是一次**整副牌堆**的置换：
+
+    - 先 `deck += discard`，清空弃牌堆；装备区、判定区、手牌、处理区都不动；
+    - 只用 ``rng.shuffle`` 一次，不派发 ``card_move`` / ``MOVE_AFTER``（洗牌不是搬牌，
+      也不触发「失去牌后」）；
+    - 记录 ``cards`` = 洗后**自顶向下的整副牌堆**，``from_zone = None``（整副牌堆的
+      shuffle 没有单一的"并入来源"；现有自动重洗才记 ``from_zone = discard`` +
+      只记新并段），``to_zone = deck``；
+    - 牌堆与弃牌堆都空 ⇒ 返回 ``None``（无牌可洗，不消耗随机位，也不落记录）。
+
+    返回的 delta 由调用方按既有姿态 emit（:meth:`Engine.system_shuffle` 负责这一步）。
+    """
+    if not state.deck and not state.discard:
+        return None
+    if state.discard:
+        state.deck.extend(state.discard)
+        state.discard.clear()
+    rng.shuffle(state.deck)
+    return DeckShuffleDelta(
+        cards=state.refs(state.deck),
+        from_zone=None,
         to_zone=ZoneRef(Zone.DECK),
     )

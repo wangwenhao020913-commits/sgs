@@ -81,6 +81,7 @@ from sgs.effects import (
     next_need_card_tier,
     record_need_card_choice,
     record_need_card_floor,
+    system_shuffle as _system_shuffle_cards,
     targets_within_attack_range,
     usable_options,
 )
@@ -4672,6 +4673,29 @@ class Engine:
             self.finish()
             return False
         return True
+
+    def system_shuffle(self, frame: Frame | None = None) -> None:
+        """规则书意义的「洗牌」：弃牌堆并入牌堆，再把整副牌堆洗混。
+
+        正朔的「洗牌」走这里。与 :meth:`draw_for_hand` 的自动重洗不同：那是"摸牌途中牌堆
+        不够"的补足，只把弃牌堆洗后接到牌堆尾；这里是**整副牌堆**的一次置换。
+
+        - 弃牌堆全部并入牌堆（装备区 / 判定区 / 手牌 / 处理区不碰），弃牌堆清空；
+        - 只消耗一次 ``shuffle`` 子流，落**一条** ``deck_shuffle``（``cards`` = 洗后自顶向下
+          的整副牌堆，``from_zone = None``，``to_zone = deck``）；不落 ``card_move``，也不派发
+          ``MOVE_AFTER``；
+        - 牌堆与弃牌堆都空 ⇒ 零变化、零记录、不消耗随机位（:func:`sgs.effects.system_shuffle`
+          返回 ``None``）。
+
+        ``frame`` 给定时记录挂在它上面；缺省 = 帧外（无帧哨兵 ``frame_id = 0``）。
+        """
+        delta = _system_shuffle_cards(self.state, self._shuffle)
+        if delta is None:
+            return
+        if frame is not None:
+            self.emit_frame_delta(frame, delta)
+        else:
+            self.emit_delta(delta, depth=self.stack.depth)
 
     def draw_open(self, frame: Frame, n: int, *, owner: int | None) -> tuple[CardRef, ...]:
         """亮出牌堆顶 ``n`` 张到处理区（【五谷丰登】/【荐言】的执行动作）。
@@ -9518,7 +9542,14 @@ class Engine:
             return True
         return False
 
-    def grant_skill(self, seat: int, skill_id: str, *, frame: Frame | None = None) -> bool:
+    def grant_skill(
+        self,
+        seat: int,
+        skill_id: str,
+        *,
+        frame: Frame | None = None,
+        until_turn_end: bool = False,
+    ) -> bool:
         """写一个座位的**获得**技能记录并落一条 ``skill_gain``（M6 票 04 的唯一写入口）。
 
         返回值 = 状态真的变了吗。获得是**第四种技能来源**（`GLOSSARY.md`「技能来源」）：
@@ -9532,6 +9563,17 @@ class Engine:
         **改不掉的载体**当前不成立"的记号，**不是黑名单**——本方法先把它擦掉再按获得处理。
         于是"失去之后再获得同一个 id"真的产回实例；``skill_id`` 已在这一份授予表里时
         （记号在、那一份还没走）补一条 ``skill_gain`` 并返回 ``True``。
+
+        **本回合结束时收回**（``until_turn_end=True``；势桓阶【共谋】的框架前置，用户
+        2026-12-23 签）：临时授予仍在 ``granted_skills`` 里正常生效，同时把 id 记进
+        :attr:`~sgs.state.Player.turn_granted_skills`；回合收尾由
+        :meth:`_expire_turn_skill_grants` 调 :meth:`revoke_skill` 收回。三条边界：
+
+        - 技能**原本就在** ``granted_skills`` 里（先前的永久授予，或由武将牌 / 装备这类
+          其它载体提供）：临时授予不降级它，也不记到期；
+        - 临时授予之后再以永久授予（缺省 ``until_turn_end=False``）取得同一技能：擦掉
+          到期记录，技能留下；
+        - 同一座位同一技能重复临时授予：只保留一条到期记录（都在本回合末收回）。
 
         **技能得失的唯一入口**（shan-baozuoci 票 02 的用户口径）：技能回调不得直接改
         ``granted_skills`` / ``lost_skills``——获得走本方法，失去走 :meth:`lose_skill`
@@ -9548,17 +9590,27 @@ class Engine:
             # 记号 = "改不掉的载体当前不成立"，可以擦掉：获得是它的唯一兑现点。
             player.lost_skills.remove(skill_id)
         if skill_id in player.granted_skills:
-            if not revived:
-                # 真的重复授予：状态一个字节都不动。
-                return False
-            # 武将牌那份"回来了"：记号擦掉已让实例重新解析，补一条公开的获得事实。
-            self.emit_delta(
-                SkillGainDelta(seat=seat, skill_id=skill_id),
-                frame_id=(frame.frame_id if frame is not None else 0),
-                depth=self.stack.depth,
-            )
-            return True
+            changed = revived
+            if revived:
+                # 武将牌那份"回来了"：记号擦掉已让实例重新解析，补一条公开的获得事实。
+                self.emit_delta(
+                    SkillGainDelta(seat=seat, skill_id=skill_id),
+                    frame_id=(frame.frame_id if frame is not None else 0),
+                    depth=self.stack.depth,
+                )
+            if not until_turn_end and skill_id in player.turn_granted_skills:
+                # 永久授予把先前那次临时授予升格：擦掉到期记录，技能不收回。
+                player.turn_granted_skills.remove(skill_id)
+                changed = True
+            # 其它重复授予：状态一个字节都不动（临时授予不降级原有的永久技能）。
+            return changed
         player.granted_skills.append(skill_id)
+        if until_turn_end:
+            if skill_id not in player.turn_granted_skills:
+                player.turn_granted_skills.append(skill_id)
+        elif skill_id in player.turn_granted_skills:
+            # 理论上不会走到（上面已处理）；防御性清掉旧到期记录。
+            player.turn_granted_skills.remove(skill_id)
         # zhugejin-sp-mou 票 00（用户定义 3）：获得一条蓄力技 ⇒ 立刻获得它的 x 点。
         # 必须在 append **之后**算：上限要把这条新技能算进去（同样的池派生口）。
         from sgs.skills import CATALOG as _SKILL_CATALOG
@@ -9615,6 +9667,9 @@ class Engine:
         if skill_id in player.granted_skills:
             player.granted_skills.remove(skill_id)
             changed = True
+        if skill_id in player.turn_granted_skills:
+            player.turn_granted_skills.remove(skill_id)
+            changed = True
         still = any(
             instance.owner == seat and instance.skill_id == skill_id
             for instance in resolve_instances(self.state, include_suppressed=True)
@@ -9662,6 +9717,9 @@ class Engine:
         if skill_id not in player.granted_skills:
             return False
         player.granted_skills.remove(skill_id)
+        if skill_id in player.turn_granted_skills:
+            # 手动收回 / 回合到期都清掉这条到期记录（同一次 revoke 不会留账）。
+            player.turn_granted_skills.remove(skill_id)
         self.emit_delta(
             SkillLoseDelta(seat=seat, skill_id=skill_id),
             frame_id=(frame.frame_id if frame is not None else 0),
@@ -10538,14 +10596,34 @@ class Engine:
             return
         zhengsu_note_discard(player, cards)
 
+    def _expire_turn_skill_grants(self) -> None:
+        """回合收尾：收回 ``grant_skill(..., until_turn_end=True)`` 授出的技能。
+
+        ``Player.turn_granted_skills`` 只记录**本次临时授予真正新增的那一份**。到期时先清
+        名单、再逐条 :meth:`revoke_skill`：清掉 ``granted_skills`` 里的那一份并落一条
+        ``skill_lose``；若目标还由武将牌 / 装备 / 派生等其它载体提供同名技能，
+        :meth:`revoke_skill` 不会动它。不依赖授予者技能是否还在、是否失效。
+        """
+        for player in self.state.players:
+            pending = tuple(player.turn_granted_skills)
+            if not pending:
+                continue
+            # 先清名单：revoke 本身也会擦这条记录，且不得在回调里重复回收。
+            player.turn_granted_skills.clear()
+            for skill_id in pending:
+                if skill_id in player.granted_skills:
+                    self.revoke_skill(player.seat, skill_id)
+
     def _clear_turn_effects(self) -> None:
         """回合末清理作用域 = ``TURN`` 的座位级效果（M6 票 04；票 05 补【咆哮】②、
-        票 08 补手牌上限加式）。
+        票 08 补手牌上限加式；势桓阶票补「本回合结束时到期」的技能授予）。
 
-        六样一起清：失效记录（逐条落 ``skill_suppress = false``，使"可恢复"在记录流里
+        七样一起清：失效记录（逐条落 ``skill_suppress = false``，使"可恢复"在记录流里
         可被看见）、手牌禁令、红桃【杀】加伤目标、【咆哮】②的"下一次【杀】伤害 +1"
-        待消费标记、M6 票 06 的"本回合造成过伤害"（【诛害】的判据）、以及 M6 票 08 的
-        手牌上限加式（【清俭】/【集智】的 +X）。与【酒】/【裸衣】同一收尾点
+        待消费标记、M6 票 06 的"本回合造成过伤害"（【诛害】的判据）、M6 票 08 的
+        手牌上限加式（【清俭】/【集智】的 +X），以及
+        :meth:`Engine.grant_skill` 以 ``until_turn_end=True`` 授出的技能（逐条走
+        :meth:`revoke_skill` 收回）。与【酒】/【裸衣】同一收尾点
         （:meth:`_turn_after_end`），故"本回合"的作用域不跨回合。
 
         失效那一档有**四个作用域**，清理口径各不相同（shiji-yong-shenmachao 票 02 +
@@ -10669,6 +10747,9 @@ class Engine:
         # 牌标签的"本回合不计入"（M6 票 09）：与其它 ``TURN`` 作用域状态同一收尾点，
         # 走声明触发的唯一入口（逐类型读登记表，不在这里特判标签类型）。
         self.clear_card_tags(CardTagClear.TURN_END)
+        # 本回合结束时收回的「获得」技能（势桓阶【共谋】的框架前置，用户 2026-12-23 签）：
+        # 在 TURN_END 钩子与其它回合清理之后收，故牌面「直至本回合结束」覆盖整个回合。
+        self._expire_turn_skill_grants()
         reset_turn_skill_state(self.state)
 
     def reveal_card(self, frame: Frame | None, seat: int, card: CardRef) -> None:

@@ -162,6 +162,92 @@ def test_a_granted_skill_is_suppressed_like_any_other_instance():
 
 
 # ---------------------------------------------------------------------------
+# 回合末到期的「获得」（until_turn_end；势桓阶票的框架前置）
+# ---------------------------------------------------------------------------
+
+
+def _run_to_turn_after_end(engine: Engine) -> None:
+    """把当前回合跑到 ``TURN_AFTER_END`` 时机（回合清理已经跑完）。"""
+    run_until(
+        engine,
+        [PassPlayer() for _ in engine.state.players],
+        lambda e: any(
+            record.kind == "timing" and record.timing is Timing.TURN_AFTER_END
+            for record in e.records
+        ),
+    )
+
+
+def test_a_skill_granted_until_turn_end_is_taken_back_at_turn_end():
+    engine = _engine(seats=2)
+    assert engine.grant_skill(0, MASHU, until_turn_end=True) is True
+    assert MASHU in _instances(engine.state, 0)
+    assert engine.state.player(0).turn_granted_skills == [MASHU]
+
+    _run_to_turn_after_end(engine)
+
+    assert MASHU not in _instances(engine.state, 0), "本回合结束即收回"
+    assert engine.state.player(0).granted_skills == [], "granted_skills 里的那一份也清掉"
+    assert engine.state.player(0).turn_granted_skills == [], "到期记录已清"
+    losses = [
+        (record.seat, record.skill_id) for record in _deltas(engine, "skill_lose")
+    ]
+    assert losses == [(0, MASHU)], "收回在记录流里是一条 skill_lose"
+
+
+def test_repeating_a_temporary_grant_keeps_one_expiring_copy():
+    engine = _engine(seats=2)
+    assert engine.grant_skill(0, MASHU, until_turn_end=True) is True
+    assert engine.grant_skill(0, MASHU, until_turn_end=True) is False
+    assert engine.state.player(0).turn_granted_skills == [MASHU]
+    assert [record.skill_id for record in _deltas(engine, "skill_gain")] == [MASHU]
+
+    _run_to_turn_after_end(engine)
+    assert engine.state.player(0).granted_skills == []
+    assert not _instances(engine.state, 0)
+
+
+def test_a_temporary_grant_does_not_downgrade_a_permanent_grant():
+    engine = _engine(seats=2)
+    assert engine.grant_skill(0, MASHU) is True, "先永久获得"
+    assert engine.grant_skill(0, MASHU, until_turn_end=True) is False
+    assert engine.state.player(0).turn_granted_skills == []
+
+    _run_to_turn_after_end(engine)
+
+    assert MASHU in _instances(engine.state, 0), "永久获得的那一份不因临时授予到期而消失"
+    assert MASHU in engine.state.player(0).granted_skills
+
+
+def test_a_permanent_grant_after_a_temporary_one_cancels_the_expiry():
+    engine = _engine(seats=2)
+    assert engine.grant_skill(0, MASHU, until_turn_end=True) is True
+    assert engine.grant_skill(0, MASHU) is True, "永久授予擦掉到期记录"
+    assert engine.state.player(0).turn_granted_skills == []
+    assert [record.skill_id for record in _deltas(engine, "skill_gain")] == [MASHU]
+
+    _run_to_turn_after_end(engine)
+
+    assert MASHU in _instances(engine.state, 0), "升格为永久后不再被回合末收回"
+    assert not _deltas(engine, "skill_lose")
+
+
+def test_a_suppressed_temporary_grant_still_expires_at_turn_end():
+    engine = _engine(seats=2)
+    assert engine.grant_skill(0, LONGDAN, until_turn_end=True) is True
+    engine.suppress_skills(0, YIJUE)
+    assert LONGDAN not in _instances(engine.state, 0), "失效只是暂时挡住解析"
+
+    _run_to_turn_after_end(engine)
+
+    assert LONGDAN not in engine.state.player(0).granted_skills
+    assert not engine.state.player(0).turn_granted_skills
+    assert any(
+        record.skill_id == LONGDAN for record in _deltas(engine, "skill_lose")
+    ), "到期收回不依赖技能是否正在生效"
+
+
+# ---------------------------------------------------------------------------
 # 失去：实例移除、记号不是封禁（获得即擦掉）、连续型效果立刻消失
 # ---------------------------------------------------------------------------
 

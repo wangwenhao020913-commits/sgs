@@ -1421,6 +1421,21 @@ class Player(BaseModel):
     故同一个技能以后当然还能再"获得"一次（2018 官方左慈条：进行化身 = 失去上一次获得的
     技能 + 获得此次选择的技能）。与 :attr:`lost_skills` 的不变量：两表**不交集**。
     """
+    turn_granted_skills: list[str] = Field(default_factory=list)
+    """**本回合结束时收回**的「获得」技能 id（势桓阶【共谋】的框架前置）。
+
+    与 :attr:`granted_skills` 配对：这里只记 **由** :meth:`Engine.grant_skill` 以
+    ``until_turn_end=True`` **新加进** ``granted_skills`` 的那些 id。已永久拥有同一技能时
+    不记（临时授予不把一个永久技能降级）；同一 id 的一次临时授予再加一次永久授予时，
+    由永久授予擦掉这里的到期记录；同一 id 重复临时授予只保留一条。写入 / 清理的唯一入口
+    是 :meth:`Engine.grant_skill` / :meth:`Engine._expire_turn_skill_grants`，回合收尾由
+    后者逐条调用 :meth:`Engine.revoke_skill`（只收回"以此法获得的那一份"，武将牌等其它
+    载体提供的同名技能照旧存在）。
+
+    **不进记录流、不进投影**：它不是规则事实，只是引擎自己的到期记账（与 ``turn_seq``
+    同姿态）。回放按同一条技能动作重跑即可重建；``skill_gain`` / ``skill_lose`` 两条
+    delta 仍分别记录获得与到期收回的事实。
+    """
     lost_skills: list[str] = Field(default_factory=list)
     """**已失去**的技能 id 记号（M6 票 04；`GLOSSARY.md`「技能失去」）。
 

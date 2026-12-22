@@ -201,3 +201,98 @@ def test_the_same_seed_replays_every_reshuffle_byte_for_byte():
 
     assert first == play(), "同种子下每一次重洗都逐字节可复现"
     assert "deck_shuffle" in first
+
+
+# ---------------------------------------------------------------------------
+# 规则书意义的「系统洗牌」（正朔）：弃牌堆并入牌堆 + 整副洗混（用户 2026-12-23 签）
+# ---------------------------------------------------------------------------
+
+
+class _ReverseShuffle:
+    """记录 ``shuffle`` 入参并反转的确定性随机源（只钉"确实发生了置换"）。"""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[int, ...]] = []
+
+    def shuffle(self, items: list[int]) -> None:
+        self.calls.append(tuple(items))
+        items.reverse()
+
+    def randbelow(self, n: int) -> int:
+        del n
+        return 0
+
+    def randint(self, a: int, b: int) -> int:
+        del b
+        return a
+
+
+def test_system_shuffle_folds_the_discard_into_the_deck_and_records_the_whole_deck():
+    engine = Engine.from_state(_position(deck=(0, 1, 2), discard=(3, 4, 5)), seed=123)
+    before = len(engine.records)
+
+    engine.system_shuffle()
+
+    shuffle = _deltas(engine, "deck_shuffle")[-1]
+    assert shuffle.from_zone is None, "整副牌堆洗牌没有单一的并入来源段"
+    assert shuffle.to_zone.zone is Zone.DECK
+    assert {card.card_id for card in shuffle.cards} == {0, 1, 2, 3, 4, 5}
+    assert len(shuffle.cards) == 6, "记录的是洗后的整副牌堆，不是只记并入的弃牌段"
+    assert engine.state.discard == []
+    assert [card_id for card_id in engine.state.deck] == [
+        card.card_id for card in shuffle.cards
+    ], "记录顺序就是洗后牌堆顺序"
+    assert [record for record in engine.records[before:] if record.kind == "delta"] == [
+        shuffle
+    ], "一次系统洗牌只落一条 deck_shuffle，不另发 card_move"
+    assert not [
+        record
+        for record in engine.records[before:]
+        if getattr(record, "delta_type", None) == "card_move"
+    ], "洗牌不是搬牌，不派发 MOVE_AFTER"
+
+
+def test_system_shuffle_with_an_empty_discard_still_shuffles_the_deck():
+    state = _position(deck=(0, 1, 2, 3, 4), discard=())
+    source = _ReverseShuffle()
+    engine = Engine(state, seed=7, shuffle_source=source)
+
+    engine.system_shuffle()
+
+    assert source.calls == [(0, 1, 2, 3, 4)], "弃牌堆为空也照规则洗混牌堆"
+    assert engine.state.deck == [4, 3, 2, 1, 0]
+    assert [card.card_id for card in _deltas(engine, "deck_shuffle")[-1].cards] == [
+        4,
+        3,
+        2,
+        1,
+        0,
+    ]
+
+
+def test_system_shuffle_with_both_zones_empty_is_a_true_no_op():
+    state = _position(deck=(), discard=())
+    source = _ReverseShuffle()
+    engine = Engine(state, seed=7, shuffle_source=source)
+    before = len(engine.records)
+
+    engine.system_shuffle()
+
+    assert source.calls == [], "无牌可洗不消耗随机位"
+    assert len(engine.records) == before, "无牌可洗不落记录"
+    assert engine.state.deck == [] and engine.state.discard == []
+
+
+def test_system_shuffle_is_reproducible_with_the_same_seed():
+    def play() -> tuple[list[int], list[int]]:
+        engine = Engine.from_state(
+            _position(deck=(0, 1, 2, 3, 4), discard=(5, 6, 7)), seed=2026
+        )
+        engine.system_shuffle()
+        shuffle = _deltas(engine, "deck_shuffle")[-1]
+        return list(engine.state.deck), [
+            card.card_id for card in shuffle.cards
+        ]
+
+    first = play()
+    assert first == play(), "同种子下系统洗牌逐字节可复现"

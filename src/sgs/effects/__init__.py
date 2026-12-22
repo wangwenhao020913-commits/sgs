@@ -134,6 +134,7 @@ from .primitives import (
     place_on_deck,
     substitute_judge_card,
     swap_judge_card,
+    system_shuffle,
 )
 
 __all__ = (
@@ -239,6 +240,7 @@ __all__ = (
     "seat_distance",
     "substitute_judge_card",
     "supplies_of_action",
+    "system_shuffle",
     "supply_is_legal",
     "supply_of_action",
     "supply_satisfies",
