@@ -1540,8 +1540,15 @@ _JIE_FANJIAN_CHOICE = "jie_fanjian_choice"
 _JIE_FANJIAN_HP_LOST = "jie_fanjian_hp_lost"
 """帧私有：失去体力的子帧已经压过（出栈后的续跑只收尾）。"""
 
+_JIE_FANJIAN_DISCARD_PLAN = "jie_fanjian_discard_plan"
+"""帧私有：选项①要弃置的牌（目标手牌 ∪ 装备区的同花色牌，**不含判定区**）。
+
+选项①的弃置候选在**展示那一刻**定格：跨区弃置挂起后续跑时牌已经离开原区，按活状态
+重算会把候选算成空（或只剩一半），``_move_by_source`` 的 plan / done 游标就再也接不上。
+"""
+
 _JIE_FANJIAN_DISCARDED = "jie_fanjian_discarded"
-"""帧私有：展示并弃置那一段已经做过。"""
+"""帧私有：展示并弃置那一段**全部落地**（跨区移动与既有的 ``MOVE_AFTER`` 派发都跑完）。"""
 
 
 def _jie_fanjian_targets(
@@ -1608,25 +1615,34 @@ def _jie_fanjian_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
             )
             return "stay"
         return None
-    if not frame.data.get(_JIE_FANJIAN_DISCARDED):
-        frame.data[_JIE_FANJIAN_DISCARDED] = True
-        hand = tuple(state.player(target).hand)
-        # 选项①的牌面是「展示所有手牌」、没写"依次展示" ⇒ 一次全展示（一批一条 `show`）。
-        host.reveal_cards(frame, target, state.refs(hand))
-        same_suit = tuple(
-            card_id for card_id in hand if state.card(card_id).suit == card.suit
-        )
+    if _JIE_FANJIAN_DISCARDED not in frame.data:
+        if _JIE_FANJIAN_DISCARD_PLAN not in frame.data:
+            hand = tuple(state.player(target).hand)
+            # 选项①的牌面是「展示所有手牌」、没写"依次展示" ⇒ 一次全展示（一批一条 `show`）。
+            # **展示只展示手牌**；装备区 / 判定区的同花色牌不并进 `show`。
+            host.reveal_cards(frame, target, state.refs(hand))
+            # 弃置候选 = 目标手牌 ∪ 装备区里同花色的牌；**判定区不算**（用户 2026-12-22 口径）。
+            # 候选先定格再搬：跨区移动可能内联 `MOVE_AFTER` 挂起，续跑时这些牌已经在弃牌堆。
+            frame.data[_JIE_FANJIAN_DISCARD_PLAN] = tuple(
+                card_id
+                for card_id in (*hand, *state.player(target).equip)
+                if state.card(card_id).suit == card.suit
+            )
+        same_suit = tuple(frame.data[_JIE_FANJIAN_DISCARD_PLAN])
         if same_suit:
-            control = host.move_in_frame(
+            # 手牌 + 装备是**一条操作**：按来源区落两条 `card_move`，`MOVE_AFTER` 只派发一次
+            # （【弘援】②一类"一次性失去 ≥2 张"的钩子因此不会看成两次失去）。
+            control = _move_by_source(
+                host,
                 frame,
-                state.refs(same_suit),
+                same_suit,
                 to_zone=ZoneRef(Zone.DISCARD),
-                reason=MoveReason.DISCARD,
                 owner=target,
-                actor=target,
+                key="jie_fanjian:discard",
             )
             if control == "stay":
                 return "stay"
+        frame.data[_JIE_FANJIAN_DISCARDED] = True
     return None
 
 
