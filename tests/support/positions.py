@@ -60,6 +60,7 @@ __all__ = [
     "deck_with_inert_top",
     "damage_window_engine",
     "declare_death",
+    "finish_phase_end_engine",
     "inert_draws",
     "lethal_play_query",
     "lethal_play_session",
@@ -886,6 +887,78 @@ def round_end_engine(seed: int = 7):
         ), "场景没走完一圈：每轮结束时的时机必须真的落进记录流"
     finally:
         catalog_module.CATALOG = saved
+    return engine
+
+
+# ---------------------------------------------------------------------------
+# bug-batch-2026q6 票 02：L2.23 ``PHASE_FINISH_END`` 解封（结束阶段结束时）
+# ---------------------------------------------------------------------------
+
+
+def finish_phase_end_engine(seed: int = 7):
+    """场景 16（bug-batch-2026q6 票 02）：``PHASE_FINISH_END`` 的实测来源。
+
+    该时机**从 ``EMPTY_LOG`` 解封**（票 02 把马良【自书】①的结算点从 ``TURN_END`` 移到
+    "其他角色的结束阶段结束时"）。派发是**惰性**的（没有注册实例时连时机记录都不落 ⇒
+    47 条标准金录像逐字节不变）⇒ 来源必须是**真实载体**：座位 1 = 马良；座位 0 走完自己的
+    一个回合，在出牌阶段给马良一张牌（回合外获得 ⇒ 自书①打「自书」标记），结束阶段结束时
+    自书①把它弃置，记录流里因此出现一条 ``PHASE_FINISH_END``。驱动到该回合的 ``TURN_END``
+    出现即返回（``PHASE_FINISH`` / ``PHASE_FINISH_END`` / ``TURN_END`` 三条记录都在里面）。
+    """
+    from sgs.state import MoveReason, Zone, ZoneRef
+
+    pack = load_content_pack(deck_profile="standard_108")
+    tagged = cards_of_type(pack, "peach")[0]
+    state = build_state(
+        pack=pack,
+        seats=[SeatSpec(), SeatSpec(hero="maliang")],
+        deck=deck_excluding(pack, tagged) + (tagged,),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+        rule_config=RuleConfig(player_count=2, first_seat=0),
+    )
+    engine = Engine.from_state(state, seed=seed)
+    players = (_RoundStartPlayer(), _RoundStartPlayer())
+
+    def drive(stop) -> None:
+        for _ in range(2_000):
+            if stop():
+                return
+            if engine.pending is None:
+                engine._step()
+                if engine.finished:
+                    return
+                continue
+            query = engine.pending
+            engine.submit(players[query.actor].respond(query))
+        raise AssertionError("场景没有在本回合内到达预期时点")
+
+    drive(
+        lambda: any(
+            record.kind == "timing" and record.timing is Timing.PHASE_PLAY_START
+            for record in engine.records
+        )
+    )
+    # 回合开始清扫已过：回合外获得一张牌 ⇒ 自书①给它打「自书」标记。
+    engine.move_in_frame(
+        None,
+        engine.state.refs((tagged,)),
+        to_zone=ZoneRef(Zone.HAND, 1),
+        reason=MoveReason.DRAW,
+        owner=1,
+        actor=0,
+    )
+    drive(
+        lambda: any(
+            record.kind == "timing" and record.timing is Timing.TURN_END
+            for record in engine.records
+        )
+    )
+    assert any(
+        record.kind == "timing" and record.timing is Timing.PHASE_FINISH_END
+        for record in engine.records
+    ), "场景没走到结束阶段结束时：PHASE_FINISH_END 必须真的落进记录流"
+    assert tagged in engine.state.discard, "结束阶段结束时自书①把它弃置"
     return engine
 
 

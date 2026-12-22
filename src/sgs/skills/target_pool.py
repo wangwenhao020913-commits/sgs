@@ -38,7 +38,7 @@ from sgs.effects import (
     satisfies_required,
 )
 from sgs.resolution import Frame
-from sgs.state import GameState, Zone
+from sgs.state import GameState
 from sgs.timing import Timing
 
 from .catalog import MATCH_OWNER_KEY, HeroSkillDecl, Hook, SkillDef
@@ -116,25 +116,23 @@ def _hand_became_empty(host: Any, frame: Frame) -> bool:
     手牌必然非空；手牌本来就是 0 时没有任何牌可离开（``move.cards`` 为空 / 来源区不是手牌）
     ⇒ 条件恒假，不会每张牌都响一次。
 
-    判据复用 :func:`~sgs.skills.move_after.loses_card`（"失去牌"的唯一判据）⇒ 交给别人 /
-    弃置 / 使用非装备牌 / 被拿走都算；手牌 → **自己的**手牌（重排一类）、**使用装备牌**
-    （真正的落点是自己的装备区）不算（2026-12-08 专有规则）。**只读**：只读
-    移动载荷与**派发前定格**的手牌数（:func:`~sgs.skills.move_after.hand_count_after`），
-    不写状态、不落记录——定格读法让"变空"这个边沿在前一个座位的插入结算（【弘援】/
-    【明哲】一类）之后依然成立（用户 2026-12-12 的【缔盟】报障）。
+    判据取**hand-loss**（票 11 与凶变② / 连营共用 :func:`~sgs.skills.move_after.hand_loss`）：
+    牌在这条操作里**离开自己的手牌区**即算 ⇒ 交给别人 / 弃置 / 使用非装备牌 / 被拿走 /
+    **使用最后一张装备牌**都算；手牌 → **自己的**手牌（重排一类）不算。「失去牌」
+    （:func:`~sgs.skills.move_after.loses_card`，使用装备牌不算）是另一读法（润微 / 明哲 /
+    屯田 / 弘援），【空城】公告不读它。**只读**：只读移动载荷与**派发前定格**的手牌数
+    （:func:`~sgs.skills.move_after.hand_count_after`），不写状态、不落记录——定格读法让
+    "变空"这个边沿在前一个座位的插入结算（【弘援】/【明哲】一类）之后依然成立
+    （用户 2026-12-12 的【缔盟】报障）。
     """
-    from .move_after import hand_count_after, loses_card, move_event
+    from .move_after import hand_count_after, hand_loss, move_event
 
     owner = frame.data.get(MATCH_OWNER_KEY)
     if owner is None:
         return False
     owner = int(owner)
     move = move_event(frame)
-    if move is None or not move.cards:
-        return False
-    if not loses_card(move, owner):
-        return False
-    if move.from_zone.zone is not Zone.HAND:
+    if move is None or not hand_loss(move, owner):
         return False
     frozen = hand_count_after(move, host.state.uid_of(owner))
     if frozen is not None:

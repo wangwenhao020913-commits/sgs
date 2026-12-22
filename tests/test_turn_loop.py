@@ -29,6 +29,7 @@ from support import (
     run_queries,
     run_turns,
 )
+from support.positions import finish_phase_end_engine
 
 PACK = load_content_pack(deck_profile="basic_53")
 
@@ -104,9 +105,29 @@ def test_empty_phases_emit_only_their_body():
         Timing.PHASE_JUDGE_START,
         Timing.PHASE_JUDGE_END,
         Timing.PHASE_FINISH_START,
-        Timing.PHASE_FINISH_END,
     ):
         assert absent not in emitted
+
+
+def test_the_finish_phase_end_is_lazy_and_sits_between_finish_and_turn_end():
+    """bug-batch-2026q6 票 02：``PHASE_FINISH_END`` 已解封（不再属空日志）。
+
+    - 无载体（标准对局 / 金录像）⇒ 连时机记录都不落（惰性）；
+    - 有载体（马良【自书】①的真实回合）⇒ 落在 ``PHASE_FINISH`` 之后、``TURN_END`` 之前。
+    """
+    standard = _run(_small_position(deck=tuple(range(10)), hand_a=(40, 41, 42, 43)))
+    standard_timings = _timings(standard)
+    assert Timing.PHASE_FINISH in standard_timings
+    assert Timing.PHASE_FINISH_END not in standard_timings, (
+        "没有注册在该时机上的实例时，连时机记录都不落"
+    )
+
+    carrier = _timings(finish_phase_end_engine())
+    assert (
+        carrier.index(Timing.PHASE_FINISH)
+        < carrier.index(Timing.PHASE_FINISH_END)
+        < carrier.index(Timing.TURN_END)
+    ), "结束阶段结束时排在结束阶段体之后、回合结束时之前"
 
 
 def test_discard_phase_discards_down_to_current_hp():

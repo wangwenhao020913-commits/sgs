@@ -3,14 +3,15 @@
 覆盖清单 = 「时机节点 → 覆盖它的基准或用例」的映射，定义在
 ``tests/support/timing_coverage.py``。本文件把它变成判决，断言四件事：
 
-1. 清单的键集**恰等于** dispatch 白名单（67 个可从记录流观测的节点）；
+1. 清单的键集**恰等于** dispatch 白名单（69 个可从记录流观测的节点）；
 2. 清单里声明的**每一个**来源都真的 dispatch 它声称覆盖的节点（实测，不靠声明）；
 3. 所有来源的记录流并集**恰等于**白名单（既 ⊇ 也不多）；
-4. 8 个枚举位与 11 个空日志节点**一个都不出现**在任何记录流里。
+4. 8 个枚举位与 10 个空日志节点**一个都不出现**在任何记录流里。
 
-**"⊇ 64" 的重述**（票 18 已登记、票 25 落地、票 32 定格）：64 个已实现类里有 11 个 L2
-边界 / 阶段间节点结构性地不 dispatch、记录流不可见，故机械判据是
-「53 个 M2 可见节点 == 白名单 − 解封批次」+「11 个空日志节点结构性存在且从不出现」。
+**"⊇ 64" 的重述**（票 18 已登记、票 25 落地、票 32 定格）：64 个已实现类里有 10 个 L2
+边界 / 阶段间节点结构性地不 dispatch、记录流不可见（`PHASE_FINISH_END` 于 bug-batch-2026q6
+票 02 解封为惰性 dispatch），故机械判据是
+「53 个 M2 可见节点 == 白名单 − 解封批次」+「10 个空日志节点结构性存在且从不出现」。
 枚举本身的两组划分见 ``tests/test_timing.py``，这里只管"实测覆盖"。
 """
 
@@ -21,13 +22,14 @@ from sgs.timing import DISPATCH_WHITELIST, EMPTY_LOG, ENUM_ONLY, IMPLEMENTED, Ti
 from support.timing_coverage import (
     ALL_SOURCES,
     COVERAGE,
+    FINISH_PHASE_END_SCENE,
     PINDIAN_SCENE,
     STATE_SCENE,
     dispatched,
 )
 
 WHITELIST = frozenset(timing.value for timing in DISPATCH_WHITELIST)
-"""67 个节点按**字符串取值**比较：与记录流里的 ``Timing`` 无关，不受 import 路径影响。"""
+"""69 个节点按**字符串取值**比较：与记录流里的 ``Timing`` 无关，不受 import 路径影响。"""
 
 
 def _collected() -> frozenset[str]:
@@ -53,7 +55,7 @@ def test_every_declared_source_really_dispatches_the_node_it_covers():
 def test_the_union_of_actual_record_streams_is_exactly_the_dispatch_whitelist():
     collected = _collected()
 
-    assert collected >= WHITELIST, "67 个已实现里可从记录流观测的那些，一个不漏"
+    assert collected >= WHITELIST, "69 个已实现里可从记录流观测的那些，一个不漏"
     assert collected == WHITELIST, "也不得多：白名单之外的节点不得被 dispatch"
 
 
@@ -88,6 +90,15 @@ FENGYUJIN_UNSEALED: frozenset[str] = frozenset({Timing.ROUND_START.value})
 
 FENGSIMAYI_UNSEALED: frozenset[str] = frozenset({Timing.ROUND_END.value})
 """feng-simayi 票 03 的增量：L2.26 **新增**的「每轮结束时」（首个载体 = 锋·司马懿【锋藏】②）。"""
+
+PHASE_FINISH_END_UNSEALED: frozenset[str] = frozenset({Timing.PHASE_FINISH_END.value})
+"""bug-batch-2026q6 票 02 的解封增量：L2.23「结束阶段结束时」从 ``EMPTY_LOG`` 解封
+（**不是**新成员；首个载体 = 马良【自书】①）。
+
+派发点 = ``Engine._phase_finish_end``（排在 ``_phase_finish`` 之后、``_turn_end`` 之前），
+**惰性**：没有注册实例时连时机记录都不落 ⇒ 47 条标准金录像逐字节不变。覆盖来源 =
+``position:finish-phase-end``（马良真实回合）。
+"""
 
 STATE_UNSEALED: frozenset[str] = frozenset(
     {Timing.STATE_FLIPPED.value, Timing.STATE_CHAINED.value}
@@ -128,6 +139,7 @@ M2_DISPATCH_WHITELIST = frozenset(
     | YIJIANG2011_UNSEALED
     | HUANGFUSONG_UNSEALED
     | J06_UNSEALED
+    | PHASE_FINISH_END_UNSEALED
 )
 """M2 的 53 个：今天的白名单减去九批解封（M3 一个 + wuming 两个 + 拼点两个 +
 拼点扣置一个 + 轮边界一个 + 状态位两个 + 票 90 的伤害帧首两个 + huangfusong 票 02 的
@@ -154,6 +166,7 @@ def test_the_unsealed_set_is_exactly_the_move_after_node():
         - YIJIANG2011_UNSEALED
         - HUANGFUSONG_UNSEALED
         - J06_UNSEALED
+        - PHASE_FINISH_END_UNSEALED
     )
 
     assert m3_unsealed == {Timing.MOVE_AFTER.value}, "M3 解封的恰是 MOVE_AFTER 一个"
@@ -182,6 +195,7 @@ def test_the_wuming_unseal_adds_exactly_the_two_maxlife_increase_nodes():
         - YIJIANG2011_UNSEALED
         - HUANGFUSONG_UNSEALED
         - J06_UNSEALED
+        - PHASE_FINISH_END_UNSEALED
     )
 
     assert wuming_unsealed == WUMING_UNSEALED
@@ -209,6 +223,7 @@ def test_the_j06_unseal_adds_exactly_the_two_maxlife_decrease_nodes():
         - STATE_UNSEALED
         - YIJIANG2011_UNSEALED
         - HUANGFUSONG_UNSEALED
+        - PHASE_FINISH_END_UNSEALED
     )
 
     assert j06_unsealed == J06_UNSEALED
@@ -241,12 +256,43 @@ def test_the_taocaocao_unseal_is_exactly_the_pindian_placed_node():
         - YIJIANG2011_UNSEALED
         - HUANGFUSONG_UNSEALED
         - J06_UNSEALED
+        - PHASE_FINISH_END_UNSEALED
     )
 
     assert taocaocao_unsealed == TAOCAOCAO_UNSEALED
     assert Timing.RANK_COMPARE_PLACED in COVERAGE, "解封的节点必须有实测来源"
     stream = dispatched(PINDIAN_SCENE)
     assert Timing.RANK_COMPARE_PLACED.value in stream, "拼点帧必须真的派发这个时机"
+
+
+def test_the_bug_batch_2026q6_ticket_02_unseal_is_exactly_the_finish_phase_end_node():
+    """bug-batch-2026q6 票 02：解封增量为 L2.23 ``PHASE_FINISH_END``（从 ``EMPTY_LOG`` 移入白名单）。
+
+    机械含义 = 记录流里真的能看到 ``PHASE_FINISH_END``（来源 = 马良真实回合的
+    ``position:finish-phase-end``）；派发**惰性**（无载体时一条都不落 ⇒ 47 条标准金录像
+    逐字节不变）。
+    """
+    whitelist = {timing.value for timing in DISPATCH_WHITELIST}
+    finish_phase_end_unsealed = (
+        whitelist
+        - M2_DISPATCH_WHITELIST
+        - M3_UNSEALED
+        - WUMING_UNSEALED
+        - PINDIAN_UNSEALED
+        - TAOCAOCAO_UNSEALED
+        - FENGYUJIN_UNSEALED
+        - FENGSIMAYI_UNSEALED
+        - STATE_UNSEALED
+        - YIJIANG2011_UNSEALED
+        - HUANGFUSONG_UNSEALED
+        - J06_UNSEALED
+    )
+
+    assert finish_phase_end_unsealed == PHASE_FINISH_END_UNSEALED
+    assert Timing.PHASE_FINISH_END in COVERAGE, "解封的节点必须有实测来源"
+    stream = dispatched(FINISH_PHASE_END_SCENE)
+    assert Timing.PHASE_FINISH_END.value in stream, "马良真实回合必须真的派发这个时机"
+    assert Timing.PHASE_FINISH_END not in EMPTY_LOG, "解封后不再留在空日志节点里"
 
 
 PHASE_START_NODES = (
@@ -311,6 +357,7 @@ def test_the_state_unseal_adds_exactly_the_two_l17_write_entry_nodes():
         - YIJIANG2011_UNSEALED
         - HUANGFUSONG_UNSEALED
         - J06_UNSEALED
+        - PHASE_FINISH_END_UNSEALED
     )
 
     assert state_unsealed == STATE_UNSEALED
@@ -325,7 +372,7 @@ def test_the_state_unseal_adds_exactly_the_two_l17_write_entry_nodes():
 
 
 def test_the_dispatch_whitelist_and_the_empty_log_nodes_restate_the_implemented_set():
-    assert len(WHITELIST) == 68, (
+    assert len(WHITELIST) == 69, (
         "M2 的 53 + M3 解封的 `MOVE_AFTER`（票 07）+ wuming 票 04 的二时机"
         " + huo-taishici-xunyu 票 03 的拼点二时机 + tao-caocao 票 03 的拼点扣置时机"
         " + feng-yujin 票 02 新增的 `ROUND_START`（轮边界）"
@@ -334,8 +381,9 @@ def test_the_dispatch_whitelist_and_the_empty_log_nodes_restate_the_implemented_
         " + huangfusong 票 02 新增的 `JUDGE_CARD_EFFECT`"
         " + bingshi-shi-zhonghui 票 06 解封的 `MAXLIFE_DECREASE_BEFORE/AFTER`"
         " + feng-simayi 票 03 新增的 `ROUND_END`（轮收尾）"
+        " + bug-batch-2026q6 票 02 解封的 `PHASE_FINISH_END`（结束阶段结束时）"
     )
-    assert len(EMPTY_LOG) == 11
+    assert len(EMPTY_LOG) == 10
     assert WHITELIST | {timing.value for timing in EMPTY_LOG} == {
         timing.value for timing in IMPLEMENTED
     }
@@ -354,7 +402,7 @@ def test_enum_only_and_empty_log_nodes_never_appear_in_any_record_stream():
         "8 个枚举位只留位（含 L17 的其余三个成员），一次都不 dispatch"
     )
     assert collected.isdisjoint({timing.value for timing in EMPTY_LOG}), (
-        "11 个空日志节点结构性存在，但记录流里不出现"
+        "10 个空日志节点结构性存在，但记录流里不出现"
     )
 
 

@@ -1,7 +1,7 @@
 """时机覆盖清单（票 25 / 票 12 §5）：节点 → 覆盖它的基准或用例，连同来源的记录流。
 
 清单的键集必须**恰等于** dispatch 白名单（``sgs.timing.DISPATCH_WHITELIST``，
-67 个可从记录流观测的节点：M2 定格 53 + 逐批解封）。每个值是一组来源 id：
+69 个可从记录流观测的节点：M2 定格 53 + 逐批解封）。每个值是一组来源 id：
 
 - ``baseline:<slug>``：``tests/replays/<slug>.jsonl`` 这条 Golden Replay 的记录流
   （它的字节已由 ``tests/test_replays.py`` 用当前引擎回放验证）；
@@ -35,8 +35,9 @@
 
 **不进清单的节点与理由**（票 12 §5"实战不可达者写明理由"）：
 
-- ``sgs.timing.EMPTY_LOG``（11）：L2 边界 / 阶段间节点，流程结构上不 dispatch
-  （票 18 承票 06 §7 的登记），记录流里不出现，故无来源可挂；
+- ``sgs.timing.EMPTY_LOG``（10）：L2 边界 / 阶段间节点，流程结构上不 dispatch
+  （票 18 承票 06 §7 的登记），记录流里不出现，故无来源可挂（bug-batch-2026q6 票 02 把
+  ``PHASE_FINISH_END`` 移出本表、按惰性解封挂到 ``position:finish-phase-end``）；
 - ``sgs.timing.ENUM_ONLY``（8）：触发它们的前提机制（**失去体力**、**移动前**、
   L17 里没有写入口的 ``HERO_REVEALED`` / ``HERO_REMOVED`` / ``CARD_SHOWN``…）
   仍被排除，只留枚举位——"加 / 减"体力上限均已解封（wuming 票 04 / bingshi-shi-zhonghui
@@ -58,6 +59,7 @@ from sgs.timing import Timing
 
 from .positions import (
     damage_window_engine,
+    finish_phase_end_engine,
     maxlife_decrease_engine,
     maxlife_engine,
     judge_effective_engine,
@@ -93,6 +95,9 @@ JUDGE_EFFECTIVE_SCENE = "position:judge-effective"
 （合成技能 + 一条最小 JUDGE 帧）。"""
 ROUND_END_SCENE = "position:round-end"
 """feng-simayi 票 03：「每轮结束时」（``ROUND_END``）的惰性派发（合成锁定技 + 两人局走完一圈）。"""
+FINISH_PHASE_END_SCENE = "position:finish-phase-end"
+"""bug-batch-2026q6 票 02：L2.23「结束阶段结束时」（``PHASE_FINISH_END``）的惰性派发
+（真实载体 = 马良【自书】①；座位 0 走完一个回合）。"""
 
 
 def _baseline(slug: str) -> str:
@@ -132,6 +137,8 @@ COVERAGE: dict[Timing, tuple[str, ...]] = {
     Timing.PHASE_DISCARD: (TURN_LOOP,),
     Timing.PHASE_DISCARD_END: (TURN_LOOP,),
     Timing.PHASE_FINISH: (TURN_LOOP,),
+    # bug-batch-2026q6 票 02：结束阶段结束时从 EMPTY_LOG 解封（惰性；首个载体 = 马良【自书】①）
+    Timing.PHASE_FINISH_END: (FINISH_PHASE_END_SCENE,),
     Timing.TURN_END: (TURN_LOOP,),
     Timing.TURN_AFTER_END: (TURN_LOOP,),
     # ---- L4 使用结算前：基准 01 的【杀】使用链（它同时给出【闪】抵消的互斥证据） ----
@@ -196,7 +203,7 @@ COVERAGE: dict[Timing, tuple[str, ...]] = {
     Timing.STATE_FLIPPED: (STATE_SCENE,),
     Timing.STATE_CHAINED: (STATE_SCENE,),
 }
-"""68 个可从记录流观测的节点 → 覆盖它的基准 / 构造局面用例。"""
+"""69 个可从记录流观测的节点 → 覆盖它的基准 / 构造局面用例。"""
 
 
 @lru_cache(maxsize=None)
@@ -221,6 +228,8 @@ def stream_records(source_id: str):
         return round_start_engine().records
     if source_id == ROUND_END_SCENE:
         return round_end_engine().records
+    if source_id == FINISH_PHASE_END_SCENE:
+        return finish_phase_end_engine().records
     if source_id == STATE_SCENE:
         return state_engine().records
     if source_id == DAMAGE_WINDOW_SCENE:
