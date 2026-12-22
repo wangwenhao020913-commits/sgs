@@ -2282,14 +2282,15 @@ def test_a_friendly_fire_row_set_never_switches_the_attack_to_the_teammate(
 ) -> None:
     """复核 2026-12-19 的**友伤反例**：把「帮队友」那两类权重取满、伤害队友取负，也不许换招。
 
-    原反例（`335486110689537726 / 222 / 1`，马良坐 1 号）给的是
+    原反例（`335486110689537726 / 222 / 1`，马良坐 1 号；bug-batch-2026q6 票 02 新增的
+    `PHASE_FINISH_END` 时机记录使记录 seq 从 222 后移为 223）给的是
     ``g2_ally_target = +8000`` / ``g2_ally_judge = +8000`` / ``g2_ally_hit = -8000``，旧特征
     把"指向队友"与"帮队友解判定"混在一起 ⇒ 「杀有兵粮寸断的队友」也吃到正分、AI 改杀队友。
     现在三类已分开（伤害 / 解判定 / 其他），同形状的边界行**换不了招**。
     """
     from ai_eval.director import canonical_action, point_query
 
-    query = point_query(335486110689537726, seq=222, seat=1)
+    query = point_query(335486110689537726, seq=223, seat=1)
     rows = (
         (weight_module.correction_key("farmer", "g2_ally_judge_help"), 8000),
         (weight_module.correction_key("farmer", "g2_ally_other"), 8000),

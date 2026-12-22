@@ -1827,6 +1827,7 @@ class Engine:
             self._phase_discard,
             self._phase_discard_end,
             self._phase_finish,
+            self._phase_finish_end,
             self._turn_end,
             self._turn_after_end,
         )
@@ -12785,6 +12786,26 @@ class Engine:
     def _phase_finish(self) -> str | None:
         self.state.phase = Phase.FINISH
         return self._dispatch_phase_body(Timing.PHASE_FINISH, "phase_finish")
+
+    def _phase_finish_end(self) -> str | None:
+        """结束阶段结束时（L2.23，bug-batch-2026q6 票 02）：【自书】①的结算点。
+
+        与 :meth:`_phase_finish` 的分工 = "结束阶段体"与"结束阶段结束时"；本步排在
+        ``_phase_finish`` 之后、``_turn_end`` 之前，故牌面的"其他角色的结束阶段结束时"
+        与 ``TURN_END``（【破军】归还段）不再是同一个时机。
+
+        **惰性更硬**（与 :meth:`_dispatch_round_start` 同形）：没有注册在该时机上的实例时
+        连时机记录都不落 ⇒ 无载体对局（含 47 条标准金录像）的记录流逐字节不变；有载体时才
+        建阶段体帧（可提问、可 ``"stay"``，帧住 ``_turn_data``）。
+
+        回合角色阵亡 / 翻面跳过整个回合时，``_step_turn`` 会把 pc 直接拨到
+        :meth:`_turn_after_end`，本步整段不经过 ⇒ 自书①不会在阵亡路径误弃。
+        """
+        from sgs.skills import timing_hooks_present
+
+        if not timing_hooks_present(self.state, Timing.PHASE_FINISH_END):
+            return None
+        return self._dispatch_phase_body(Timing.PHASE_FINISH_END, "phase_finish_end")
 
     def _turn_end(self) -> str | None:
         """回合结束时（L2.24）：**帧外时机**，与阶段体同一套惰性派发（M6 票 11）。
