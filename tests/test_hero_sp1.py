@@ -9,7 +9,8 @@
   ≠ 我」守卫：把**我手里带标记的牌**全部置入弃牌堆；回合角色阵亡 ⇒ **不弃置**
   （阵亡会跳过整个结束阶段 ⇒ `PHASE_FINISH_END` 根本不派发）；
 - 标记寿命两条：**离开手牌即清**（`LEAVE_ZONE`，载体自己在 `MOVE_AFTER` 里调
-  `clear_card_tags`）+ **回合开始时清除**（`TURN_START` 簿记钩子）；
+  `clear_card_tags`）+ **当前回合结束后清除**（`TURN_AFTER_END` 簿记钩子；bug-batch-2026q6
+  票 13 从下一回合的 `TURN_START` 移来，阵亡 / 翻面跳过也不残留）；
 - ② 自己的回合内**获得牌**（来源不限）⇒ 摸一张（单独一次摸牌；一次获得 N 张仍只摸 1 张）；
   自书自己摸的那一张不再触发自己。
 
@@ -181,7 +182,7 @@ def test_zishu_declares_the_card_text_verbatim_and_never_asks():
     assert [hook.timing for hook in definition.hooks] == [
         Timing.MOVE_AFTER,
         Timing.PHASE_FINISH_END,
-        Timing.TURN_START,
+        Timing.TURN_AFTER_END,
     ]
     assert all(hook.flow is None for hook in definition.hooks), "锁定技：不造 SkillFlow"
 
@@ -360,15 +361,16 @@ def test_zishu_clears_the_mark_when_the_hand_group_is_not_the_first_step():
     assert _has_tag(engine.state, gained), "同一条操作里获得的牌照常打标"
 
 
-def test_zishu_marks_are_swept_at_the_next_turn_start():
-    """寿命①：**回合开始时清除**（`TURN_START` 簿记钩子）——牌留在手里、标记消失。
+def test_zishu_marks_are_swept_at_the_end_of_the_current_turn():
+    """寿命①：**当前回合结束后清除**（`TURN_AFTER_END` 簿记钩子）——牌留在手里、标记消失。
 
-    这一条盖的是"当前角色阵亡 ⇒ 未被弃置"那一支留下的残标记：它不能活到下一个回合。
+    bug-batch-2026q6 票 13：清扫点从"下一回合 `TURN_START`"改到当前回合末；这一条盖的是
+    "当前角色阵亡 ⇒ 未被弃置"那一支留下的残标记：它不能活到下一个回合。
     """
     card = _cards("peach")[0]
     engine, _ = _state(hand=(card,), turn_seat=0)
     _tag(engine, card)
-    engine._turn_start()
+    engine._turn_after_end()
     assert card in engine.state.player(ME).hand, "清扫只去标记，不动牌"
     assert not _has_tag(engine.state, card)
 
@@ -419,7 +421,8 @@ def test_zishu_does_not_discard_when_the_turn_player_died():
 
 
 def test_zishu_does_not_fire_when_death_skips_the_finish_phase():
-    """回合角色阵亡 ⇒ 剩余阶段整段跳过，`PHASE_FINISH_END` 不派发、自书①也不触发。"""
+    """回合角色阵亡 ⇒ 剩余阶段整段跳过：`PHASE_FINISH_END` 不派发、自书①不触发、
+    但**本回合结束后的清扫照样清掉标记**（bug-batch-2026q6 票 13）。"""
     marked = _cards("peach")[0]
     engine, _ = _state(hand=(marked,), turn_seat=0)
     _tag(engine, marked)
@@ -427,8 +430,8 @@ def test_zishu_does_not_fire_when_death_skips_the_finish_phase():
     engine._round_start_pending = False  # 直接进入回合环的阵亡跳过分支
     engine._step_turn()
     assert not ran_timing(engine, Timing.PHASE_FINISH_END), "跳过结束阶段 ⇒ 时点不派发"
-    assert marked in engine.state.player(ME).hand, "不弃置（标记清扫归 13 票）"
-    assert _has_tag(engine.state, marked), "本票不动标记清扫"
+    assert marked in engine.state.player(ME).hand, "不满足弃置条件 ⇒ 自书牌保留"
+    assert not _has_tag(engine.state, marked), "本回合结束后的清扫仍清掉标记（不跨回合）"
 
 
 def test_zishu_discard_precedes_pojun_return_in_a_real_turn():

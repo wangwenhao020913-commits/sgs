@@ -7,10 +7,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from sgs.data import RuleConfig, load_content_pack
+from sgs.data import CardTagType, RuleConfig, hero_skill_id, load_content_pack
 from sgs.engine import Engine, record_json
 from sgs.state import (
     ActivateSkill,
+    CardTag,
     FrameKind,
     MoveReason,
     Phase,
@@ -469,6 +470,67 @@ def test_a_skipped_turn_does_not_clear_the_jie_luoyi_bonus():
     # ② 轮到座位 0 真正开始的回合：`TURN_START` 到了，这一份加伤才清掉。
     _step_until(engine, lambda e: _turn_start_seats(e)[-1] == 0, players)
     assert engine.state.player(0).luoyi_until_next_turn is False, "真正开始的回合才清"
+
+
+def test_zishu_marks_do_not_survive_a_skipped_next_turn():
+    """bug-batch-2026q6 票 13：标记在**当前回合末**清掉，下一位被翻面跳过的角色也带不走它。
+
+    构造：座位 0 的回合里给座位 1 马良的手牌打「自书」标记（= 回合外获得），随后座位 0
+    **阵亡**（跳过结束阶段 ⇒ 自书①不弃置，标记留在手里），座位 1 又背面朝上 ⇒ 他的回合在
+    "回合开始前"整段跳过（不发 `TURN_START`）。旧清扫挂在下一回合 `TURN_START` ⇒ 标记跨过
+    整个被跳过的回合并留到座位 2 真实回合；新清扫在当前回合末兑现 ⇒ 座位 1 的"回合开始前"
+    乃至座位 2 的 `TURN_START` 都读不到旧标记。
+    """
+    marked = 40
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(),
+            SeatSpec(hero="maliang", hand=(marked,)),
+            SeatSpec(),
+        ],
+        deck=tuple(range(10)),
+        turn_seat=0,
+        phase=Phase.PREPARE,
+    )
+    engine = Engine.from_state(state, seed=1)
+    engine.set_flipped(None, 1, True)
+    players = [RecordingPlayer(), RecordingPlayer(), RecordingPlayer()]
+
+    # 座位 0 的回合已经开始（旧的 TURN_START 清扫时点已过），再打上「自书」标记。
+    _step_until(engine, lambda e: _turn_start_seats(e) == [0], players)
+    engine.add_card_tag(
+        marked,
+        CardTag(
+            tag_type=CardTagType.ZISHU,
+            owner=1,
+            skill_id=hero_skill_id("maliang", "zishu"),
+        ),
+    )
+    # 座位 0 在自己的回合内阵亡：结束阶段整段跳过（自书①不弃置），标记留到回合末清扫。
+    engine.state.player(0).alive = False
+
+    # 座位 1 的"回合开始前"到了、翻回正面、回合被跳过。
+    _step_until(
+        engine,
+        lambda e: any(
+            record.kind == "timing"
+            and record.timing is Timing.TURN_BEFORE_START
+            and record.actor == 1
+            for record in e.records
+        ),
+        players,
+    )
+    assert marked in engine.state.player(1).hand, "清扫只去标记，不动牌"
+    assert not any(
+        tag.tag_type is CardTagType.ZISHU for tag in engine.state.tags_of(marked)
+    ), "上一回合结束时就该清掉；翻面跳过不携带旧标记"
+
+    # 再下一个真实回合（座位 2）开始时同样无残留。
+    _step_until(engine, lambda e: _turn_start_seats(e) == [0, 2], players)
+    assert not any(
+        tag.tag_type is CardTagType.ZISHU for tag in engine.state.tags_of(marked)
+    ), "被跳过的回合一过，下一真实回合开始无残留"
 
 
 # ---------------------------------------------------------------------------

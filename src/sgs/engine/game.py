@@ -6902,9 +6902,10 @@ class Engine:
         )
         if to_zone.zone is Zone.DISCARD:
             # 幽思境首段的判据（mo-caozhi 票 01 / FW05）：这张牌**为什么**进的弃牌堆。
-            # 记在搬牌入口（不是各调用点），故弃置 / 使用后 / 判定 / 阵亡清区 / 重铸都覆盖；
-            # 原因由帧类型 + "是不是本次的牌"判（见 :meth:`_discard_cause`），不读 reason。
-            self.state.note_discard_cause(card_ids, self._discard_cause(frame, card_ids))
+            # 这里只**判定**原因（帧类型 + "是不是本次的牌"，见 :meth:`_discard_cause`），
+            # 写入由搬牌原语 ``move_card`` 与 ``note_discard_suits`` 同处完成——故弃置 /
+            # 使用后 / 判定 / 阵亡清区 / 重铸都覆盖，直调原语的路径也不会漏记。
+            ctx = replace(ctx, discard_cause=self._discard_cause(frame, card_ids))
         delta = move_card(
             self.state,
             ctx,
@@ -6957,6 +6958,8 @@ class Engine:
         （``USE`` 帧 vs ``PLAY`` 帧）加"牌是不是本次的那一张 / 那些素材"。
 
         帧外移动（``frame is None``：弃牌阶段的自弃、阵亡清区）一律 ``"other"``。
+        本方法只负责判定；结果经 :class:`~sgs.effects.EffectContext` 传给
+        :func:`~sgs.effects.move_card`，由原语写入 ``turn_discard_log``。
         """
         if frame is None or frame.kind is not FrameKind.USE:
             return "other"
@@ -12220,6 +12223,7 @@ class Engine:
         *,
         data: Mapping[str, Any] | None = None,
         actor: int | None | _TurnSeat = _TURN_SEAT,
+        emit_record: bool = True,
     ) -> Control:
         """**帧外时机**的钩子派发（票 10）：空实现照记，有提供者才惰性建帧。
 
@@ -12235,6 +12239,11 @@ class Engine:
         都保持 ``None``，不把"游戏开始时"伪装成第一个座位的回合事件）。这类钩子的
         "关于我"自校因此读 ``MATCH_OWNER_KEY``（``hook_owner``，条件求值期写），
         不读 ``source``。
+
+        ``emit_record=False``（bug-batch-2026q6 票 13）：**只派发钩子、不落时机记录**。
+        服务 ``TURN_AFTER_END``：被翻面跳过的回合按既有口径不发那条记录，但收尾清理照样
+        跑，挂在这个时机上的簿记段（自书标记清扫）也不该被跳过。没有该时机的载体时仍然
+        零动作（不建帧、不改记录流）。
 
         阶段体（准备 / 摸牌 / 结束）没有结算帧，而钩子必须能提问并跨重入续跑，故这里给
         它一个**不压栈**的持久帧（住 ``_turn_data``）：它不进记录流、不参与步骤表，
@@ -12252,7 +12261,8 @@ class Engine:
         store = self._turn_data
         if key not in store:
             seat = self.state.turn_seat if actor is _TURN_SEAT else actor
-            self.emit_timing(timing, actor=seat)
+            if emit_record:
+                self.emit_timing(timing, actor=seat)
             if not timing_hooks_present(self.state, timing):
                 store[key] = None
                 return None
@@ -12876,15 +12886,16 @@ class Engine:
         # 借刀窗口那类回合外读点也看不到差异。
         for player in self.state.players:
             player.card_use_counts.pop(WINE_COUNT_KEY, None)
-        # 重入只可能来自上面那次挂起续跑：``TURN_AFTER_END`` 已经落过就不要再落一条。
-        # 被翻面跳过的回合**没有进入过**，故也不发"回合结束后"（清理照跑，见
-        # :meth:`_turn_before_start`）。
-        if not self._turn_data.get("turn_after_end_emitted") and not self._turn_data.get(
-            SKIPPED_TURN_KEY
-        ):
-            self._turn_data["turn_after_end_emitted"] = True
-            self.emit_timing(Timing.TURN_AFTER_END, actor=self.state.turn_seat)
-        return None
+        # ``TURN_AFTER_END`` 也是**帧外时机**（bug-batch-2026q6 票 13）：与
+        # `PHASE_FINISH_END` 同一条惰性派发路径——有载体才建帧（可提问、可 "stay"），
+        # 无载体时只落原来那条记录，记录流逐字节不变。被翻面跳过的回合**没有进入过**，
+        # 故照旧不发那条记录（`emit_record=False`）；但收尾清理照样跑，挂在这个时机上的
+        # 簿记段（自书标记清扫）也不该被跳过 ⇒ 仍派发钩子。
+        return self._dispatch_phase_body(
+            Timing.TURN_AFTER_END,
+            "turn_after_end",
+            emit_record=not self._turn_data.get(SKIPPED_TURN_KEY),
+        )
 
     def _turn_seat(self) -> int:
         seat = self.state.turn_seat
