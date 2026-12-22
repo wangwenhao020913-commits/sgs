@@ -31,7 +31,6 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
 
 from sgs.data import (
     CoinsEffect,
@@ -2764,7 +2763,7 @@ def test_a_conditional_grant_is_absent_from_the_grants_when_unmet() -> None:
 
 
 def test_a_script_grant_has_to_fit_the_seat_skill_budget() -> None:
-    """``grant`` **占用该座位的技能预算**（与 ``grants`` 同一条校验）：主角满 4 条 ⇒ 第 5 条被拒。"""
+    """``grant`` **占用该座位的技能预算**：主角满 4 条 ⇒ 第 5 条给可读拒绝（带 rule_id）。"""
     lib = _library_with_script_skills(
         GlobalSkill(
             id="gs.script_grant",
@@ -2774,8 +2773,34 @@ def test_a_script_grant_has_to_fit_the_seat_skill_budget() -> None:
         )
     )
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(ScriptError) as caught:
         _compile(lib=lib, backpack=backpack(SKILL_A, SKILL_B, SKILL_C, SKILL_D))
+
+    assert caught.value.rule_id == "script.compile.too_many_skills"
+    assert "座位 0" in caught.value.reason and "4" in caught.value.reason
+
+
+def test_a_global_grant_that_overflows_an_ai_seat_is_a_readable_rejection() -> None:
+    """去重后 AI 座位超 6 条 ⇒ 可读 ScriptError，不让 PveConfig 的裸 ValidationError 冒出去。
+
+    酒馆夹具的 ``tpl.grunt`` 带 4 条初始技能、随机池里再抽 2 条（= 6），剧本级敌方 grant
+    再给一条不同的 ⇒ 第 7 条超限；去重（另一敌座同 id）后才计数。
+    """
+    base = _edited_library(
+        templates={
+            "tpl.grunt": {
+                "initial_skills": (SKILL_E, SKILL_F, SKILL_G, SKILL_H),
+                "random": RandomSkills(pool="pool.grunts", count=(2, 2)),
+            }
+        }
+    )
+    lib = _grant_library(side=GlobalSkillSide.ENEMY, skill=SKILL_C, base=base)
+
+    with pytest.raises(ScriptError) as caught:
+        _compile(lib=lib)
+
+    assert caught.value.rule_id == "script.compile.too_many_skills"
+    assert "座位 2" in caught.value.reason and "6" in caught.value.reason
 
 
 # ---------------------------------------------------------------------------
@@ -3361,3 +3386,149 @@ def test_an_event_that_changes_the_path_is_not_drawn_in_the_last_two_columns() -
     assert _drawn_event_ids(
         five, "q1", node_status=completed(LAYER_ID, "q0")
     ) == {"ev.reach", "ev.plain"}, "cols = 5 ⇒ col 1 不在最后两列，改路事件照常可抽"
+
+
+# ---------------------------------------------------------------------------
+# 十、按座位对技能授予去重（bug-batch 2026q6 票 06b）
+#
+# 06a 起背包可以存重复技能：进入战斗的 ``compile_battle`` 必须按 ``(seat, id)`` 去重
+# （与 ``PveConfig`` 的同座重复判据同键，跨 kind 也算），保留首次出现位置；不同座位的
+# 同一技能各自保留。去重之后再逐座复核技能 / 遗物上限，超限给带 ``rule_id`` 的可读拒。
+# ---------------------------------------------------------------------------
+
+
+def _grant_library(
+    *, side: GlobalSkillSide, skill: str, base: ScriptLibrary | None = None
+) -> ScriptLibrary:
+    """在快照上挂一条 ``grant`` 形态的剧本级全局技能（按座去重探针）。
+
+    ``base`` 省略 = 共用夹具；给定时在它的模板 / 池子上继续挂（不丢调用方的改写）。
+    """
+    source = library() if base is None else base
+    definition = GlobalSkill(
+        id="gs.dedupe",
+        name="按座去重探针",
+        side=side,
+        grant=GlobalSkillGrant(skill=skill),
+    )
+    references = (GlobalSkillRef(skill=definition.id),)
+    scripts = tuple(
+        script.model_copy(update={"global_skills": references})
+        if script.id == "probe"
+        else script
+        for script in source.scripts
+    )
+    return source.model_copy(
+        update={
+            "scripts": scripts,
+            "global_skills": source.global_skills + (definition,),
+        }
+    )
+
+
+def test_duplicate_equipped_skills_grant_the_principal_seat_one_skill_and_keep_the_first_position() -> None:
+    """主角出战槽两条同一技能：该座只生成一条技能授予，位置取首次出现（遗物照旧）。"""
+    compiled = _compile(
+        backpack=backpack(SKILL_A, SKILL_B, SKILL_A), relics=(RELIC_X,)
+    )
+
+    assert [
+        (grant.kind, grant.id) for grant in compiled.pve.grants if grant.seat == 0
+    ] == [
+        ("skill", SKILL_A),
+        ("skill", SKILL_B),
+        ("relic", RELIC_X),
+    ]
+
+
+def test_duplicate_equipped_skills_are_deduped_before_the_principal_budget_is_checked() -> None:
+    """去重后再计数：A,A,B,C + 全局 D ⇒ 去重后 4 条，正好在主角 4 条上限内。"""
+    lib = _grant_library(side=GlobalSkillSide.ALLY, skill=SKILL_D)
+    compiled = _compile(lib=lib, backpack=backpack(SKILL_A, SKILL_A, SKILL_B, SKILL_C))
+
+    assert _skills_by_seat(compiled)[0] == (SKILL_A, SKILL_B, SKILL_C, SKILL_D)
+
+
+def test_a_global_grant_duplicating_an_equipped_skill_does_not_take_a_second_budget_slot() -> None:
+    """全局 grant 与出战槽同 id：该座只一条，且不占第 5 个技能位（4 条仍是 4 条）。"""
+    lib = _grant_library(side=GlobalSkillSide.ALLY, skill=SKILL_A)
+    compiled = _compile(
+        lib=lib, backpack=backpack(SKILL_A, SKILL_B, SKILL_C, SKILL_D)
+    )
+    by_seat = _skills_by_seat(compiled)
+
+    assert by_seat[0] == (
+        SKILL_A,
+        SKILL_B,
+        SKILL_C,
+        SKILL_D,
+    ), "全局那一份被去重掉，不是把第 5 条塞进预算"
+    assert SKILL_A in by_seat[1], "同一 id 在别的座位照样各得一份"
+
+
+def test_a_global_grant_colliding_with_an_ally_template_skill_is_granted_once_on_that_seat() -> None:
+    """全局 grant 与模板技能同 id（AI 队友）：该座一条；主角照样拿全局那一条。"""
+    lib = _grant_library(side=GlobalSkillSide.ALLY, skill=SKILL_E)
+    compiled = _compile(lib=lib)
+    by_seat = _skills_by_seat(compiled)
+
+    assert by_seat[1] == (SKILL_E,), "模板技能与全局授予同 id ⇒ 该座一条"
+    assert by_seat[0] == (SKILL_E,), "主角拿全局授予的那一条"
+
+
+def test_a_global_grant_colliding_with_an_enemy_template_skill_is_granted_once_on_that_seat() -> None:
+    """全局 grant 与敌方模板技能同 id：该座一条；同侧另一座仍拿到它。"""
+    lib = _grant_library(side=GlobalSkillSide.ENEMY, skill=SKILL_C)
+    compiled = _compile(lib=lib)
+    by_seat = _skills_by_seat(compiled)
+
+    assert by_seat[3] == (SKILL_C,), "渠帅模板自带 SKILL_C + 全局授予同 id ⇒ 一条"
+    assert by_seat[2].count(SKILL_C) == 1, "同侧另一座也要拿到它，且只一次"
+
+
+def test_a_global_grant_colliding_with_a_troop_skill_is_granted_once_on_the_troop_seat() -> None:
+    """全局 grant 与兵自己的技能同 id：兵座一条（兵是 ally，友方授予照样落地）。"""
+    lib = _grant_library(side=GlobalSkillSide.ALLY, skill=SKILL_B)
+    compiled = _compile(lib=lib, troop=_troop(skills=(SKILL_B,)))
+    troop_seat = len(compiled.pve.seats) - 1
+
+    assert compiled.pve.seats[troop_seat].name == TROOP_SEAT_NAME
+    assert _skills_by_seat(compiled)[troop_seat] == (SKILL_B,)
+
+
+def test_the_same_skill_on_two_seats_is_kept_once_per_seat() -> None:
+    """去重键含座位：主角出战槽与兵带同一技能，两座各一条（不是全局按 id 去重）。"""
+    compiled = _compile(
+        backpack=backpack(SKILL_A, SKILL_A), troop=_troop(skills=(SKILL_A,))
+    )
+    by_seat = _skills_by_seat(compiled)
+
+    assert by_seat[0] == (SKILL_A,), "主角座一条"
+    assert by_seat[len(compiled.pve.seats) - 1] == (SKILL_A,), "兵座一条"
+
+
+def test_an_equipped_skill_and_a_bagua_skill_with_the_same_id_stay_once_on_each_seat() -> None:
+    """出战槽与兵法槽同技能 ⇒ 主角与兵各一条，编译成功（错误做法：全局按 id 去重）。"""
+    slots = list(backpack(SKILL_E).slots)
+    slots[23] = SKILL_E
+    compiled = _compile(
+        backpack=Backpack(slots=tuple(slots)), troop=_troop(), bagua_slots=(23,)
+    )
+    by_seat = _skills_by_seat(compiled)
+
+    assert by_seat[0] == (SKILL_E,), "主角只看出战槽：一条"
+    assert by_seat[len(compiled.pve.seats) - 1] == (SKILL_E,), "兵看兵法槽：一条"
+
+
+def test_a_global_grant_colliding_with_a_relic_is_dropped_for_the_earlier_relic() -> None:
+    """同座去重跨 kind（与 PveConfig 一致）：全局授予与遗物同 id 时保留先到的遗物。"""
+    lib = _grant_library(side=GlobalSkillSide.ALLY, skill=RELIC_X)
+    compiled = _compile(lib=lib, relics=(RELIC_X,))
+
+    seat_zero = [
+        (grant.kind, grant.id) for grant in compiled.pve.grants if grant.seat == 0
+    ]
+    assert seat_zero == [("relic", RELIC_X)], "遗物先出现 ⇒ 全局那一份被去掉"
+    assert ("skill", RELIC_X) in [
+        (grant.kind, grant.id) for grant in compiled.pve.grants if grant.seat == 1
+    ], "别的座位同 id 仍保留（跨座位允许）"
