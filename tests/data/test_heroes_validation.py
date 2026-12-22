@@ -999,12 +999,12 @@ def test_a_star_skill_declares_its_awakening_and_is_not_on_the_hero_card():
     )
 
 
-def test_granted_by_must_name_an_awakening_or_limited_skill_of_the_same_hero():
-    """加载期校验：``granted_by`` 指向不存在的技能 / 非一次性技能，都必须报错。
+def test_granted_by_must_name_a_skill_of_the_same_hero():
+    """加载期校验：``granted_by`` 指向本武将清单里不存在的技能必须报错。
 
-    sp5-pangtong-liuqi 票 03（用户 2026-11-12 签「放宽」）：闭集从 ``{觉醒技}`` 扩到
-    ``{觉醒技, 限定技}`` —— 判据是"一次性转变"，不是类型名（SP庞统【送丧】是限定技，
-    它授予 ☆【展骥】）。指向**普通技**仍然报同一条 ``rule_id``。
+    sp5-pangtong-liuqi 票 03（用户 2026-11-12 签「放宽」）把闭集从 ``{觉醒技}`` 扩到
+    ``{觉醒技, 限定技}``；势桓阶票（用户 2026-12-23 签）再放宽到**普通技也可以授予**
+    （【共谋】授予 ☆【奇策】）。本条只钉"目标必须存在"这一道结构校验。
     """
     raw = load_heroes("jie").model_dump(mode="json")
     for hero in raw["heroes"]:
@@ -1016,23 +1016,22 @@ def test_granted_by_must_name_an_awakening_or_limited_skill_of_the_same_hero():
         error.rule_id for error in excinfo.value.errors
     }
 
+
+def test_granted_by_may_name_a_normal_skill_of_the_same_hero():
+    """势桓阶票（用户 2026-12-23 签）：``granted_by`` 可以指向**普通技**。
+
+    用【界徐庶】的 ☆【荐言】改指其普通技【诛害】做正例；数据面的注册是真实存在的
+    （势桓阶【共谋】→ ☆【奇策】），这里额外钉住"普通技不再被类型闸拒绝"。
+    """
     raw = load_heroes("jie").model_dump(mode="json")
     for hero in raw["heroes"]:
         if hero["id"] == "jie_xushu":
             hero["skills"][2]["granted_by"] = "zhuhai"
-    with pytest.raises(DataLoadError) as excinfo:
-        validate_heroes(raw, file="heroes.jie.json")
-    assert "heroes.granted_by_not_awakening" in {
-        error.rule_id for error in excinfo.value.errors
-    }
+    validate_heroes(raw, file="heroes.jie.json")
 
 
 def test_granted_by_may_name_a_limited_skill_of_the_same_hero():
-    """票 03 的正例：``granted_by`` 指向**限定技**是合法的（不抛 ``DataLoadError``）。
-
-    把【诛害】的类型改成 ``LIMITED`` 来构造"一次性技能"：校验只认"一次性"这一条，
-    与这条技能叫什么、在哪张表里无关。
-    """
+    """票 03 的正例：``granted_by`` 指向**限定技**仍然合法（不抛 ``DataLoadError``）。"""
     raw = load_heroes("jie").model_dump(mode="json")
     for hero in raw["heroes"]:
         if hero["id"] == "jie_xushu":

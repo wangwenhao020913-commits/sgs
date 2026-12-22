@@ -2178,38 +2178,6 @@ def test_xiahouba_star_shensu_at_hp_one_skips_judge_and_draw_and_uses_a_slash():
     ), "这一问来自夏侯霸的 ☆【神速】（询问身份跟着实例走）"
 
 
-def test_granted_by_only_accepts_a_declared_derived_source(monkeypatch):
-    """数据面：☆ 的 `granted_by` 指向一条 NORMAL 技能时，只有**显式派生**才被接受。
-
-    正例 = 真实数据（【豹变】的 `derived_skills` 包含三条 ☆）；反例 = 把那条声明摘掉 ⇒
-    加载期 fail-closed（`heroes.granted_by_not_awakening`），不是静默放行。
-    """
-    from dataclasses import replace
-    from types import MappingProxyType
-
-    import pytest
-
-    from sgs.data import DataLoadError, load_heroes, validate_heroes
-    from sgs.skills import CATALOG as SKILL_CATALOG
-    from sgs.skills import catalog as catalog_module
-
-    raw = load_heroes("sp1").model_dump(mode="json")
-    validate_heroes(raw, file="heroes.sp1.json")  # 正例：不抛
-
-    stripped = replace(SKILL_CATALOG[BAOBIAN], derived_skills=())
-    patched = MappingProxyType({**SKILL_CATALOG, BAOBIAN: stripped})
-    monkeypatch.setattr(catalog_module, "CATALOG", patched)
-    monkeypatch.setattr("sgs.skills.CATALOG", patched)
-
-    with pytest.raises(DataLoadError) as excinfo:
-        validate_heroes(raw, file="heroes.sp1.json")
-
-    rules = [error.rule_id for error in excinfo.value.errors]
-    assert rules == ["heroes.granted_by_not_awakening"] * 3, (
-        f"摘掉派生声明后三条 ☆ 都要 fail-closed，实得 {rules}"
-    )
-
-
 def test_taoxin_pool_is_attack_range_only_not_target_legality():
     """【空城】只让选项 1 没有合法牌，**不**把目标移出【挑衅】的目标池。
 
