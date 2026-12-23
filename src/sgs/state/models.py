@@ -1775,6 +1775,20 @@ class Player(BaseModel):
     "for 迭代无序容器"，且一回合最多几条。**不发 delta**：与 ``wenji_names`` 同姿态
     （回放按同一次发动重建）。
     """
+    jianyi_armor_entries: tuple[tuple[int, bool, int], ...] = ()
+    """本回合每张**防具牌最后一次进入弃牌堆**的 ``(card_id, 是否因弃置, turn_seq)``
+    （始计篇-严包·蒋钦【俭衣】，shiji-yan-jiangqin 票 01 / 02 / J3 = A）。
+
+    写入唯一入口 = :func:`sgs.skills.hero_yan._jianyi_record`（`MOVE_AFTER` 的强制 /
+    簿记钩子，记本回合任意座位把防具牌送进弃牌堆的**最后一次**原因；是否弃置按
+    :func:`sgs.skills.move_after.discard_loss` 同一两档，按 step 判）；读取方 =
+    同一条技能的 `TURN_END` 强制钩子（只取 `turn_seq == state.turn_seq` 且仍留在
+    弃牌堆里的、最后原因为「弃置」的防具牌）。**作用域 = 一个回合**：按 `turn_seq`
+    过滤，不靠 `_clear_turn_effects`；**不发 delta、不进投影**：回放按同一串搬牌重建。
+    **记录方案 = A（技能自记）**：用户 2026-12-23 签；失效 / 失去技能期间不补记
+    （与 `wenji_names` / `yingyuan_names` 的簿记惯例同姿态）。用元组而不是 list / set：
+    源码纪律禁“for 迭代无序容器”，且一回合的防具牌很少。
+    """
     dingpin_barred_targets: list[int] = Field(default_factory=list)
     """本回合**不能再对其发动【定品】**的目标座位（去重、座位升序）。
 

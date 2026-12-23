@@ -30,7 +30,7 @@ from sgs.effects import (
     locate,
     targets_within_attack_range,
 )
-from sgs.state import FrameKind, MoveReason, SelectionSpec, Zone, ZoneRef
+from sgs.state import FrameKind, MoveReason, SelectionSpec, Slot, SlotKind, Zone, ZoneRef
 from sgs.timing import Timing
 
 from .catalog import (
@@ -46,6 +46,7 @@ from .catalog import (
     skill_used_this_turn,
 )
 from .flow import FlowAnswers, PickOption, SkillFlow, option_seat, seat_choice
+from .move_after import move_event, operation_steps
 from .phase_body import PhaseBodySkill
 from .zhengsu import (
     HOUFENG,
@@ -67,6 +68,8 @@ __all__ = [
     "HOUFENG_FLOW",
     "JUJIANG",
     "JUJIANG_FLOW",
+    "JIANGQIN",
+    "JIANYI",
     "SHIJI",
     "SHIJI_FLOW",
     "ZHENGJUN",
@@ -79,6 +82,7 @@ __all__ = [
     "huangfusong_skill_definitions",
     "zhujun_activation_plans",
     "zhujun_skill_definitions",
+    "jiangqin_skill_definitions",
     # 神姜维（shiji-yan-shenjiangwei 票 01）
     "HUITIAN",
     "HUITIAN_FLOW",
@@ -101,9 +105,13 @@ HUANGFUSONG = "huangfusong"
 ZHUJUN = "zhujun"
 """朱儁的武将 id（同一份数据文件的第二个条目；zhujun 票 01）。"""
 
+JIANGQIN = "jiangqin"
+"""蒋钦的武将 id（同一份数据文件的第四个条目；shiji-yan-jiangqin 票 01）。"""
+
 TAOLUAN = hero_skill_id(HUANGFUSONG, "taoluan")
 SHIJI = hero_skill_id(HUANGFUSONG, "shiji")
 JUJIANG = hero_skill_id(ZHUJUN, "jujiang")
+JIANYI = hero_skill_id(JIANGQIN, "jianyi")
 TAOLUAN_GAIN = "taoluan:gain"
 TAOLUAN_SLASH = "taoluan:slash"
 """二选一的选项 id（选项文本在 ``SkillDef.step_requirements`` 与 `options.js` 里）。"""
@@ -1153,3 +1161,215 @@ def shen_jiangwei_activation_plans() -> dict[str, Any]:
         return ActivationPlan()
 
     return {TIANTAO: plan}
+
+
+# ---------------------------------------------------------------------------
+# 始计篇-严包·蒋钦【俭衣】（shiji-yan-jiangqin 票 01 / 02；J3 = A 技能自记）
+#
+#     俭衣：锁定技，其他角色的回合结束时，若弃牌堆中有本回合因弃置而置入的防具牌，
+#           你选择一张获得之。
+#
+# 用户 2026-12-23 签：Q1/Q2/Q3（尚义）与 02 的 A1（按 OL「回合结束时」= TURN_END；
+# 移动版「回合结束后」只登记平台差异、不实现）；J3/J4 选 A（本仓既有技能自记惯例，
+# 不动引擎）。「因弃置」的两档见账本「落英」读法行：
+# DISCARD 或（LOSE ∧ 落点弃牌堆 ∧ 有操使者）；顶替 / 重铸 / 拼点 / 判定不算。
+# 本回合的记录按 `turn_seq` 过滤（不靠 `_clear_turn_effects`）；失效 / 失去期间不补记。
+# ---------------------------------------------------------------------------
+
+_JIANYI_REQUIREMENT = (
+    "锁定技，其他角色的回合结束时，若弃牌堆中有本回合因弃置而置入的防具牌，"
+    "你选择一张获得之。"
+)
+
+_JIANYI_TIMED_REQUIREMENT = "俭衣：选择一张本回合因弃置而置入弃牌堆的防具牌获得之"
+
+_ASK_JIANYI_PICK = "jianyi:pick"
+"""【俭衣】选牌的询问位置（`ask_selection` 的 owner；不是技能 id）。"""
+
+
+def _jianyi_was_discarded(step: Any) -> bool:
+    """这一步算不算**弃置**——与 :func:`sgs.skills.move_after.discard_loss` 同一两档。
+
+    直接弃置 = ``DISCARD``；【过河拆桥】这类「别人动手」的弃置 = ``LOSE`` + 落点弃牌堆
+    + 有操使者；重铸 / 拼点 / 判定区离场 / 顶替都不算。
+    """
+    if step.reason is MoveReason.DISCARD:
+        return True
+    return (
+        step.reason is MoveReason.LOSE
+        and step.to_zone.zone is Zone.DISCARD
+        and step.actor is not None
+    )
+
+
+def _jianyi_entry(
+    entries: tuple[tuple[int, bool, int], ...], card_id: int, turn: int
+) -> bool | None:
+    """本回合这张防具牌最后一次入弃的原因（True = 因弃置）；没有记录 ⇒ None。"""
+    for entry_id, discarded, seq in entries:
+        if entry_id == card_id and seq == turn:
+            return discarded
+    return None
+
+
+def _jianyi_candidates(state: Any, owner: int) -> tuple[int, ...]:
+    """候选：此刻仍在弃牌堆、本回合最后原因为「弃置」的**实体防具牌**（弃牌堆序）。"""
+    turn = int(state.turn_seq)
+    entries = state.player(owner).jianyi_armor_entries
+    candidates: list[int] = []
+    for card_id in state.discard:
+        card = state.card(card_id)
+        if card.slot is not SlotKind.ARMOR:
+            continue
+        if _jianyi_entry(entries, int(card_id), turn) is True:
+            candidates.append(int(card_id))
+    return tuple(candidates)
+
+
+def _jianyi_record_condition(host: Any, frame: Any) -> bool:
+    """簿记条件：这次移动里有防具牌落进弃牌堆（任意原因，非弃置也要覆盖旧记录）。"""
+    del host
+    if frame.data.get(MATCH_OWNER_KEY) is None:
+        return False
+    move = move_event(frame)
+    if move is None:
+        return False
+    for step in operation_steps(move):
+        if step.to_zone.zone is not Zone.DISCARD:
+            continue
+        if any(card.slot is SlotKind.ARMOR for card in step.cards):
+            return True
+    return False
+
+
+def _jianyi_record(host: Any, frame: Any) -> Any:
+    """`MOVE_AFTER` 强制 / 簿记：记本回合每张防具牌**最后一次**进弃牌堆的原因。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return None
+    owner = int(owner)
+    move = move_event(frame)
+    if move is None:
+        return None
+    state = host.state
+    turn = int(state.turn_seq)
+    entries = [
+        (int(entry_id), bool(discarded), int(seq))
+        for entry_id, discarded, seq in state.player(owner).jianyi_armor_entries
+        if int(seq) == turn
+    ]
+    for step in operation_steps(move):
+        if step.to_zone.zone is not Zone.DISCARD:
+            continue
+        discarded = _jianyi_was_discarded(step)
+        for card in step.cards:
+            if card.slot is not SlotKind.ARMOR:
+                continue
+            card_id = int(card.card_id)
+            entries = [entry for entry in entries if entry[0] != card_id]
+            entries.append((card_id, discarded, turn))
+    state.player(owner).jianyi_armor_entries = tuple(entries)
+    return None
+
+
+def _jianyi_condition(host: Any, frame: Any) -> bool:
+    """触发条件：自己活着 ∧ 不是自己的回合 ∧ 弃牌堆里有符合条件的防具牌。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return False
+    owner = int(owner)
+    state = host.state
+    if not state.player(owner).alive:
+        return False
+    if state.turn_seat is None or int(state.turn_seat) == owner:
+        return False
+    return bool(_jianyi_candidates(state, owner))
+
+
+def _jianyi_turn_end(host: Any, frame: Any) -> Any:
+    """`TURN_END` 强制段：选一张（多于一张才问）获得之；拿牌挂起走帧内游标。"""
+    owner = frame.data.get(MATCH_OWNER_KEY)
+    if owner is None:
+        return None
+    owner = int(owner)
+    state = host.state
+    prefix = f"jianyi:{owner}"
+    if frame.data.get(f"{prefix}:done"):
+        return None
+    if not state.player(owner).alive:
+        return None
+    if state.turn_seat is None or int(state.turn_seat) == owner:
+        return None
+    candidates = _jianyi_candidates(state, owner)
+    if not candidates:
+        return None
+    picked = frame.data.get(f"{prefix}:picked")
+    if picked is None:
+        cards = tuple(state.card(card_id) for card_id in candidates)
+        slots = tuple(
+            Slot(ref=ZoneRef(Zone.DISCARD), card=card) for card in cards
+        )
+        answer = host.ask_selection(
+            frame,
+            owner=_ASK_JIANYI_PICK,
+            key="jianyi:pick",
+            actor=owner,
+            timing=Timing.TURN_END,
+            spec=SelectionSpec(zones=(Zone.DISCARD,), total=(1, 1), optional=False),
+            face=(slots, candidates),
+            revealed=cards,
+            skill_id=JIANYI,
+        )
+        if host.suspended(answer):
+            return "stay"
+        if host.cancelled(answer) or not answer:
+            return None
+        picked = tuple(int(card_id) for card_id in answer)
+        frame.data[f"{prefix}:picked"] = picked
+    if not picked:
+        return None
+    chosen = int(picked[0])
+    frame.data[f"{prefix}:done"] = True
+    if chosen not in state.discard:
+        return None
+    control = host.move_in_frame(
+        frame,
+        state.refs((chosen,)),
+        to_zone=ZoneRef(Zone.HAND, owner),
+        reason=MoveReason.PUT,
+        owner=owner,
+        actor=owner,
+    )
+    if control == "stay":
+        return "stay"
+    return None
+
+
+def jiangqin_skill_definitions() -> tuple[SkillDef, ...]:
+    """蒋钦的**钩子型**技能声明（俭衣）。【尚义】是 A 族主动技，住 `active.py`。"""
+    return (
+        SkillDef(
+            skill_id=JIANYI,
+            locked=True,
+            carrier=CarrierKind.HERO,
+            skill_type=SkillType.NORMAL,
+            hooks=(
+                Hook(
+                    Timing.MOVE_AFTER,
+                    condition=_jianyi_record_condition,
+                    handler=_jianyi_record,
+                    forced=True,
+                    bookkeeping=True,
+                ),
+                Hook(
+                    Timing.TURN_END,
+                    condition=_jianyi_condition,
+                    handler=_jianyi_turn_end,
+                    forced=True,
+                    announce=True,
+                ),
+            ),
+            requirement=_JIANYI_REQUIREMENT,
+            timed_requirements={Timing.TURN_END: _JIANYI_TIMED_REQUIREMENT},
+        ),
+    )

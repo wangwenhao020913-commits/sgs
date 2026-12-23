@@ -7244,6 +7244,7 @@ from .hero_yan import (  # noqa: E402  （末尾 import 是刻意的）
     shen_jiangwei_skill_definitions,
     zhujun_activation_plans,
     zhujun_skill_definitions,
+    jiangqin_skill_definitions,
 )
 from .zhengsu import zhengsu_skill_definitions  # noqa: E402  （末尾 import 是刻意的）
 from .mode_doudizhu import (  # noqa: E402  （末尾 import 是刻意的）
@@ -7513,6 +7514,8 @@ _ALL_SKILL_DEFINITIONS: tuple[SkillDef, ...] = _validate_derived_targets(
             *qunying_skill_definitions(),
             *huangfusong_skill_definitions(),
             *zhujun_skill_definitions(),
+            # shiji-yan-jiangqin 票 01：蒋钦【俭衣】（尚义是 A 族主动技，住 active.py）。
+            *jiangqin_skill_definitions(),
             *shen_machao_skill_definitions(),
             # shiji-yan-shenjiangwei 票 01：神姜维的天涛 / 神霈 / ☆回天（星魂在 A 族那边）。
             *shen_jiangwei_skill_definitions(),

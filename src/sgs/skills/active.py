@@ -1728,6 +1728,162 @@ QINGNANG_FLOW = SkillFlow(
 
 
 # ---------------------------------------------------------------------------
+# 始计篇-严包·蒋钦【尚义】（shiji-yan-jiangqin 票 01；用户 2026-12-23 签 Q1–Q3）
+#
+#     尚义：出牌阶段限一次，你可以弃置一张牌，令一名有手牌的其他角色观看你的手牌，
+#           然后你观看其手牌，并获得其中的一张牌。
+#
+# 读法（票面 §0.2）：
+# - 代价「一张牌」= 手牌 + 装备区（默认读法（一）②⑤）；不设「自己手牌非空」闸（Q1 =
+#   对）；弃牌后自己手牌为空时，目标观看段跳过（无牌面可看）。
+# - 「令其观看你的手牌」是**私有**授予（Q2 = 是，私有）：`revealed` 只发给目标，不落
+#   `card_reveal`。
+# - 「可以」只覆盖整条发动（Q3 = 对）；目标观看（单选项、无 Pass）与获得（必答一张、
+#   无 Pass）都不可放弃。
+# - 目标「有手牌」是发动前提（牌面 + 观看手牌的前置条件账本行）；目标池只看这个。
+# ---------------------------------------------------------------------------
+
+SHANGYI = hero_skill_id("jiangqin", "shangyi")
+"""【尚义】的全限定技能 id。"""
+
+_SHANGYI_REQUIREMENT = (
+    "出牌阶段限一次，你可以弃置一张牌，令一名有手牌的其他角色观看你的手牌，"
+    "然后你观看其手牌，并获得其中的一张牌。"
+)
+
+_SHANGYI_VIEW_OK = "shangyi:ok"
+"""目标观看窗的唯一选项（中文标签在 ``tools/sgs_web/static/options.js:OPTION_LABELS``）。"""
+
+_ASK_SHANGYI_GAIN = "shangyi:gain"
+"""【尚义】拿牌选牌的询问位置（``ask_selection`` 的 ``owner``；不是技能 id）。"""
+
+
+def _shangyi_targets(
+    state: GameState, frame: Any, owner: int, chosen: tuple[int, ...]
+) -> tuple[int, ...]:
+    """可选目标：其他存活且**有手牌**的角色（座位序；不含自己）。"""
+    del frame, chosen
+    return tuple(
+        player.seat
+        for player in state.players
+        if player.alive and player.seat != owner and player.hand
+    )
+
+
+def _shangyi_offers(state: GameState, ctx: ModifierContext, current: Any) -> Any:
+    """候选：本阶段没用过 ∧ 自己有可弃的牌（手牌 / 装备）∧ 有有手牌的其他角色。"""
+    if not _can_offer(state, ctx):
+        return current
+    player = state.player(ctx.subject)
+    if not (player.hand or player.equip):
+        return current
+    if not _shangyi_targets(state, None, ctx.subject, ()):
+        return current
+    return (*current, ActivateSkill(skill_id=ctx.skill_id, answers_seq=ctx.answers_seq))
+
+
+def _shangyi_gain_face(
+    host: Any, target: int, hand: tuple[int, ...]
+) -> tuple[tuple[Slot, ...], tuple[int, ...]]:
+    """拿牌面：目标整副手牌，全部可见（你刚观看过）；槽位按目标手牌坐标。"""
+    slots = tuple(
+        Slot(ref=ZoneRef(Zone.HAND, target), card=host.state.card(card_id))
+        for card_id in hand
+    )
+    return slots, hand
+
+
+def _shangyi_effect(host: Any, frame: Any, answers: FlowAnswers) -> Any:
+    """提交点：弃牌 →（目标）观看你的手牌 → 你观看其手牌并拿一张。
+
+    三段的帧内纪律：弃牌走 ``_move_to_discard`` 的 plan / done 游标；目标观看与拿牌
+    两问的答案按 ``(skill_id, actor)`` / ``(owner, key)`` 缓存；拿牌移动前先落
+    ``shangyi:gained``，续跑不重搬。
+    """
+    owner = int(frame.data["source"])
+    target = int(answers["seat"][0])
+    cost = tuple(int(card_id) for card_id in answers["card"])
+    state = host.state
+
+    if _move_to_discard(host, frame, cost, owner=owner, key="shangyi:cost") == "stay":
+        return "stay"
+
+    if not state.player(target).alive:
+        return None
+    view_hand = tuple(state.player(owner).hand)
+    if view_hand:
+        answer = host.ask_option(
+            frame,
+            target,
+            Timing.PHASE_PLAY_IDLE,
+            skill_id=f"{SHANGYI}:view",
+            options=(_SHANGYI_VIEW_OK,),
+            optional=False,
+            revealed=tuple(state.refs(view_hand)),
+        )
+        if host.suspended(answer):
+            return "stay"
+        if host.cancelled(answer):
+            return None
+
+    if not state.player(target).alive:
+        return None
+    target_hand = tuple(state.player(target).hand)
+    if not target_hand:
+        return None
+    picked = host.ask_selection(
+        frame,
+        owner=_ASK_SHANGYI_GAIN,
+        key=f"shangyi:{target}",
+        actor=owner,
+        timing=Timing.PHASE_PLAY_IDLE,
+        spec=SelectionSpec(zones=(Zone.HAND,), total=(1, 1), optional=False),
+        build_face=lambda: _shangyi_gain_face(host, target, target_hand),
+        revealed=tuple(state.refs(target_hand)),
+        skill_id=f"{SHANGYI}:gain",
+    )
+    if host.suspended(picked):
+        return "stay"
+    if host.cancelled(picked) or not picked:
+        return None
+    chosen = int(picked[0])
+    if not frame.data.get("shangyi:gained"):
+        frame.data["shangyi:gained"] = True
+        if chosen not in state.player(target).hand:
+            return None
+        if (
+            host.move_in_frame(
+                frame,
+                state.refs((chosen,)),
+                to_zone=ZoneRef(Zone.HAND, owner),
+                reason=MoveReason.PUT,
+                owner=owner,
+                actor=owner,
+            )
+            == "stay"
+        ):
+            return "stay"
+    return None
+
+
+SHANGYI_FLOW = SkillFlow(
+    name="shangyi",
+    steps=(
+        PickCards(
+            zones=(Zone.HAND, Zone.EQUIP),
+            lo=1,
+            hi=1,
+            optional=False,
+            key="card",
+        ),
+        PickSeats(lo=1, hi=1, pool=_shangyi_targets, optional=False, key="seat"),
+    ),
+    effect=_shangyi_effect,
+)
+"""【尚义】的两步流水线：弃 1 张牌（手牌 / 装备）→ 选择一名有手牌的其他角色。"""
+
+
+# ---------------------------------------------------------------------------
 # 界陈群【定品】（界一将成名-2014·移动版；jie-yijiang-2014-mobile 票 01）
 #
 # 牌面（用户 `技能.txt` 逐字；移动版 WIKI 同值，见票面 §0.1）：
@@ -16208,6 +16364,21 @@ ACTIVE_SKILLS: tuple[ActiveSkill, ...] = (
     ActiveSkill("zhouyu", "fanjian", _fanjian_offers, flow=FANJIAN_FLOW, preactivated=True),
     # 华佗【青囊】：弃一张手牌 → 一名已受伤角色回复 1 点（规则 1040）；票 02 的流水线消费者。
     ActiveSkill("huatuo", "qingnang", _qingnang_offers, flow=QINGNANG_FLOW, preactivated=True),
+    # 始计篇-严包·蒋钦【尚义】（shiji-yan-jiangqin 票 01）：弃 1 张（手牌 / 装备）→ 有手牌的
+    # 其他角色 → 目标观看你的手牌（私有）→ 你观看其手牌并拿 1 张。首步选自己的牌 ⇒ 清单
+    # 渲得出，翻 preactivated；两段观看在 effect 里手写，不是流水线步骤。
+    ActiveSkill(
+        "jiangqin",
+        "shangyi",
+        _shangyi_offers,
+        flow=SHANGYI_FLOW,
+        preactivated=True,
+        requirement=_SHANGYI_REQUIREMENT,
+        step_requirements={
+            "card": "弃置一张牌",
+            "seat": "选择一名有手牌的其他角色",
+        },
+    ),
     # 界陈群【定品】（界一将成名-2014·移动版；jie-yijiang-2014-mobile 票 01）：弃一张
     # （大类没用过）→ 一名角色判定 → 黑：摸 min(体力值,3) + 禁该目标 / ♥：撤回本次的牌 /
     # ♦：你翻面。首步选**自己**的牌 ⇒ 清单渲得出，翻 `preactivated=True`（shapes.md §4 准入表）。

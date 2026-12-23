@@ -88,6 +88,28 @@
           "granted_by": "shenpei"
         }
       ]
+    },
+    {
+      "id": "jiangqin",
+      "name": "蒋钦",
+      "true_name": "蒋钦",
+      "kingdom": "wu",
+      "gender": "male",
+      "hp_max": 4,
+      "version": "shiji-yan",
+      "enabled": true,
+      "skills": [
+        {
+          "id": "shangyi",
+          "name": "尚义",
+          "skill_type": "NORMAL"
+        },
+        {
+          "id": "jianyi",
+          "name": "俭衣",
+          "skill_type": "NORMAL"
+        }
+      ]
     }
   ]
 }

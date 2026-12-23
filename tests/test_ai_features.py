@@ -174,7 +174,11 @@ SEEDS: tuple[int, ...] = (7008, 7009, 7010, 7011)
 # 场景 ⇒ 四个固定种子的配将 / 决策轨迹变；特征提取层仍一行未改（`features.py` /
 # `weights.py` 零 diff），`violations` / `linear_breaks` / `position_instability` 全零。
 # 摘要 ``29718c7b…`` → ``57c31011…``。
-FRAME_DIGEST = "57c31011ad166894a50b8a64b5df45a867f21e02549eb6050440615b0d015616"
+# 始计篇-严包·蒋钦（shiji-yan-jiangqin 票 01，2026-12-23，同名录改动）：启用池加蒋钦两条、
+# AI 语义表加两条常量锚（尚义 2.0 / 俭衣 0.0）⇒ 四个固定种子的配将 / 决策轨迹变；特征提取
+# 一行未改（`features.py` / `weights.py` 零 diff），`violations` / `linear_breaks` /
+# `position_instability` 全零。摘要 ``57c31011…`` → ``45efe639…``。
+FRAME_DIGEST = "45efe639808c5f0b141b1792b5bfc7107831f6b748ae4a8419e387dafaf284da"
 """整批特征向量的 sha256（``kind|actor|seq|action|候选分|逐项``）：**逐字节**的回归钉。
 
 **sp8-luzhi 票 01 的重录**（名录改动 + 两条 `SKILL_VALUES`）：SP武将组8·鲁芝进启用池

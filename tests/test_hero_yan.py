@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -30,11 +31,14 @@ from sgs.data import (
 )
 from sgs.effects import CarrierKind, DamageNature, legal_actions_for, locate
 from sgs.engine import Engine
-from sgs.skills import Hook, SkillDef, limited_skill_used
+from sgs.skills import CATALOG, Hook, SkillDef, dispatch_timing, limited_skill_used
 from sgs.skills import catalog as catalog_module
-from sgs.skills.active import YANJIE, YANJIE_SLASH
+from sgs.skills.active import SHANGYI, YANJIE, YANJIE_SLASH
+from sgs.skills.move_after import JIE_QINGJIAN, move_event, operation_steps
+from sgs.skills.preactivation import preactivations_for
 from sgs.skills.hero_yan import (
     HOUFENG,
+    JIANYI,
     HUITIAN,
     JUJIANG,
     SHENPEI,
@@ -2657,3 +2661,765 @@ def test_zhengsu_reward_asks_treat_the_cancelled_sentinel_as_a_stop() -> None:
     assert _ask_reward(Host(), SimpleNamespace(data={}), 0, "zhengjun:reward") is None, (
         "读到 Cancelled 必须整段收口（返回 None），不许把它当一次已接受的领奖"
     )
+
+
+# ---------------------------------------------------------------------------
+# 蒋钦（shiji-yan-jiangqin 票 01；用户 2026-12-23 签 Q1–Q3）
+# ---------------------------------------------------------------------------
+
+ARMOR = cards_of_type(PACK, "eight_diagrams")[0]
+
+
+class _JiangqinDriver:
+    """座位 0 / 1 的脚本：预发动尚义（卡 + 目标一次提交）、目标观看、拿牌。
+
+    ``activate=False`` 的那一个（目标座位）只答「观看完毕」；其余选牌一律放弃
+    （让座位 1 的【落英】/ 别的可选选牌停在「放弃」，用来测真挂起）。
+    """
+
+    def __init__(
+        self,
+        *,
+        activate: bool = True,
+        cost: int | None = None,
+        target: int = 1,
+        gain: int | None = None,
+        use_play_cards: bool = False,
+    ) -> None:
+        self.activate = activate
+        self.cost = cost
+        self.target = target
+        self.gain = gain
+        self.use_play_cards = use_play_cards
+        self.activations = 0
+        self.views: list[Any] = []
+        self.gain_queries: list[Any] = []
+        self.other_selects: list[Any] = []
+        self.play_queries: list[Any] = []
+        self.skill_activations: list[Any] = []
+
+    def respond(self, query: Query) -> Any:
+        if query.kind == QueryKind.PLAY_PHASE:
+            self.play_queries.append(query)
+            if self.use_play_cards:
+                for action in query.legal_actions:
+                    if isinstance(action, UseCard) and action.card.type == "crossbow":
+                        return action
+                for action in query.legal_actions:
+                    if isinstance(action, UseCard) and action.card.type == "slash":
+                        return action
+            if (
+                self.activate
+                and self.activations == 0
+                and SHANGYI in query.preactivations
+            ):
+                self.activations += 1
+                self.use_play_cards = False
+                return ActivateSkill(
+                    skill_id=SHANGYI,
+                    picks=(self.cost,),
+                    choices=(f"seat:{self.target}",),
+                    answers_seq=query.seq,
+                )
+            return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+        if query.kind == QueryKind.SELECT_OPTION and str(query.skill_id).endswith(
+            ":view"
+        ):
+            self.views.append(query)
+            return query.legal_actions[0]
+        if query.kind == QueryKind.SKILL_ACTIVATION:
+            self.skill_activations.append(query)
+            for action in query.legal_actions:
+                if isinstance(action, Pass):
+                    return action
+            return query.legal_actions[0]
+        if query.kind == QueryKind.SELECT_CARDS:
+            if str(query.skill_id).endswith(":gain"):
+                self.gain_queries.append(query)
+                for action in query.legal_actions:
+                    if not isinstance(action, SelectCards):
+                        continue
+                    for index in action.picks:
+                        slot = query.slots[index]
+                        if (
+                            slot.card is not None
+                            and slot.card.card_id == self.gain
+                        ):
+                            return action
+                return query.legal_actions[0]
+            self.other_selects.append(query)
+            for action in query.legal_actions:
+                if isinstance(action, Pass):
+                    return action
+        for action in query.legal_actions:
+            if isinstance(action, Pass):
+                return action
+        return query.legal_actions[0]
+
+
+def test_shangyi_views_both_hands_and_gains_one_through_a_real_query_chain_with_a_suspension() -> None:
+    """尚义主链：弃牌 → 目标观看你的手牌（私有）→ 你看其手牌并拿一张。
+
+    两处真挂起：目标座位 1 = 曹植移动版【落英】，弃掉一张♣ 时问「是否拿这张♣」；
+    发动者另授界夏侯惇【清俭】，拿牌那一步再问「是否发动」——两问都选放弃，链续跑不重做。
+    """
+    owner_hand = (CLUB, HEART)
+    target_hand = (BLACK_A, BLACK_B)
+    used = {*owner_hand, *target_hand}
+    deck = tuple(index for index in range(len(PACK.deck.cards)) if index not in used)[:16]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jiangqin", hand=owner_hand),
+            SeatSpec(hero="caozhi_mobile", hand=target_hand),
+        ],
+        deck=deck,
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    assert engine.grant_skill(0, JIE_QINGJIAN), "把界夏侯惇【清俭】授给发动者（拿牌挂起源）"
+    owner = _JiangqinDriver(cost=CLUB, target=1, gain=BLACK_A)
+    target = _JiangqinDriver(activate=False)
+
+    _run_first_turn(engine, [owner, target])
+
+    assert owner.activations == 1, "尚义在出牌阶段被选中一次"
+    assert CLUB in engine.state.discard, "弃掉的♣ 进弃牌堆（落英放弃后仍在那里）"
+    assert len(target.views) == 1, "目标座位收到一次观看窗"
+    view = target.views[0]
+    assert view.revealed, "观看窗把发动者的整副手牌授予目标"
+    assert CLUB not in {card.card_id for card in view.revealed}, "弃掉的牌不再在手里"
+    assert HEART in {card.card_id for card in view.revealed}, "发动者剩下的手牌可见"
+    assert view.actor == 1, "观看窗只发给目标座位"
+    assert not any(isinstance(action, Pass) for action in view.legal_actions), (
+        "目标观看单选项、无 Pass（Q3）"
+    )
+    assert view.skill_id == f"{SHANGYI}:view"
+    assert owner.views == [], "观看窗是私有的：只发给目标，不发回发动者"
+    assert len(owner.gain_queries) == 1, "发动者收到一次拿牌询问"
+    gain = owner.gain_queries[0]
+    assert {card.card_id for card in gain.revealed} == set(target_hand), (
+        "拿牌询问授予目标整副手牌"
+    )
+    assert len(gain.legal_actions) == len(target_hand), "目标的每一张手牌都是候选"
+    assert not any(isinstance(action, Pass) for action in gain.legal_actions), (
+        "拿牌必答、无 Pass（Q3）"
+    )
+    assert gain.spec.total == (1, 1), "恰拿一张"
+    assert gain.actor == 0, "拿牌由发动者自己选"
+    assert gain.skill_id == f"{SHANGYI}:gain"
+    assert view.skill_id != gain.skill_id, "观看 / 拿牌两问的 skill_id 不串"
+    assert BLACK_A in engine.state.player(0).hand, "拿到的牌在发动者手里"
+    assert list(engine.state.player(1).hand) == [BLACK_B], "目标的牌恰恰少一张"
+    assert target.other_selects, "目标座位的落英确实问过（弃牌挂起发生）"
+    assert owner.skill_activations, "发动者的清俭确实问过（拿牌挂起发生）"
+    assert owner.skill_activations[0].skill_id == JIE_QINGJIAN
+
+
+def test_shangyi_does_not_take_the_targets_equipment() -> None:
+    """拿牌只取「其手牌」：目标装备区里的牌不进候选。"""
+    owner_hand = (HEART,)
+    target_hand = (BLACK_A,)
+    armor = ARMOR
+    used = {*owner_hand, *target_hand, armor}
+    deck = tuple(index for index in range(len(PACK.deck.cards)) if index not in used)[:16]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jiangqin", hand=owner_hand),
+            SeatSpec(hand=target_hand, equip=(armor,)),
+        ],
+        deck=deck,
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    owner = _JiangqinDriver(cost=HEART, target=1, gain=BLACK_A)
+    target = _JiangqinDriver(activate=False)
+    _run_first_turn(engine, [owner, target])
+
+    assert armor not in engine.state.player(0).hand, "装备区的防具不被「其中一张」带走"
+    assert BLACK_A in engine.state.player(0).hand, "拿的是手牌"
+
+
+def _shangyi_manifest(state: Any, seat: int = 0) -> tuple[Any, ...]:
+    """这个座位能翻出的尚义清单（与引擎同一对 API：候选 → 预发动清单）。"""
+    actions = legal_actions_for(state, seat, QueryKind.PLAY_PHASE, answers_seq=1)
+    offered = tuple(
+        action.skill_id for action in actions if isinstance(action, ActivateSkill)
+    )
+    return tuple(preactivations_for(state, seat, offered).get(SHANGYI, ()))
+
+
+def test_shangyi_is_not_offered_without_a_card_to_discard() -> None:
+    """G1：没有可弃的牌（手牌 / 装备都为空的）⇒ 不翻预发动清单。"""
+    no_card = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jiangqin"), SeatSpec(hand=(BLACK_A,))],
+        turn_seat=0,
+    )
+    assert _shangyi_manifest(no_card) == (), "没有可弃的牌 ⇒ 不翻预发动清单"
+
+
+def test_shangyi_is_not_offered_when_no_other_character_has_hand_cards() -> None:
+    """G1：没有有手牌的其他角色 ⇒ 目标池空，offer 不产出。"""
+    no_target = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jiangqin", hand=(HEART,)), SeatSpec(hand=())],
+        turn_seat=0,
+    )
+    assert _shangyi_manifest(no_target) == (), "没有有手牌的其他角色 ⇒ 不翻"
+
+
+def test_shangyi_is_offered_with_only_equipment_when_the_owner_has_no_hand_cards() -> None:
+    """Q1：自己不要求有手牌——有装备可弃就能翻出两步清单。"""
+    equip_only = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jiangqin", equip=(ARMOR,)),
+            SeatSpec(hand=(BLACK_A,)),
+        ],
+        turn_seat=0,
+    )
+    steps = _shangyi_manifest(equip_only)
+    assert [step.name for step in steps] == ["card", "seat"], "只有装备也能翻出两步清单"
+    assert any(
+        str(ARMOR) in option for row in steps[0].pool for option in row.options
+    ), "装备作为可弃牌进入清单的卡步"
+
+
+def test_shangyi_is_only_offered_in_own_play_phase() -> None:
+    """A 族主动技：只在拥有者的出牌阶段候选里；别人座位不出现。"""
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jiangqin", hand=(HEART,)),
+            SeatSpec(hand=(BLACK_A,)),
+        ],
+        turn_seat=0,
+    )
+    assert _shangyi_manifest(state, seat=0), "拥有者自己的出牌阶段能翻出清单"
+    assert _shangyi_manifest(state, seat=1) == (), "别的座位不出现尚义"
+
+
+def test_shangyi_can_discard_an_equipment_card_and_still_shows_only_the_hand() -> None:
+    """G6：代价可弃装备牌；目标观看的仍只是你的手牌（装备不露）。"""
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jiangqin", hand=(HEART,), equip=(ARMOR,)),
+            SeatSpec(hand=(BLACK_A,)),
+        ],
+        deck=tuple(index for index in range(len(PACK.deck.cards)) if index not in {ARMOR, HEART, BLACK_A})[:20],
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    owner = _JiangqinDriver(cost=ARMOR, target=1, gain=BLACK_A)
+    target = _JiangqinDriver(activate=False)
+
+    _run_first_turn(engine, [owner, target])
+
+    assert ARMOR in engine.state.discard, "装备作为代价弃置"
+    assert target.views, "目标收到观看窗"
+    revealed = {card.card_id for card in target.views[0].revealed}
+    assert HEART in revealed, "剩下的手牌可见"
+    assert ARMOR not in revealed, "弃掉的装备不会出现在手牌观看面里"
+    assert BLACK_A in engine.state.player(0).hand
+
+
+def test_shangyi_skips_the_watch_window_when_the_owner_has_no_hand_cards() -> None:
+    """Q1 的另一半：装备作代价、弃完手里没有牌 ⇒ 目标观看窗跳过，但自己仍拿一张。
+
+    先装【诸葛连弩】、把开局摸的两张【杀】打掉（目标座位不闪），再用装备发动尚义：发动者手牌为空、
+    装备区的防具进弃牌堆；目标收不到 `SELECT_OPTION` 观看窗，拿牌照常。
+    """
+    slashes = tuple(cards_of_type(PACK, "slash")[:2])
+    crossbow = cards_of_type(PACK, "crossbow")[0]
+    target_hand = (BLACK_A, BLACK_B)
+    used = {ARMOR, crossbow, *target_hand, *slashes}
+    rest = tuple(index for index in range(len(PACK.deck.cards)) if index not in used)[:20]
+    deck = (*slashes, *rest)
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jiangqin", hand=(crossbow,), equip=(ARMOR,)),
+            SeatSpec(hp=4, hp_max=4, hand=target_hand),
+        ],
+        deck=deck,
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    owner = _JiangqinDriver(cost=ARMOR, target=1, gain=BLACK_A, use_play_cards=True)
+    target = _JiangqinDriver(activate=False)
+
+    _run_first_turn(engine, [owner, target])
+
+    assert ARMOR in engine.state.discard, "装备作为代价弃置"
+    assert target.views == [], "发动者手里没有牌 ⇒ 目标观看窗跳过"
+    assert len(owner.gain_queries) == 1, "拿牌询问仍在"
+    assert BLACK_A in engine.state.player(0).hand
+    assert BLACK_A not in engine.state.player(1).hand
+
+
+def test_shangyi_is_once_per_play_phase() -> None:
+    """A 族主动技每阶段一次：发动后同阶段再翻清单，尚义不再出现。"""
+    owner_hand = (CLUB, HEART)
+    target_hand = (BLACK_A, BLACK_B)
+    used = {*owner_hand, *target_hand}
+    deck = tuple(index for index in range(len(PACK.deck.cards)) if index not in used)[:16]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jiangqin", hand=owner_hand), SeatSpec(hand=target_hand)],
+        deck=deck,
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    owner = _JiangqinDriver(cost=CLUB, target=1, gain=BLACK_A)
+    target = _JiangqinDriver(activate=False)
+
+    _run_first_turn(engine, [owner, target])
+
+    assert owner.play_queries, "发动者的出牌阶段询问在记录里"
+    assert SHANGYI in owner.play_queries[0].preactivations
+    assert all(
+        SHANGYI not in query.preactivations for query in owner.play_queries[1:]
+    ), "同阶段之后再翻清单，尚义不再出现"
+    assert target.views and owner.gain_queries
+
+
+def _cost_discard_condition(card_id: int):
+    """探针只在「那张代价牌落进弃牌堆」这一步触发，不抢开局摸牌 / 别的搬牌。"""
+
+    def condition(host: Any, frame: Any) -> bool:
+        del host
+        move = move_event(frame)
+        if move is None:
+            return False
+        return any(
+            step.to_zone.zone is Zone.DISCARD
+            and any(card.card_id == card_id for card in step.cards)
+            for step in operation_steps(move)
+        )
+
+    return condition
+
+
+def _grant_move_after_probe(
+    monkeypatch, probe_id: str, handler: Any, condition: Any = None
+) -> str:
+    """合成一个 ``MOVE_AFTER`` 探针（与 test_hero_bingshi_lusu 同法）。
+
+    只用于模拟「弃牌挂起期间目标被清空 / 被打死」的边界面；不动被测算子。
+    """
+    probe = SkillDef(
+        skill_id=probe_id,
+        locked=False,
+        carrier=CarrierKind.HERO,
+        hooks=(Hook(Timing.MOVE_AFTER, handler=handler, condition=condition, forced=True),),
+    )
+    monkeypatch.setattr(
+        catalog_module,
+        "CATALOG",
+        MappingProxyType({**CATALOG, probe_id: probe}),
+    )
+    return probe_id
+
+
+def test_shangyi_skips_a_target_that_dies_during_the_cost_discard(monkeypatch) -> None:
+    """G11：弃牌那一步的挂起期间目标被打死 ⇒ 目标观看与拿牌都不再发生。"""
+
+    def kill(host, frame):
+        host.state.player(1).alive = False
+        return None
+
+    probe_id = _grant_move_after_probe(
+        monkeypatch,
+        "test.shangyi.death_probe",
+        kill,
+        _cost_discard_condition(HEART),
+    )
+    used = {HEART, BLACK_A}
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jiangqin", hand=(HEART,)), SeatSpec(hand=(BLACK_A,))],
+        deck=tuple(index for index in range(len(PACK.deck.cards)) if index not in used)[:20],
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    engine.state.player(1).granted_skills.append(probe_id)
+    owner = _JiangqinDriver(cost=HEART, target=1, gain=None)
+    target = _JiangqinDriver(activate=False)
+
+    _run_first_turn(engine, [owner, target])
+
+    assert engine.state.player(1).alive is False, "探针在弃牌那一步打死了目标"
+    assert target.views == [], "死掉的目标不再收到观看窗"
+    assert owner.gain_queries == [], "死掉的目标不再被拿走手牌"
+
+
+def test_shangyi_rechecks_the_targets_hand_after_the_cost_discard_suspends(
+    monkeypatch,
+) -> None:
+    """G9：弃牌挂起期间目标手牌被清空 ⇒ 拿牌段重查为空，不拿。"""
+    moved: list[int] = []
+
+    def empty_hand(host, frame):
+        if moved:
+            return None
+        moved.append(1)
+        cards = tuple(host.state.player(1).hand)
+        if cards:
+            host.move_in_frame(
+                frame,
+                host.state.refs(cards),
+                to_zone=ZoneRef(Zone.DISCARD),
+                reason=MoveReason.DISCARD,
+                owner=1,
+                actor=0,
+            )
+        return None
+
+    probe_id = _grant_move_after_probe(
+        monkeypatch,
+        "test.shangyi.empty_hand_probe",
+        empty_hand,
+        _cost_discard_condition(HEART),
+    )
+    used = {HEART, BLACK_A}
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jiangqin", hand=(HEART,)), SeatSpec(hand=(BLACK_A,))],
+        deck=tuple(index for index in range(len(PACK.deck.cards)) if index not in used)[:20],
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    engine.state.player(1).granted_skills.append(probe_id)
+    owner = _JiangqinDriver(cost=HEART, target=1, gain=None)
+    target = _JiangqinDriver(activate=False)
+
+    _run_first_turn(engine, [owner, target])
+
+    assert list(engine.state.player(1).hand) == [], "探针把目标手牌清空"
+    assert BLACK_A in engine.state.discard
+    assert target.views, "目标仍先观看发动者的手牌"
+    assert owner.gain_queries == [], "目标手牌为空 ⇒ 拿牌段不询问、不拿"
+
+
+# ---------------------------------------------------------------------------
+# 俭衣：锁定技，其他角色的回合结束时取一张本回合因弃置入弃的防具牌
+# ---------------------------------------------------------------------------
+
+JIANYI_ARMOR = ARMOR
+JIANYI_OTHER = cards_of_type(PACK, "slash")[0]
+
+
+def _jianyi_engine(
+    *,
+    record: bool = True,
+    turn_seat: int = 1,
+    armor: int = JIANYI_ARMOR,
+    in_discard: bool = True,
+    record_turn: int | None = None,
+):
+    """座位 0 = 蒋钦；甲板上的防具牌默认在本回合因弃置入弃（记录按票面 J3 = A 直接摆）。"""
+    used = {armor}
+    deck = tuple(index for index in range(len(PACK.deck.cards)) if index not in used)[:16]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jiangqin"),
+            SeatSpec(hand=() if in_discard else (armor,)),
+        ],
+        deck=deck,
+        discard=(armor,) if in_discard else (),
+        turn_seat=turn_seat,
+    )
+    engine = Engine.from_state(state, seed=1)
+    if record:
+        turn = int(engine.state.turn_seq) if record_turn is None else record_turn
+        engine.state.player(0).jianyi_armor_entries = ((armor, True, turn),)
+    return engine
+
+
+def _fire(engine: Engine, timing: Timing, **data: Any) -> Any:
+    from sgs.resolution import Frame
+
+    frame = Frame(kind=None, data=dict(data))
+    dispatch_timing(engine, frame, timing)
+    return frame
+
+
+class _JianyiDriver:
+    """座位 0 的脚本：结束自己的出牌阶段；只答俭衣的选牌，其余放弃。"""
+
+    def __init__(self, pick: int = JIANYI_ARMOR) -> None:
+        self.pick = pick
+        self.queries: list[Any] = []
+
+    def respond(self, query: Query) -> Any:
+        if query.kind == QueryKind.PLAY_PHASE:
+            return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+        if query.kind == QueryKind.SELECT_CARDS and query.skill_id == JIANYI:
+            self.queries.append(query)
+            for action in query.legal_actions:
+                if not isinstance(action, SelectCards):
+                    continue
+                for index in action.picks:
+                    slot = query.slots[index]
+                    if slot.card is not None and slot.card.card_id == self.pick:
+                        return action
+            return query.legal_actions[0]
+        for action in query.legal_actions:
+            if isinstance(action, Pass):
+                return action
+        return query.legal_actions[0]
+
+
+class _JianyiRival:
+    """座位 1：结束出牌阶段，弃牌阶段弃掉指定的防具牌（其余最小应答）。"""
+
+    def __init__(self, armor: int = JIANYI_ARMOR) -> None:
+        self.armor = armor
+
+    def respond(self, query: Query) -> Any:
+        if query.kind == QueryKind.PLAY_PHASE:
+            return next(a for a in query.legal_actions if isinstance(a, EndPhase))
+        if query.kind == QueryKind.DISCARD:
+            for action in query.legal_actions:
+                if isinstance(action, DiscardCards) and self.armor in {
+                    card.card_id for card in action.cards
+                }:
+                    return action
+        for action in query.legal_actions:
+            if isinstance(action, Pass):
+                return action
+        return query.legal_actions[0]
+
+
+def _run_jianyi_round(
+    engine: Engine, driver: _JianyiDriver, rival: Any = None
+) -> None:
+    """两个完整回合：座位 0（自己的回合，不触发）→ 座位 1（其他角色，回合末触发）。"""
+    run_turns(engine, [driver, rival or PassPlayer()], turns=2)
+
+
+def test_jianyi_takes_an_armor_card_discarded_this_turn_at_another_turns_end() -> None:
+    used = {JIANYI_ARMOR, JIANYI_OTHER}
+    deck = tuple(index for index in range(len(PACK.deck.cards)) if index not in used)[:20]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jiangqin"),
+            SeatSpec(hp=1, hp_max=4, hand=(JIANYI_ARMOR, JIANYI_OTHER)),
+        ],
+        deck=deck,
+        turn_seat=0,
+    )
+    engine = Engine.from_state(state, seed=1)
+    driver = _JianyiDriver()
+    _run_jianyi_round(engine, driver, _JianyiRival())
+
+    assert len(driver.queries) == 1, "每个其他角色的回合末恰问一次"
+    assert driver.queries[0].timing is Timing.TURN_END, "按 OL 文本在回合结束时结算"
+    assert JIANYI_ARMOR in engine.state.player(0).hand, "防具牌进了蒋钦的手牌"
+    assert JIANYI_ARMOR not in engine.state.discard, "从弃牌堆里移走"
+    activations = [event for event in engine.skill_activations if event.skill_id == JIANYI]
+    assert activations and all(event.ink for event in activations), (
+        "俭衣的锁定触发要公告墨字 + 语音（用户 2026-12-23 实机报障）"
+    )
+
+
+def test_jianyi_does_not_trigger_on_its_own_turn_end() -> None:
+    engine = _jianyi_engine(turn_seat=0)
+    _fire(engine, Timing.TURN_END, source=0)
+    assert engine.pending is None, "自己的回合末不问"
+    assert JIANYI_ARMOR in engine.state.discard
+
+
+def test_jianyi_ignores_an_armor_card_whose_last_entry_was_a_judgment() -> None:
+    engine = _jianyi_engine(record=False, in_discard=False)
+    engine.move_in_frame(
+        None,
+        engine.state.refs((JIANYI_ARMOR,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.JUDGE,
+        owner=1,
+        actor=1,
+    )
+    assert engine.state.player(0).jianyi_armor_entries == (
+        (JIANYI_ARMOR, False, int(engine.state.turn_seq)),
+    ), "判定入弃的防具牌不记成弃置"
+
+
+def test_jianyi_counts_a_card_discarded_by_another_actor() -> None:
+    engine = _jianyi_engine(record=False, in_discard=False)
+    # 与过河拆桥的搬牌形状相同：LOSE + 落点弃牌堆 + 有操使者。
+    engine.move_in_frame(
+        None,
+        engine.state.refs((JIANYI_ARMOR,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.LOSE,
+        owner=1,
+        actor=1,
+    )
+    assert engine.state.player(0).jianyi_armor_entries == (
+        (JIANYI_ARMOR, True, int(engine.state.turn_seq)),
+    ), "别人动手的弃置算因弃置"
+
+
+def test_jianyi_does_not_count_an_armor_replaced_by_equipping_another() -> None:
+    engine = _jianyi_engine(record=False, in_discard=False)
+    # 顶替：LOSE + 落点弃牌堆 + 无操使者（不是弃置）。
+    engine.move_in_frame(
+        None,
+        engine.state.refs((JIANYI_ARMOR,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.LOSE,
+        owner=1,
+    )
+    assert engine.state.player(0).jianyi_armor_entries == (
+        (JIANYI_ARMOR, False, int(engine.state.turn_seq)),
+    ), "顶替不算因弃置"
+
+
+def test_jianyi_uses_the_last_entry_cause_for_the_turn() -> None:
+    engine = _jianyi_engine(record=False, in_discard=False)
+    engine.move_in_frame(
+        None,
+        engine.state.refs((JIANYI_ARMOR,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.DISCARD,
+        owner=1,
+        actor=1,
+    )
+    # 先弃置、离开、再因判定回来 ⇒ 当前这次入弃不是弃置。
+    engine.move_in_frame(
+        None,
+        engine.state.refs((JIANYI_ARMOR,)),
+        to_zone=ZoneRef(Zone.HAND, 1),
+        reason=MoveReason.PUT,
+        owner=1,
+        actor=1,
+    )
+    engine.move_in_frame(
+        None,
+        engine.state.refs((JIANYI_ARMOR,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.JUDGE,
+        owner=1,
+        actor=1,
+    )
+    assert engine.state.player(0).jianyi_armor_entries == (
+        (JIANYI_ARMOR, False, int(engine.state.turn_seq)),
+    )
+
+
+def test_jianyi_ignores_a_qualifying_armor_card_no_longer_in_the_discard_pile() -> None:
+    engine = _jianyi_engine()
+    # 记录里是「本回合因弃置」，但牌已经离开弃牌堆。
+    engine.state.discard.remove(JIANYI_ARMOR)
+    engine.state.player(1).hand.append(JIANYI_ARMOR)
+    _fire(engine, Timing.TURN_END, source=1)
+    assert engine.pending is None, "候选必须此刻仍在弃牌堆"
+
+
+def test_jianyi_selection_is_mandatory_and_has_no_pass() -> None:
+    engine = _jianyi_engine(turn_seat=0, record_turn=2)
+    driver = _JianyiDriver()
+    _run_jianyi_round(engine, driver)
+    assert driver.queries, "有一张候选就问一次"
+    assert all(
+        not isinstance(action, Pass)
+        for action in driver.queries[0].legal_actions
+    ), "锁定技的「选择一张」是必答，没有放弃出口"
+    assert driver.queries[0].spec.total == (1, 1), "允许多张候选时也只选一张"
+
+
+def test_jianyi_uses_turn_end_not_turn_after_end() -> None:
+    engine = _jianyi_engine(turn_seat=0, record_turn=2)
+    driver = _JianyiDriver()
+    _run_jianyi_round(engine, driver)
+    assert driver.queries, "TURN_END 才触发"
+    assert driver.queries[0].timing is Timing.TURN_END, "不是 TURN_AFTER_END"
+
+
+
+def test_jianyi_does_not_repeat_the_gain_when_the_move_suspends() -> None:
+    """G7：拿牌那一步授界夏侯惇【清俭】——它问「是否发动」时选择放弃，牌只搬一次。"""
+    engine = _jianyi_engine(turn_seat=0, record_turn=2)
+    assert engine.grant_skill(0, JIE_QINGJIAN), "把界夏侯惇【清俭】授给蒋钦（拿牌挂起源）"
+    driver = _JianyiDriver()
+
+    _run_jianyi_round(engine, driver)
+
+    assert JIANYI_ARMOR in engine.state.player(0).hand, "只搬进手牌一次"
+    assert JIANYI_ARMOR not in engine.state.discard
+    assert len(driver.queries) == 1, "选牌询问只问一次"
+    assert any(
+        record.kind == "query"
+        and record.query.kind == QueryKind.SKILL_ACTIVATION
+        and record.query.skill_id == JIE_QINGJIAN
+        for record in engine.records
+    ), "清俭的「是否发动」确实把拿牌挂起过"
+
+
+def test_jianyi_does_nothing_when_the_owner_dies_before_its_turn_end() -> None:
+    """G11：蒋钦在结算前已死 ⇒ 回合末不触发。"""
+    engine = _jianyi_engine(turn_seat=1)
+    engine.state.player(0).alive = False
+
+    _fire(engine, Timing.TURN_END, source=1)
+
+    assert engine.pending is None, "死者不再获得牌"
+    assert JIANYI_ARMOR in engine.state.discard
+
+
+def test_jianyi_ignores_armor_from_previous_turns() -> None:
+    """G9 的上一回合面：记录在上一回合（turn_seq 不匹配）⇒ 不计本回合。"""
+    engine = _jianyi_engine(turn_seat=1, record_turn=-1)
+
+    _fire(engine, Timing.TURN_END, source=1)
+
+    assert engine.pending is None
+    assert JIANYI_ARMOR in engine.state.discard
+
+
+def test_jianyi_ignores_a_pindian_entry() -> None:
+    """G6：因拼点入弃的防具牌不是「因弃置」。"""
+    engine = _jianyi_engine(record=False, in_discard=False)
+    engine.move_in_frame(
+        None,
+        engine.state.refs((JIANYI_ARMOR,)),
+        to_zone=ZoneRef(Zone.DISCARD),
+        reason=MoveReason.PINDIAN,
+        owner=1,
+        actor=1,
+    )
+    assert engine.state.player(0).jianyi_armor_entries == (
+        (JIANYI_ARMOR, False, int(engine.state.turn_seq)),
+    ), "拼点入弃不记成弃置"
+
+
+def test_jianyi_only_takes_real_armor_cards() -> None:
+    """G6：就算记录里有一张本回合因弃置入弃的牌，它不是实体防具牌也不进候选。"""
+    engine = _jianyi_engine(armor=JIANYI_OTHER, turn_seat=1)
+
+    _fire(engine, Timing.TURN_END, source=1)
+
+    assert engine.pending is None
+    assert JIANYI_OTHER in engine.state.discard
+
+
+def test_jianyi_turn_end_hook_announces_ink_and_voice() -> None:
+    """用户 2026-12-23 实机报障「俭衣的语音 + 墨字」缺失：TURN_END 强制段显式公告。
+
+    `announce=True` 是墨字 + 语音的播报锚（skills-voice 的既有口径）；`MOVE_AFTER` 簿记段
+    仍静默，否则每次弃防具都会飘字。
+    """
+    hooks = CATALOG[JIANYI].hooks
+    turn_end = [hook for hook in hooks if hook.timing is Timing.TURN_END]
+    assert len(turn_end) == 1 and turn_end[0].announce is True, (
+        "俭衣的 TURN_END 强制段要显式 announce（墨字 + 语音）"
+    )
+    assert all(
+        hook.announce is False for hook in hooks if hook.timing is Timing.MOVE_AFTER
+    ), "MOVE_AFTER 簿记段不公告"

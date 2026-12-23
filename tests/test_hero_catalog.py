@@ -560,9 +560,9 @@ def test_the_catalog_holds_twenty_two_equipment_and_twenty_nine_hero_skills():
     # bingshi-qi-dengai 票 01：势邓艾三条 ⇒ 423 → 426；武将那半 377 → 380。
     # 一将成名-2012·荀攸两条（奇策 / 智愚）⇒ 426 → 428；武将那半 380 → 382。
     # 兵势篇-节包·势桓阶三条（共谋 / 正朔 / ☆奇策）⇒ 428 → 431；武将那半 382 → 385。
-    assert len(CATALOG) == 431
+    assert len(CATALOG) == 433
     assert len(equipment) == 22, "装备不变：本票加的是武将技"
-    assert len(heroes) == 385
+    assert len(heroes) == 387
     assert len([d for d in CATALOG.values() if d.carrier.value == "MODE"]) == 2
 
 
@@ -683,7 +683,7 @@ def test_the_hero_half_of_the_catalog_is_exactly_the_enabled_hero_sheet():
     # 票 03：界姜维三条 ⇒ 365 → 368；票 04：界左慈两条 ⇒ 368 → 370。
     # mo-guanyu 票 01 / 03：魔·关羽四条 ⇒ 370 → 374。
     # 兵势篇-节包·势桓阶三条（共谋 / 正朔 / ☆奇策）⇒ 382 → 385。
-    assert len(expected) == 385
+    assert len(expected) == 387
 
 
 def test_every_hero_skill_id_is_fully_qualified():
@@ -1776,6 +1776,9 @@ SKILL_FILES: dict[str, str] = {
     "hero.shen_jiangwei.tiantao": "test_hero_yan.py",
     "hero.shen_jiangwei.shenpei": "test_hero_yan.py",
     "hero.shen_jiangwei.huitian": "test_hero_yan.py",
+    # shiji-yan-jiangqin 票 01：蒋钦两技（尚义 / 俭衣）同住本包测试文件。
+    "hero.jiangqin.shangyi": "test_hero_yan.py",
+    "hero.jiangqin.jianyi": "test_hero_yan.py",
     # qunying 票 05：群英包·「锋势」祢衡【舌剑】【狂才】（同一份族级单测文件）。
     "hero.qunying_niheng.shejian": "test_hero_qunying.py",
     "hero.qunying_niheng.kuangcai": "test_hero_qunying.py",
@@ -4940,6 +4943,13 @@ EXEMPT_OWNER_SELF_CHECK: dict[str, str] = {
         "正 / 反面见 `tests/test_hero_mou_gong_tong.py`（弃一张触发 / 弃两张不触发 / "
         "每轮每名角色一次）"
     ),
+    "hero.jiangqin.jianyi": (
+        "shiji-yan-jiangqin 票 01（用户 2026-12-23 签）【俭衣】：`MOVE_AFTER` 簿记条件只问"
+        "『有防具牌进弃牌堆』——不关于持有者（每个持有者都要为**自己**记一次，同【落英】/谋【清俭】）；"
+        "`TURN_END` 条件自校『不是自己的回合』（`MATCH_OWNER_KEY` 与 `state.turn_seat` 比较）。"
+        "正 / 反面见 tests/test_hero_yan.py 的 `test_jianyi_does_not_trigger_on_its_own_turn_end`"
+        " / `test_jianyi_takes_an_armor_card_discarded_this_turn_at_another_turns_end`。"
+    ),
     "hero.shi_lu_yusheng.runwei": (
         "bingshi-jie-lu-yusheng 票 01（用户 2026-12-08 签 Q4 = 严格）【润微】的 `MOVE_AFTER`"
         "钩子记的是**任何座位**的「进手牌」（本回合获得过牌的座位掩码，含摸牌）+ 任何座位上"
@@ -5157,6 +5167,9 @@ def test_the_owner_self_check_exemption_table_holds_only_reviewed_entries() -> N
         "hero.jie_caiwenji.bange",
         # sp3-caiwenji 票 01：SP蔡文姬【陈情】（条件关于**任何角色**的濒死）。
         "hero.caiwenji_sp.chenqing",
+        # shiji-yan-jiangqin 票 01：蒋钦【俭衣】的 MOVE_AFTER 簿记条件关于"有防具牌进弃牌堆"
+        # （不关于持有者）；TURN_END 条件自校「不是自己的回合」。理由见上表。
+        "hero.jiangqin.jianyi",
     }, "豁免表增删必须同步本条（只许登记经过裁定的『不关于我』条件）"
     for skill_id, reason in EXEMPT_OWNER_SELF_CHECK.items():
         assert reason.strip(), f"{skill_id} 的豁免理由不能为空"
@@ -5368,6 +5381,11 @@ SKILL_SHAPE: dict[str, str] = {
     "hero.shen_jiangwei.tiantao": "锁定技",
     "hero.shen_jiangwei.shenpei": "零步技能",
     "hero.shen_jiangwei.huitian": "零步技能",
+    # shiji-yan-jiangqin 票 01：蒋钦两技。
+    #  - 【尚义】= A 族主动技 + 两步流水线（弃牌 → 选座）⇒ 「主动技能」；
+    #  - 【俭衣】= 锁定技 + TURN_END 强制钩子 + MOVE_AFTER 簿记钩子（无流水线）⇒ 「锁定技」。
+    "hero.jiangqin.shangyi": "主动技能",
+    "hero.jiangqin.jianyi": "锁定技",
     # 主动技能 6（出牌阶段主动发动：有 SkillFlow、无钩子 / 接缝）
     "hero.sunquan.zhiheng": "主动技能",
     "hero.huanggai.kurou": "零步技能",
@@ -6173,7 +6191,8 @@ SHAPE_COUNTS: dict[str, int] = {
     # jie-shan-batch 票 03：界姜维【挑衅】（A 族 + 一步座位流水线）⇒ 53 → 54。
     # yijiang-2015-caorui 票 01：曹叡【明鉴】（A 族 + 一步座位流水线、无钩子）⇒ 54 → 55。
     # 兵势篇-节包·势桓阶 ☆【奇策】（A 族 + 一步牌名流水线、预发动）⇒ 56 → 57。
-    "主动技能": 57,
+    # shiji-yan-jiangqin 票 01：蒋钦【尚义】⇒ 主动技能 57 → 58；【俭衣】⇒ 锁定技 96 → 97。
+    "主动技能": 58,
     # yijiang-2014-round2 票 20：标准 / 界【激将】从「候选提供者」移进「触发技能」
     # （声明级 `flow`：出牌阶段主动使用【杀】的入口）⇒ 27 → 29；候选提供者 5 → 3。
     # sp5-mayunlu-panjun 票 01 / 02：凤魄 / 观微（钩子 + 非空流水线）⇒ 29 → 31。
@@ -6340,7 +6359,7 @@ SHAPE_COUNTS: dict[str, int] = {
     # doudizhu 票 07：地主【跋扈】（锁定技 + 准备阶段强制钩子 + 静态 `COUNT_LIMIT` 修饰器、
     # 无流水线）⇒ 94 → 95。
     # bingshi-qi-dengai 票 01：势邓艾【凿险】（锁定 + 消耗蓄力点接缝、无流水线）⇒ 95 → 96。
-    "锁定技": 96,
+    "锁定技": 97,
     # mou-gong-zhi-mouliubei 票 03：谋刘备【章武】声明了 `virtual_type_ids`（颜色句的转化半，
     # 逐张当雷 / 火【杀】）⇒ 22 → 23（锁定技因此仍是 71，与【武神】同姿态）。
     # shan-shenzhaoyun 票 08a：神赵云【龙魂】（散装转化）⇒ 24 → 25。
@@ -6614,7 +6633,7 @@ def test_the_skill_shape_table_covers_the_catalog_exactly_once() -> None:
     # 定义 ⇒ 410 → 415；mo-realm 票 02：魔曹植「幽思境」的魔境效果定义（REALM）⇒ 415 → 416。
     # doudizhu 票 07：地主两条模式规则技能（飞扬 / 跋扈）⇒ 421 → 423。
     # 兵势篇-节包·势桓阶三条（共谋 / 正朔 / ☆奇策）⇒ 428 → 431。
-    assert len(SKILL_SHAPE) == len(CATALOG) == 431
+    assert len(SKILL_SHAPE) == len(CATALOG) == 433
     assert set(SKILL_SHAPE.values()) == set(SHAPE_COUNTS)
     assert len(SHAPE_COUNTS) == 11, (
         "原来 12 格；「手写主动技」那一格随票 04 §3 的预发动改造**消失**"
@@ -6972,7 +6991,7 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # 【凿险】（锁定、无流水线）⇒ 外 179 → 180。
     # 兵势篇-节包·势桓阶【共谋】/【正朔】/ ☆【奇策】三条都带流水线 ⇒ 内 248 → 251；
     # 外 180 不变。
-    assert len(inside) == 251
+    assert len(inside) == 252
     # shan-shenzhaoyun 票 08a：神赵云两条都没有流水线（绝境 = 锁定钩子 + 修饰器；
     # 龙魂 = 散装转化）⇒ 步骤语言外 145 → 147。
     # script-batch-2 票 02：孙子兵法（无流水线）⇒ 外 147 → 148。
@@ -6991,7 +7010,7 @@ def test_the_step_language_boundary_is_exactly_the_flow_backed_skills() -> None:
     # ⇒ 外 170 → 175。mo-realm 票 02：幽思境魔境效果（无流水线）⇒ 外 175 → 176。
     # doudizhu 票 07：地主【跋扈】（锁定技 + 静态 `COUNT_LIMIT` 修饰器、无流水线）⇒
     # 外 178 → 179。
-    assert len(outside) == 180
+    assert len(outside) == 181
     assert inside.isdisjoint(outside)
     assert inside | outside == set(CATALOG)
     # 与**执行路径**逐条同源（形态表若把一条没有 flow 的技能划进来，这里红）。判据要扣掉

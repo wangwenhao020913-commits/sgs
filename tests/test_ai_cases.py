@@ -7781,3 +7781,52 @@ def test_tuntian_ai_spends_at_least_three_when_the_three_threshold_is_live():
     assert int(str(action.choice).removesuffix(" 点")) >= 3, (
         f"3 点 + 无中门槛 ⇒ 至少花 3 点，实得 {action.choice!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# 始计篇-严包·蒋钦（shiji-yan-jiangqin 票 01）
+# ---------------------------------------------------------------------------
+
+
+def test_the_jiangqin_shangyi_seat_step_is_registered_as_hostile() -> None:
+    """【尚义】的目标步走 `_HOSTILE_SEAT_STEPS`（看谁的牌 + 拿他一张 ⇒ 对手）。
+
+    不登记就落进"帮盟友"的缺省分支；与神姜维 / 攻心 / 魄袭同一条登记面。
+    """
+    assert "shangyi:" in heuristic_scoring._HOSTILE_SEAT_STEPS
+    assert "shangyi:seat".startswith(heuristic_scoring._HOSTILE_SEAT_STEPS)
+
+
+def test_the_ai_answers_the_forced_jianyi_selection_with_a_candidate() -> None:
+    """【俭衣】是锁定技、没有「是否发动」询问；回合末的选牌由通用 SELECT_CARDS 打分。
+
+    构造局面：蒋钦（座位 0）的回合外，弃牌堆里有一张本回合因弃置入弃的防具牌。派发一次
+    ``TURN_END`` 得到真实选牌询问，AI 必须从候选里选出一张（不返回非法 / 空动作）。
+    """
+    from sgs.resolution import Frame
+    from sgs.skills import dispatch_timing
+    from sgs.skills.hero_yan import JIANYI
+    from sgs.timing import Timing
+
+    armor = cards_of_type(PACK, "eight_diagrams")[0]
+    other = cards_of_type(PACK, "slash")[0]
+    state = build_state(
+        pack=PACK,
+        seats=[SeatSpec(hero="jiangqin"), SeatSpec()],
+        deck=deck_excluding(PACK, armor, other),
+        discard=(armor,),
+        turn_seat=1,
+    )
+    engine = Engine.from_state(state, seed=1)
+    engine.state.player(0).jianyi_armor_entries = (
+        (armor, True, int(engine.state.turn_seq)),
+    )
+    dispatch_timing(engine, Frame(kind=None, data={"source": 1}), Timing.TURN_END)
+    query = engine.pending
+    assert query is not None
+    assert query.kind == QueryKind.SELECT_CARDS and query.skill_id == JIANYI
+
+    action = HeuristicPlayer(ai_stream(1, 0)).respond(query)
+
+    assert isinstance(action, SelectCards)
+    assert action in query.legal_actions

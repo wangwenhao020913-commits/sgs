@@ -4887,6 +4887,26 @@ def _coverage_qingnang():
     return state, _play_phase_with_preactivations(state), None
 
 
+def _coverage_shangyi():
+    """蒋钦【尚义】（shiji-yan-jiangqin 票 01）：已翻预发动，清单 = 选牌 → 选有手牌的其他角色。
+
+    手里只有一张出牌阶段用不出去的【闪】、敌方有一张手牌 ⇒ AI 只能走技能；目标步的
+    敌我估值走 ``_HOSTILE_SEAT_STEPS`` 的 ``"shangyi:"``。
+    """
+    dodge = _ids("dodge")[0]
+    target = _ids("dodge")[1]
+    state = build_state(
+        pack=PACK,
+        seats=[
+            SeatSpec(hero="jiangqin", hand=(dodge,)),
+            SeatSpec(hand=(target,)),
+        ],
+        deck=_deck_excluding(dodge, target),
+        turn_seat=0,
+    )
+    return state, _play_phase_with_preactivations(state), None
+
+
 def _coverage_mingce():
     """陈宫【明策】（yijiang-2011-chengong-masu 票 01）：已翻预发动，清单 = 选牌 → 选接收者。
 
@@ -5925,6 +5945,8 @@ _COVERAGE_CASES = {
     "hero.jie_liubei.jijiang": _coverage_jie_jijiang,
     "hero.zhouyu.fanjian": _coverage_fanjian,
     "hero.huatuo.qingnang": _coverage_qingnang,
+    # 始计篇-严包·蒋钦【尚义】（shiji-yan-jiangqin 票 01）。
+    "hero.jiangqin.shangyi": _coverage_shangyi,
     # yijiang-2011-chengong-masu 票 01：陈宫【明策】（已翻预发动，两步清单：选牌 → 选接收者）。
     "hero.chengong.mingce": _coverage_mingce,
     # yijiang-2011-chengong-masu 票 02：马谡【散谣】（已翻预发动，两步清单：选牌 → 选体力最大者）。
